@@ -223,6 +223,56 @@ def test_channel_start_is_the_first_sample_of_the_code_period_with_pyrx_phases()
     assert abs((chip_q + frac / 2**32) / 4.0 - late / (1.0 - late) * chips) < 1e-6
 
 
+class _Watched:
+    """A tracker that notes, per dump, the prompt's power and whether the dump completed a
+    coherent sum the loop coasted on."""
+
+    def __init__(self, tracker, sync):
+        self.tracker, self.sync = tracker, sync
+        self.power, self.coasted = [], []
+
+    def __getattr__(self, name):
+        return getattr(self.tracker, name)
+
+    def update(self, dump):
+        steps = self.tracker.update(dump)
+        self.power.append(float(dump.ip) ** 2 + float(dump.qp) ** 2)
+        if (self.tracker.epoch - 1 - self.sync) % N_COH == 0:
+            self.coasted.append(self.tracker.coasting)
+        return steps
+
+
+@pytest.mark.parametrize("spec, prn, coasted_of_50", [(L5, 18, 49), (E5A, 8, 48)])
+def test_the_conjugate_sample_convention_makes_the_pilot_loop_coast(
+    captures, spec, prn, coasted_of_50
+):
+    # the I/Q bits are the signs of pyrx's complex sample; taken from the conjugate (the
+    # recording's Q byte as it stands) the signal turns the other way, at minus its Doppler:
+    # the 1 ms prompts lose most of their power (measured 9.3 and 10.5 dB) and nearly every
+    # 20 ms sum carries no signal, so the loop coasts
+    ref = _ref(captures, spec, prn)
+    k0 = ref.sec_sync + SEED_AFTER_SYNC
+    first, carr_phase, chip_q, frac = channel_start(ref, spec, k0, FS)
+    x = read_samples(capture_file(captures, RECORDING), FS, True, first / FS, 1.0)
+    runs = []
+    for samples in (x, np.conj(x)):
+        ch = Channel(code_bits(spec.code(prn)), code_len=spec.code_length)
+        ch.sample_iq = True
+        tracker = PilotTracker(spec, prn, FS, 0.0, pilot_seed(ref, spec, prn, k0))
+        ch.set_steps(*tracker.steps())
+        ch.set_phase(carr_phase, frac, chip_q)
+        ch.enabled = True
+        watched = _Watched(tracker, ref.sec_sync)
+        track_model(ch, watched, to_iq_sign(samples))
+        runs.append(watched)
+    right, conjugate = runs
+    assert len(right.coasted) == len(conjugate.coasted) == 50
+    assert sum(right.coasted) == 0 and sum(conjugate.coasted) == coasted_of_50
+    ratio_db = 10 * np.log10(np.mean(conjugate.power) / np.mean(right.power))
+    print(f"{spec.name} PRN {prn}: prompt power of the conjugate run {ratio_db:+.2f} dB")
+    assert ratio_db < -6.0
+
+
 class _FixedSteps:
     """A stand-in tracker that leaves the NCOs alone."""
 
