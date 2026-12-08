@@ -132,6 +132,27 @@ def test_a_window_the_tracker_did_not_see_whole_is_not_judged(captures):
     assert tracker.phase_lock == ref.phase_lock[4999]  # the coherent sums' indicator, as pyrx's
 
 
+def test_a_seed_in_another_gain_raises_the_hold_at_the_handover(captures):
+    # why the gains must match: the same dumps at half the amplitude, a quarter of the power
+    # the seed's fade reference holds, read as a fade from the first whole 10 ms window on
+    ref = _ref(captures, L5, 18)
+    k0 = ref.sec_sync + SEED_AFTER_SYNC
+
+    def held_epochs(scale):
+        tracker = PilotTracker(L5, 18, FS, 0.0, pilot_seed(ref, L5, 18, k0))
+        held = []
+        for k in range(k0, k0 + 100):
+            d = _pyrx_dump(ref, k)
+            sums = [float(v) * scale for v in (d.ie, d.qe, d.ip, d.qp, d.il, d.ql)]
+            tracker.update(Dump(d.epoch, *sums, 0))
+            held.append(tracker.fading)
+        return held
+
+    assert not any(held_epochs(1.0))
+    halved = held_epochs(0.5)
+    assert halved.index(True) < 20 and sum(halved) > 50
+
+
 def test_pilot_seed_needs_a_sync(captures):
     ref = _ref(captures, L5, 18)
     with pytest.raises(ValueError):
@@ -152,6 +173,28 @@ def _codes(path, first_sample, seconds, block=0.25):
     return np.concatenate(parts)
 
 
+class _Watched:
+    """A tracker that notes, per dump, the prompt's magnitude and power, whether the carrier
+    loop's integrator was held, and whether the dump completed a coherent sum the loop
+    coasted on."""
+
+    def __init__(self, tracker, sync):
+        self.tracker, self.sync = tracker, sync
+        self.magnitude, self.power, self.held, self.coasted = [], [], [], []
+
+    def __getattr__(self, name):
+        return getattr(self.tracker, name)
+
+    def update(self, dump):
+        steps = self.tracker.update(dump)
+        self.magnitude.append(abs(complex(dump.ip, dump.qp)))
+        self.power.append(float(dump.ip) ** 2 + float(dump.qp) ** 2)
+        self.held.append(self.tracker.fading)
+        if (self.tracker.epoch - 1 - self.sync) % N_COH == 0:
+            self.coasted.append(self.tracker.coasting)
+        return steps
+
+
 @pytest.mark.parametrize("spec, prn", [(L5, 18), (E5A, 8)])
 def test_pilot_loop_on_the_channel_tracks_like_pyrx(captures, spec, prn):
     # the channel's integer arithmetic on 1-bit samples with the loop closed on its 1 ms
@@ -170,23 +213,21 @@ def test_pilot_loop_on_the_channel_tracks_like_pyrx(captures, spec, prn):
     ch.set_steps(*tracker.steps())
     ch.set_phase(carr_phase, frac, chip_q)
     ch.enabled = True
-    coasted = []
-
-    class Watched:  # the tracker, with every completed sum's coasting flag noted
-        def __getattr__(self, name):
-            return getattr(tracker, name)
-
-        def update(self, dump):
-            steps = tracker.update(dump)
-            coasted.append(tracker.coasting)
-            return steps
-
+    watched = _Watched(tracker, ref.sec_sync)
     codes = _codes(capture_file(captures, RECORDING), first, LOOP_SECONDS)
-    history = track_model(ch, Watched(), codes)
+    history = track_model(ch, watched, codes)
     n = len(history)
     assert n >= round(LOOP_SECONDS / CA_PERIOD) - 1 and tracker.epoch == k0 + n
     assert tracker.locked and tracker.phase_lock > 0.9
-    assert not any(coasted)
+    assert not any(watched.coasted)
+    # the seed's sums and fade powers are in the gain of pyrx's correlator and are continued
+    # with the channel's dumps: that needs the two gains to be about equal. They are here
+    # (measured 0.96 on both satellites), and the integrator hold, which a channel at under
+    # 0.7 of pyrx's amplitude would raise at the handover, stays down
+    gain = np.mean(watched.magnitude) / np.mean(np.abs(ref.corr[k0 : k0 + n, 0]))
+    print(f"{spec.name} PRN {prn}: channel prompt over pyrx's {gain:.3f}")
+    assert 0.85 < gain < 1.15
+    assert not any(watched.held) and not ref.held[k0 : k0 + n].any()
     assert abs(tracker.cn0 - ref.cn0[k0 + n - 1]) < 3.0
 
     in_recording = [replace(e, sample=e.sample + first) for e in history]
@@ -236,25 +277,6 @@ def test_channel_start_is_the_first_sample_of_the_code_period_with_pyrx_phases()
     first, carr_phase, chip_q, frac = channel_start(ref, L5, 1, fs, f_if)
     assert (first, carr_phase) == (96_000, 1 << 29)
     assert abs((chip_q + frac / 2**32) / 4.0 - late / (1.0 - late) * chips) < 1e-6
-
-
-class _Watched:
-    """A tracker that notes, per dump, the prompt's power and whether the dump completed a
-    coherent sum the loop coasted on."""
-
-    def __init__(self, tracker, sync):
-        self.tracker, self.sync = tracker, sync
-        self.power, self.coasted = [], []
-
-    def __getattr__(self, name):
-        return getattr(self.tracker, name)
-
-    def update(self, dump):
-        steps = self.tracker.update(dump)
-        self.power.append(float(dump.ip) ** 2 + float(dump.qp) ** 2)
-        if (self.tracker.epoch - 1 - self.sync) % N_COH == 0:
-            self.coasted.append(self.tracker.coasting)
-        return steps
 
 
 @pytest.mark.parametrize("spec, prn, coasted_of_50", [(L5, 18, 49), (E5A, 8, 48)])

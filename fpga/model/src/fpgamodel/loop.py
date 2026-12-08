@@ -187,7 +187,15 @@ class PilotSeed:
     epochs from the channel's start), an epoch after the secondary code's sync: the Doppler
     and C/N0 in force, the secondary code's origin and polarity, the carrier loop's state,
     and the sums in progress, since the 20 ms coherent sums count from the sync and the 10 ms
-    windows from the channel's start, so that in general an epoch starts neither."""
+    windows from the channel's start, so that in general an epoch starts neither.
+
+    The sums in progress and the hold's powers (`carrier.fade_sum`, `carrier.fade_ref`) are in
+    the gain of the correlator the track was made with. A tracker continues them with its own
+    channel's dumps, so the seed fits a channel whose prompts are about the size of that
+    track's: one at under 0.7 of the amplitude reads as a fade at the handover and holds the
+    carrier loop's integrator until the reference has followed, and a large mismatch either
+    way lowers the coherence of the first sum. A loop that runs on its channel's dumps from
+    the start has no such state to take over."""
 
     epoch: int
     doppler: float  # Hz
@@ -325,6 +333,11 @@ class PilotTracker:
         self._n_coh = round(T_PILOT_COH / CA_PERIOD)
         self._n_cn0 = round(T_CN0 / CA_PERIOD)
         self._epoch_chips = spec.code_length // spec.epochs
+
+    @property
+    def fading(self) -> bool:
+        """Whether the carrier loop's integrator is held over the current 10 ms window."""
+        return self._pll.fading
 
     def chip_rate(self) -> float:
         return self.spec.chip_rate * (1.0 + self.doppler / self.spec.carrier) + self.rate_offset

@@ -390,8 +390,13 @@ The tracker has no pull-in and no search for the secondary code; it takes over a
 at an epoch after the secondary code's sync. pyrx returns its Doppler but not its loop's
 state, so `pilot_seed` rebuilds that state by replaying pyrx's own updates on pyrx's recorded
 sums, the sums in progress included: the 20 ms sums count from the sync and the 10 ms windows
-from the channel's start, so in general an epoch starts neither. `channel_start` gives the
-sample and the NCO phases at which a channel continues pyrx's. Fed pyrx's own sums from the
+from the channel's start, so in general an epoch starts neither. Those sums and the hold's
+powers are in the gain of pyrx's correlator and are continued with the channel's dumps, which
+is sound only while the two gains are about equal: here the channel's prompts are 0.96 of
+pyrx's in amplitude and the hold stays down, where a channel at half the amplitude would
+read as a fade from the handover on (both pinned in the test). A loop that runs on its
+channel's dumps from the start, as a receiver's does, has no such state to take over.
+`channel_start` gives the sample and the NCO phases at which a channel continues pyrx's. Fed pyrx's own sums from the
 seed epoch on, the tracker reproduces pyrx's Doppler exactly on every epoch, from seeds 2000,
 2007 and 2013 epochs after the sync on both satellites below
 (`fpga/model/tests/test_pilot_loop.py`).
