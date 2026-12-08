@@ -51,3 +51,12 @@ def spi_build():
 @pytest.mark.parametrize("case", CASES)
 def test_spi(spi_build, case):
     run_cocotb(spi_build, "rx_spi", "tb.cocotb_spi", case)
+
+
+def test_spi_pilot_build():
+    runner = build(
+        "rx_spi",
+        [RTL / name for name in SOURCES],
+        {"N_CHANNELS": 1, "CODE_LEN": 10230, "DATA_CODE": 1},
+    )
+    run_cocotb(runner, "rx_spi", "tb.cocotb_spi", "quad_read_of_a_pilot_dump")

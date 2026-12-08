@@ -8,8 +8,9 @@ does not use them.
 ID_VALUE = 0x50474E53  # "PGNS"
 # 0x0100 had readable step and phase words, no MEAS_SEQ, a latched SAMPLE_CNT_HI; 0x0200 an
 # oversampled single-lane slave with unsigned command bytes, a quarter-chip code NCO limited to
-# a quarter chip per sample, and one code period per dump
-VERSION_BASE = 0x0300
+# a quarter chip per sample, and one code period per dump; 0x0300 six sums in every build with
+# EPOCH_TAIL fixed at 0x16 and the measurement latch at 0x18
+VERSION_BASE = 0x0400
 VERSION_LATCH = 1 << 16  # measurement latch implemented
 VERSION_START_SAMPLE = 1 << 17  # CH_START_SAMPLE implemented
 VERSION_QUAD_LINK = 1 << 18  # SCK-clocked SPI slave with a four-lane data phase
@@ -21,7 +22,9 @@ VERSION_ALL = (
 # global block
 ID = 0x00
 VERSION = 0x01
-CTRL = 0x02  # bit0 enable, bit1 soft reset (keeps RAM contents), bit2 source (0 pins, 1 playback)
+# bit0 enable, bit1 soft reset (keeps RAM contents), bit2 source (0 pins, 1 playback), bit3
+# sample format (0 real sign and magnitude, 1 complex with one bit per part)
+CTRL = 0x02
 STATUS = 0x03  # bit0 pll_lock, bit1 playback running, bit2 playback done
 SAMPLE_CNT_LO = 0x04
 SAMPLE_CNT_HI = 0x05
@@ -35,6 +38,10 @@ PLAYBACK_LEN = 0x0C
 PB_DEPTH = 0x0D
 MEAS_SEQ = 0x0E  # measurement strobes since reset: read before and after the MEAS_* words
 LINK_STATUS = 0x0F  # 15:0 frames rejected by signature, 23:16 write overruns, 31:24 read underruns
+# what the build is
+CODE_LEN = 0x10  # chips per code period of every channel
+N_SUMS = 0x11  # correlator sums per dump: 6, or 8 in a build with the data code
+CODE_EPOCHS = 0x12  # epochs per code period; a dump is CH_INTEG epochs
 PB_ADDR = 0x100
 PB_DATA = 0x101
 EVT_CTRL = 0x200  # bit0 enable, bit1 edge (0 rising, 1 falling)
@@ -46,6 +53,7 @@ EVT_MISSED = 0x204  # events dropped for arriving within 16 samples of the last 
 CTRL_ENABLE = 1 << 0
 CTRL_RESET = 1 << 1
 CTRL_SOURCE_PLAYBACK = 1 << 2
+CTRL_SAMPLE_IQ = 1 << 3
 STATUS_PLL_LOCK = 1 << 0
 STATUS_PB_RUNNING = 1 << 1
 STATUS_PB_DONE = 1 << 2
@@ -64,11 +72,11 @@ CARR_PHASE = 0x05
 CODE_PHASE_FRAC = 0x06
 CODE_CHIP = 0x07
 SPACING_Q = 0x08
-CODE_WR_ADDR = 0x09
+CODE_WR_ADDR = 0x09  # word index in a code; CODE_WR_DATA_CODE selects the data code's memory
 CODE_WR_DATA = 0x0A
 EPOCH = 0x0B
 DUMP_MISSED = 0x0C
-CH_INTEG = 0x0D  # code periods per dump, 1 to 20
+CH_INTEG = 0x0D  # epochs per dump, 1 to 20
 CODE_STEP_HI = 0x0E  # bits 33:32 of the code step, staged until the CODE_STEP write
 EPOCH_HEAD = 0x0F  # EPOCH again, right before the sums
 IE = 0x10
@@ -77,15 +85,27 @@ IP = 0x12
 QP = 0x13
 IL = 0x14
 QL = 0x15
-EPOCH_TAIL = 0x16  # EPOCH again, right after the sums
-DUMP_BURST = EPOCH_HEAD  # an auto-increment read from here brackets the six sums with EPOCH
-DUMP_BURST_WORDS = 8
-MEAS_CODE_PHASE_FRAC = 0x18
-MEAS_CODE_CHIP = 0x19
-MEAS_CARR_PHASE = 0x1A
-MEAS_EPOCH = 0x1B
-MEAS_SAMPLE_LO = 0x1C
-MEAS_SAMPLE_HI = 0x1D
+IPD = 0x16  # the data code's prompt sums, in a build with N_SUMS = 8
+QPD = 0x17
+DUMP_BLOCK_END = 0x2F  # every offset from the build's last sum to here reads EPOCH
+DUMP_BURST = EPOCH_HEAD  # an auto-increment read from here brackets the build's sums with EPOCH
+MEAS_CODE_PHASE_FRAC = 0x30
+MEAS_CODE_CHIP = 0x31
+MEAS_CARR_PHASE = 0x32
+MEAS_EPOCH = 0x33
+MEAS_SAMPLE_LO = 0x34
+MEAS_SAMPLE_HI = 0x35
+CODE_WR_DATA_CODE = 0x200  # the CODE_WR_ADDR bit that selects the data code's memory
+
+
+def epoch_tail(n_sums: int) -> int:
+    """Offset of the EPOCH word right after the sums of a build with `n_sums` sums per dump."""
+    return IE + n_sums
+
+
+def dump_burst_words(n_sums: int) -> int:
+    """Words of a dump burst from DUMP_BURST: EPOCH, the build's sums, EPOCH."""
+    return n_sums + 2
 
 
 def ch(k: int, offset: int) -> int:
