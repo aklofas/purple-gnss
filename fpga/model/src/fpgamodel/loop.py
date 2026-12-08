@@ -257,17 +257,18 @@ def pilot_seed(ref: TrackResult, spec: SignalSpec, prn: int, k0: int) -> PilotSe
     )
 
 
-def channel_start(ref: TrackResult, spec: SignalSpec, k0: int, fs: float) -> tuple[int, int, int, int]:
+def channel_start(
+    ref: TrackResult, spec: SignalSpec, k0: int, fs: float, f_if: float = 0.0
+) -> tuple[int, int, int, int]:
     """Where to start a channel that takes over a pyrx track at its epoch `k0`: the index of
     the first sample of that epoch's code period, and the carrier phase word, quarter-chip
     index and 32-bit fraction of pyrx's NCOs at that sample. The channel's first dump is then
-    epoch `k0`, whole."""
+    epoch `k0`, whole. `f_if` is the IF the track was made with."""
     doppler = float(ref.doppler[k0 - 1])  # in force during epoch k0
     t_window = float(ref.t[k0])
     t_code = t_window + (float(ref.code_offset[k0]) - t_window + 0.5 * CA_PERIOD) % CA_PERIOD
     t_code -= 0.5 * CA_PERIOD  # the code period's exact start, within half a sample of the window's
     first = ceil(t_code * fs)
-    f_if = 0.0  # pyrx's NCO phase counts from the IF phase at sample 0; the recordings here are at zero IF
     phase = float(ref.phase[k0]) + (f_if + doppler) * (first - round(t_window * fs)) / fs
     chip_rate = spec.chip_rate * (1.0 + doppler / spec.carrier)
     chip_q, frac = start_phase(t_code - first / fs, chip_rate, spec.code_length)

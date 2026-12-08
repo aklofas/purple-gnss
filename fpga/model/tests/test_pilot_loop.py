@@ -196,6 +196,33 @@ def test_pilot_loop_on_the_channel_tracks_like_pyrx(captures, spec, prn):
     np.testing.assert_array_equal(np.sign(ours[whole:])[clear], np.sign(theirs)[clear])
 
 
+def test_channel_start_is_the_first_sample_of_the_code_period_with_pyrx_phases():
+    # pyrx's window starts on the sample nearest the code start; when that sample lies before
+    # the code start the channel starts one sample later, its carrier one sample's turn of
+    # IF plus Doppler further and its code phase the rest of that sample into the period
+    from types import SimpleNamespace
+
+    fs, f_if, doppler, late = 24e6, 6.0e6, 1500.0, 0.25  # the code starts a quarter sample late
+    t_window = 96_000 / fs
+    ref = SimpleNamespace(
+        t=np.array([0.0, t_window]),
+        code_offset=np.array([0.0, (t_window + late / fs) % CA_PERIOD]),
+        doppler=np.array([doppler, doppler]),
+        phase=np.array([0.0, 0.125]),
+    )
+    first, carr_phase, chip_q, frac = channel_start(ref, L5, 1, fs, f_if)
+    assert first == 96_001
+    assert carr_phase == round((0.125 + (f_if + doppler) / fs) % 1.0 * 2**32)
+    chips = (1.0 - late) / fs * L5.chip_rate * (1.0 + doppler / L5.carrier)
+    assert abs((chip_q + frac / 2**32) / 4.0 - chips) < 1e-6 and chip_q == int(4 * chips)
+    assert channel_start(ref, L5, 1, fs)[1] == round((0.125 + doppler / fs) % 1.0 * 2**32)
+    # a code start on or just before the window's first sample: the channel starts there
+    ref.code_offset[1] = (t_window - late / fs) % CA_PERIOD
+    first, carr_phase, chip_q, frac = channel_start(ref, L5, 1, fs, f_if)
+    assert (first, carr_phase) == (96_000, 1 << 29)
+    assert abs((chip_q + frac / 2**32) / 4.0 - late / (1.0 - late) * chips) < 1e-6
+
+
 class _FixedSteps:
     """A stand-in tracker that leaves the NCOs alone."""
 
