@@ -3,6 +3,8 @@
 // read when `load` rises) into the live sample pins, one per clock. Test-only.
 module tb_rx_spi #(
     parameter N_CHANNELS = 1,
+    parameter CODE_LEN = 1023,
+    parameter DATA_CODE = 0,
     parameter MAX_WORDS = 5_000_000
 ) (
     input  wire        clk,
@@ -32,7 +34,7 @@ module tb_rx_spi #(
         else if (valid) consumed <= consumed + 32'd1;
     end
 
-    rx_spi #(.N_CHANNELS(N_CHANNELS)) rx (
+    rx_spi #(.N_CHANNELS(N_CHANNELS), .CODE_LEN(CODE_LEN), .DATA_CODE(DATA_CODE)) rx (
         .clk(clk), .rst(rst),
         .spi_sck(spi_sck), .spi_cs_n(spi_cs_n),
         .spi_io_i(spi_io_i), .spi_io_o(spi_io_o), .spi_io_oe(spi_io_oe),
