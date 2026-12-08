@@ -88,10 +88,10 @@ at plus its Doppler. Bit 0 is the sign of that sample's imaginary part, not of w
 end or a file calls Q. The L5 band recording's Q byte has the other sense (`pyrx.samples` reads
 the file as I − jQ), so the model's quantizer `fpgamodel.quantize.to_iq_sign` takes `pyrx`'s
 samples, and a board turns the pin at the top level. With the other sense a channel sees the
-conjugate signal, which correlates as well epoch by epoch and so looks alive, while the pilot
-loop below coasts on nearly every 20 ms sum (49 of 50 on GPS L5 and 48 of 50 on Galileo E5a in
-a second of the recording). Samples count only while valid, so a channel fed from the playback
-RAM freezes when the RAM ends.
+conjugate signal, which turns at minus its Doppler: in a second of the recording the 1 ms
+prompts are 9 to 10 dB down and the pilot loop below coasts on nearly every 20 ms sum (49 of
+50 on GPS L5, 48 of 50 on Galileo E5a; `fpga/model/tests/test_pilot_loop.py`). Samples count
+only while valid, so a channel fed from the playback RAM freezes when the RAM ends.
 
 A core is built with one kind of channel (`rtl/channel.v`'s parameters): `CODE_LEN` = 1023
 for L1 C/A, or `CODE_LEN` = 10230 with `DATA_CODE` = 1 for a signal tracked on its pilot
