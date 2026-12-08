@@ -165,7 +165,7 @@ SW2 (G14) resets everything but the RAM contents (playback samples and code chip
    `CARR_STEP`, `CODE_STEP`, `CARR_PHASE` = 0, `CODE_PHASE_FRAC`, `CODE_CHIP` (0x1003 to
    0x1007); `CH_CTRL` (0x1000) = 1; `CTRL` = 5 (enable, playback source); `PLAYBACK_LEN` =
    72000 (samples); and `PLAYBACK_CTRL` = 1 last, since playback runs from that write.
-4. Poll `DUMP_PENDING` or watch DUMP_IRQ; read eight words from 0x100F in one auto-increment
+4. Poll `DUMP_PENDING` or watch DUMP_IRQ; read eight words (`N_SUMS` + 2 of this L1 C/A build) from 0x100F in one auto-increment
    burst: `EPOCH`, the signed 32-bit sums `IE..QL` and `EPOCH` again. If the two `EPOCH`
    words differ, a dump landed during the read, so discard what was read and read again
    without clearing. Otherwise write `DUMP_CLEAR` = 1 and read `EPOCH` (0x100B): if that
