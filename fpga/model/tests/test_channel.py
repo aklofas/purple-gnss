@@ -373,7 +373,7 @@ def _state(ch: Channel) -> tuple:
     return (
         ch.carr_acc, ch.code_acc, ch.chip_q, ch.epoch, ch.sample_count, ch.carr_step,
         ch.code_step, ch.dump_code_frac, ch.measurement(), tuple(ch._acc), ch._shadow,
-        ch.integ, ch._integ_shadow, ch._periods,
+        ch.integ, ch._integ_shadow, ch._periods, ch.dump_chip_q,
     )  # fmt: skip
 
 
