@@ -9,8 +9,14 @@ sample pins on PMOD header J17, five LEDs, SW2 as reset.
 ```
 ./build.sh            # one channel: build/n1/top.bit, report.txt
 ./build.sh 12         # twelve channels: build/n12/
+./build.sh 8 l5       # eight channels with 10,230-chip codes and the data code: build/l5n8/
 openFPGALoader -b crosslinknx_evn build/n1/top.bit
 ```
+
+Without a second argument every channel is an L1 C/A channel (`CODE_LEN` 1023); with `l5` the
+core is built for GPS L5 and Galileo E5a (`CODE_LEN` 10230, `DATA_CODE` 1: eight sums per dump,
+see the register map's `CODE_LEN` and `N_SUMS`). The sample format is chosen at run time in
+either.
 
 Yosys `synth_nexus`, nextpnr-nexus for `LIFCL-40-9BG400C` with `evn.pdc`, `prjoxide pack
 --compress`. The script clears the output directory first and stops on any tool failure.
@@ -140,8 +146,8 @@ SW2 (G14) resets everything but the RAM contents (playback samples and code chip
    ([SPI transaction](../../README.md#spi-transaction)). Words go out high byte first, so
    byte-swap each 32-bit word of a little-endian buffer. The command bytes are 0x16 read and
    0x96 write, plus 0x40 to auto-increment the address and 0x20 for data on four lanes. Read
-   `ID` (0x0000) and expect `0x50474E53`, `VERSION` (0x0001) = `0x000F0300` (register map
-   0x0300), `LINK_STATUS` (0x000F) = 0.
+   `ID` (0x0000) and expect `0x50474E53`, `VERSION` (0x0001) = `0x000F0400` (register map
+   0x0400), `LINK_STATUS` (0x000F) = 0.
 3. On the host, acquire the first 3 ms of the recording (`pyrx.acquisition.acquire_l1ca`,
    PRN 1 to 32, keep the strongest) and convert the samples with
    `fpgamodel.quantize.to_sign_mag`. With chip rate = 1.023 MHz × (1 + Doppler / 1575.42 MHz),

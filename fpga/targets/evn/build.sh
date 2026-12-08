@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
 # Build the EVN bitstream: build.sh [N_CHANNELS] -> build/n<N>/top.bit and report.txt
+# With a second argument l5 every channel has 10,230-chip codes and the data code (GPS L5,
+# Galileo E5a): build.sh [N_CHANNELS] l5 -> build/l5n<N>/
 set -euo pipefail
 cd "$(dirname "$0")"
 N=${1:-1}
-OUT=build/n$N
+KIND=${2:-}
+case "$KIND" in
+    "") OUT=build/n$N; PARAMS="" ;;
+    l5) OUT=build/l5n$N; PARAMS="chparam -set CODE_LEN 10230 -set DATA_CODE 1 top;" ;;
+    *)  echo "unknown build kind '$KIND' (only l5)" >&2; exit 1 ;;
+esac
 RTL=../../rtl
 rm -rf "$OUT"   # a failed run must not leave the previous run's bitstream behind
 mkdir -p "$OUT"
@@ -12,6 +19,7 @@ SOURCES="$RTL/channel.v $RTL/playback.v $RTL/event_stamp.v $RTL/rx_core.v $RTL/c
 yosys -q -l "$OUT/yosys.log" -p "
     read_verilog $SOURCES top.v;
     chparam -set N_CHANNELS $N top;
+    $PARAMS
     synth_nexus -top top -json $OUT/top.json"
 
 # nextpnr can abort while writing the PLL's FASM section and leave a truncated file that
@@ -44,7 +52,7 @@ check_pulls DOWN
 
 prjoxide pack --compress "$OUT/top.fasm" "$OUT/top.bit"
 {
-    python3 report.py "$OUT/report.json" "$N"
+    python3 report.py "$OUT/report.json" "$N" $KIND
     echo "source $(git describe --always --dirty --tags 2>/dev/null || echo unknown)"
 } | tee "$OUT/report.txt"
 ls -l "$OUT/top.bit"

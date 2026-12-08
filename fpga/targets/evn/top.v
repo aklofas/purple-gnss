@@ -15,7 +15,9 @@
 // (stretched), 3 SPI chip select active (stretched), 4 PLL heartbeat (about 1.7 Hz).
 // SW2 is reset.
 module top #(
-    parameter N_CHANNELS = 1
+    parameter N_CHANNELS = 1,
+    parameter CODE_LEN   = 1023,   // chips per code of every channel
+    parameter DATA_CODE  = 0       // 1: channels with the data code and its prompt sums
 ) (
     input  wire       btn_rst_n,
     input  wire       spi_sck,
@@ -88,7 +90,7 @@ module top #(
     assign spi_io[2] = spi_io_oe[2] ? spi_io_o[2] : 1'bz;
     assign spi_io[3] = spi_io_oe[3] ? spi_io_o[3] : 1'bz;
 
-    rx_spi #(.N_CHANNELS(N_CHANNELS)) rx (
+    rx_spi #(.N_CHANNELS(N_CHANNELS), .CODE_LEN(CODE_LEN), .DATA_CODE(DATA_CODE)) rx (
         .clk(clk), .rst(rst),
         .spi_sck(spi_sck), .spi_cs_n(spi_cs_n),
         .spi_io_i(spi_io), .spi_io_o(spi_io_o), .spi_io_oe(spi_io_oe),
