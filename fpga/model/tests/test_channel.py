@@ -1,16 +1,19 @@
 import numpy as np
 import pytest
-from pyrx.codes import CA_CHIP_RATE, gps_ca
+from pyrx.codes import CA_CHIP_RATE, L5_CHIP_RATE, gps_ca, gps_l5i, gps_l5q
 from pyrx.signals import L1_FREQ
+from pyrx.signalspec import L5
 
 from fpgamodel.channel import (
     LO_TABLE,
+    MASK32,
     Channel,
     Dump,
     Measurement,
     code_step,
     nco_step,
     synthetic_codes,
+    synthetic_pilot_codes,
 )
 from fpgamodel.quantize import code_bits
 
@@ -69,6 +72,7 @@ def test_code_step_reaches_l5_and_stops_at_the_sample_rate():
 
 
 L5_AT_38_4, L5_AT_24 = round(10.23 / 38.4 * 2**34), round(10.23 / 24 * 2**34)
+PILOT_CN0 = 60.0  # dB-Hz: 28 dB in a 1 ms sum, so single dumps can be compared
 
 
 def _random_code_channel(seed, code_len=1023):
@@ -442,3 +446,121 @@ def test_numpy_integer_inputs_are_taken_as_python_ints():
     ch_b.enabled = True
     assert ch_b.run(codes) == ch_a.run(codes)
     assert type(ch_b.carr_step) is int and type(ch_b.carr_acc) is int
+
+
+# ---- 1-bit I/Q samples and the data code ---------------------------------------------
+
+
+def _pilot_channel(prn=18, data_prn=None, doppler=1500.0, fs=FS):
+    data = gps_l5i(prn if data_prn is None else data_prn)
+    ch = Channel(code_bits(gps_l5q(prn)), code_len=10230, data_bits=code_bits(data))
+    ch.sample_iq = True
+    ch.set_steps(nco_step(doppler, fs), code_step(L5_CHIP_RATE * (1 + doppler / L5.carrier), fs))
+    ch.set_phase(0, 0, 0)
+    ch.enabled = True
+    return ch
+
+
+def _random_pilot_channel(seed):
+    rng = np.random.default_rng(seed)
+    words = rng.integers(0, 2**32, size=(2, 320), dtype=np.uint64)
+    return Channel(words[0], code_len=10230, data_bits=words[1])
+
+
+def test_iq_mixer_is_the_complex_product_with_the_replica():
+    # one sample at each LO phase and each of the four I/Q codes: the sums of a one-sample
+    # run are (I + jQ) * (cos - j sin) * chip, with LO_TABLE's cos and sin
+    pilot = np.zeros(320, dtype=np.uint32)
+    pilot[0] = 1  # chip 0 is -1 (early and prompt at phase 0), the last chip +1 (late)
+    data = np.zeros(320, dtype=np.uint32)
+    for phase, (cos, sin) in enumerate(LO_TABLE):
+        for code in range(4):
+            ch = Channel(pilot, code_len=10230, data_bits=data)
+            ch.sample_iq = True
+            ch.set_phase(phase << 29, 0, 0)
+            ch.enabled = True
+            assert ch.step(code) is None
+            i, q = (-1 if code & 2 else 1), (-1 if code & 1 else 1)
+            product = complex(i, q) * complex(cos, -sin)
+            mix = (i * cos + q * sin, q * cos - i * sin)
+            assert mix == (product.real, product.imag)
+            ie, qe, ip, qp, il, ql, ipd, qpd = ch._acc
+            assert (il, ql) == (ipd, qpd) == mix
+            assert (ie, qe) == (ip, qp) == (-mix[0], -mix[1])
+
+
+def test_real_mode_is_unchanged_by_the_data_code():
+    ch, codes = _aligned(doppler=1234.5, n=72_000, cn0=40.0)
+    with_data = Channel(code_bits(gps_ca(7)), data_bits=code_bits(gps_ca(9)))
+    with_data.set_steps(*_steps(1234.5))
+    with_data.set_phase(PHASE_ALIGNED, 0, 0)
+    with_data.enabled = True
+    assert (ch.n_sums, with_data.n_sums) == (6, 8)
+    plain, both = ch.run(codes), with_data.run(codes)
+    assert len(plain) == len(both) >= 2
+    for a, b in zip(plain, both, strict=True):
+        assert (a.epoch, a.ie, a.qe, a.ip, a.qp, a.il, a.ql, a.sample) == (
+            b.epoch, b.ie, b.qe, b.ip, b.qp, b.il, b.ql, b.sample,
+        )  # fmt: skip
+    assert any((d.ipd, d.qpd) != (0, 0) for d in both)
+
+
+def test_data_prompt_correlates_with_the_data_code():
+    # both components of the synthetic signal have the same amplitude: the data prompt is
+    # as large as the pilot's, and another satellite's data code correlates to nothing
+    codes = synthetic_pilot_codes(L5, 18, FS, 1500.0, 0, 24_000 * 20 + 100, PILOT_CN0)
+    dumps = _pilot_channel().run(codes)
+    other = _pilot_channel(data_prn=4).run(codes)
+    assert len(dumps) == len(other) == 20
+    for d, o in zip(dumps, other, strict=True):
+        pilot, data = abs(complex(d.ip, d.qp)), abs(complex(d.ipd, d.qpd))
+        assert 10 ** (-3 / 20) < data / pilot < 10 ** (3 / 20)
+        assert (o.ip, o.qp) == (d.ip, d.qp)
+        assert abs(complex(o.ipd, o.qpd)) < pilot / 5
+
+
+def test_dump_without_a_data_code_has_zero_data_sums():
+    ch, codes = _aligned()
+    d = ch.run(codes)[1]
+    assert (d.ipd, d.qpd) == (0, 0) and ch.n_sums == 6
+    assert Dump(1, 2, 3, 4, 5, 6, 7, 8, 9, 10).qpd == 10
+
+
+@pytest.mark.parametrize("step", [L5_AT_24, L5_AT_38_4])
+def test_run_matches_step_on_iq_samples_with_a_data_code(step):
+    n = round(3e-3 * 10.23e6 * 2**34 / step)  # 3 ms
+    codes = np.random.default_rng(5).integers(0, 4, size=n, dtype=np.uint8)
+    a, b = _random_pilot_channel(seed=6), _random_pilot_channel(seed=6)
+    for ch in (a, b):
+        ch.sample_iq = True
+        ch.set_steps(0x1234_5678, step)
+        ch.set_phase(0x9000_0000, 0x4000_0000, 4 * 10_000 + 1)
+        ch.enabled = True
+    dumps = a.run(codes)
+    assert dumps == [d for c in codes if (d := b.step(int(c))) is not None]
+    assert len(dumps) == 3 and any((d.ipd, d.qpd) != (0, 0) for d in dumps)
+    assert _state(a) == _state(b)
+
+
+@pytest.mark.parametrize("step", [L5_AT_38_4, L5_AT_24])
+@pytest.mark.parametrize("iq", [False, True])
+def test_data_chip_follows_the_closed_form(step, iq):
+    # with a constant sample and a still LO each sample adds the data chip's sign times a
+    # constant to the data sum: the chip used on sample n is the one at the chip index
+    ch = _random_pilot_channel(seed=7)
+    ch.sample_iq = iq
+    ch.set_steps(0, step)
+    phase0 = ((4 * 10_100 + 3) << 32) | 0x9ABC_DEF0  # the code ends within the run
+    ch.set_phase(0, phase0 & MASK32, phase0 >> 32)
+    ch.enabled = True
+    mix_i = 3 if iq else 2  # sample +1 (+1 +1j) times the LO's cos 2 (and sin 1)
+    data_sign = 1 - 2 * ch.data
+    wraps = 0
+    for n in range(2000):
+        before = ch._acc[6]
+        d = ch.step(0)
+        after = ch._acc[6] if d is None else d.ipd
+        wraps += d is not None
+        chip = ((phase0 + n * step) >> 34) % 10230
+        assert after - before == mix_i * data_sign[chip], n
+    assert wraps == 1

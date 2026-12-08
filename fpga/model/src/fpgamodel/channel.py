@@ -8,7 +8,10 @@ processes a block the same way, vectorized segment by segment between dumps.
 Per valid sample the channel mixes the 2-bit sample with a 3-level local oscillator
 selected by the top three bits of a 32-bit carrier NCO, correlates the result with the
 early, prompt and late chips of a code held as 0/1 bits (1 = chip value -1), and
-accumulates six sums that wrap at `acc_w` bits. The code phase is a chip index and a
+accumulates six sums that wrap at `acc_w` bits. The sample is real (sign and magnitude)
+or, with `sample_iq` set, complex with one bit per part. A channel built with a data code
+also correlates with that code's chip at the prompt position, on the same code phase,
+into two more sums. The code phase is a chip index and a
 34-bit fraction of a chip, kept as a quarter-chip index and a 32-bit fraction; the step is
 34 bits, so the phase advances by less than one chip per sample. The chip index passing
 the code's end ends a code period and applies the shadow step words,
@@ -19,9 +22,10 @@ and applies a new integration length. A disabled channel ignores samples altoget
 from dataclasses import dataclass
 
 import numpy as np
-from pyrx.synth import synth_l1ca
+from pyrx.signalspec import SignalSpec
+from pyrx.synth import synth_l1ca, synth_pilot
 
-from fpgamodel.quantize import to_sign_mag, values
+from fpgamodel.quantize import iq_values, to_iq_sign, to_sign_mag, values
 
 MASK32 = (1 << 32) - 1
 MASK34 = (1 << 34) - 1
@@ -59,9 +63,10 @@ def code_step(chip_rate: float, fs: float) -> int:
 
 @dataclass(frozen=True)
 class Dump:
-    """The six correlator sums of one dump (`integ` code periods); `sample` counts the samples this channel
+    """The correlator sums of one dump (`integ` code periods); `sample` counts the samples this channel
     processed while enabled, up to and including the one that completed the dump (the
-    channel's own count, not the core's global sample count)."""
+    channel's own count, not the core's global sample count). `ipd` and `qpd` are the prompt
+    sums of the data code, 0 in a channel without one."""
 
     epoch: int
     ie: int
@@ -71,6 +76,8 @@ class Dump:
     il: int
     ql: int
     sample: int
+    ipd: int = 0
+    qpd: int = 0
 
 
 @dataclass(frozen=True)
@@ -87,13 +94,19 @@ class Measurement:
 
 
 class Channel:
-    def __init__(self, code_bits: np.ndarray, *, acc_w: int = 25, code_len: int = 1023):
-        words = np.asarray(code_bits, dtype=np.uint64)
-        shifts = np.arange(32, dtype=np.uint64)
-        bits = ((words[:, np.newaxis] >> shifts) & np.uint64(1)).reshape(-1)
-        if len(bits) < code_len:
-            raise ValueError(f"{len(words)} code words hold fewer than {code_len} chips")
-        self.code = bits[:code_len].astype(np.int64)  # 0/1, 1 = chip value -1
+    def __init__(
+        self,
+        code_bits: np.ndarray,
+        *,
+        acc_w: int = 25,
+        code_len: int = 1023,
+        data_bits: np.ndarray | None = None,
+    ):
+        self.code = _chips(code_bits, code_len)  # 0/1, 1 = chip value -1
+        # the data component's code, chip-aligned with `code`; None in a channel without one
+        self.data = None if data_bits is None else _chips(data_bits, code_len)
+        self.n_sums = 6 if self.data is None else 8
+        self.sample_iq = False  # samples are complex, one bit per part
         self.code_len = code_len
         self.n_q = 4 * code_len
         self.acc_w = acc_w
@@ -110,7 +123,7 @@ class Channel:
         self.integ = 1  # code periods per dump
         self._integ_shadow = 1
         self._periods = 0  # code periods completed since the last dump
-        self._acc = [0] * 6  # ie, qe, ip, qp, il, ql
+        self._acc = [0] * self.n_sums  # ie, qe, ip, qp, il, ql and, with a data code, ipd, qpd
         self.dump_code_frac = 0  # code NCO fraction right after the last dump's wrap
 
     # ---- configuration ---------------------------------------------------------
@@ -172,8 +185,9 @@ class Channel:
         self.integ = self._integ_shadow
         self.dump_code_frac = self.code_acc
         self.epoch += 1
-        d = Dump(self.epoch, *(self._wrap(a) for a in self._acc), self.sample_count)
-        self._acc = [0] * 6
+        sums = [self._wrap(a) for a in self._acc]
+        d = Dump(self.epoch, *sums[:6], self.sample_count, *sums[6:])
+        self._acc = [0] * self.n_sums
         return d
 
     # ---- one sample: the definition ---------------------------------------------
@@ -181,14 +195,22 @@ class Channel:
         if not self.enabled:
             return None
         cos, sin = LO_TABLE[self.carr_acc >> 29]
-        s = (3 if code & 1 else 1) * (-1 if code & 2 else 1)
-        mix_i, mix_q = s * cos, -s * sin
+        if self.sample_iq:
+            si, sq = (-1 if code & 2 else 1), (-1 if code & 1 else 1)
+        else:
+            si, sq = (3 if code & 1 else 1) * (-1 if code & 2 else 1), 0
+        # the sample times the replica exp(-j phase)
+        mix_i, mix_q = si * cos + sq * sin, sq * cos - si * sin
         spacing = self._spacing()
         for i, d in enumerate((spacing, 0, -spacing)):
             chip = self.code[((self.chip_q + d) % self.n_q) >> 2]
             sign = -1 if chip else 1
             self._acc[2 * i] += sign * mix_i
             self._acc[2 * i + 1] += sign * mix_q
+        if self.data is not None:
+            sign = -1 if self.data[self.chip_q >> 2] else 1
+            self._acc[6] += sign * mix_i
+            self._acc[7] += sign * mix_q
         self.sample_count += 1
         self.carr_acc = (self.carr_acc + self.carr_step) & MASK32
         total = self.code_acc + self.code_step
@@ -234,9 +256,12 @@ class Channel:
         k = np.arange(len(block), dtype=np.uint64)
         carr = (np.uint64(self.carr_acc) + k * np.uint64(self.carr_step)) & np.uint64(MASK32)
         ph = (carr >> np.uint64(29)).astype(np.int64)
-        s = values(block).astype(np.int64)
-        mix_i = s * _COS[ph]
-        mix_q = -s * _SIN[ph]
+        if self.sample_iq:
+            si, sq = (part.astype(np.int64) for part in iq_values(block))
+        else:
+            si, sq = values(block).astype(np.int64), np.int64(0)
+        mix_i = si * _COS[ph] + sq * _SIN[ph]
+        mix_q = sq * _COS[ph] - si * _SIN[ph]
         ticks = (np.uint64(self.code_acc) + k * np.uint64(self.code_step)) >> np.uint64(32)
         chip_q = np.int64(self.chip_q) + ticks.astype(np.int64)
         spacing = self._spacing()
@@ -245,6 +270,20 @@ class Channel:
             sign = 1 - 2 * chips
             self._acc[2 * i] += int(np.dot(sign, mix_i))
             self._acc[2 * i + 1] += int(np.dot(sign, mix_q))
+        if self.data is not None:
+            sign = 1 - 2 * self.data[chip_q >> 2]
+            self._acc[6] += int(np.dot(sign, mix_i))
+            self._acc[7] += int(np.dot(sign, mix_q))
+
+
+def _chips(words: np.ndarray, code_len: int) -> np.ndarray:
+    """The first `code_len` chips (0/1) of code words of 32 chips each."""
+    words = np.asarray(words, dtype=np.uint64)
+    shifts = np.arange(32, dtype=np.uint64)
+    bits = ((words[:, np.newaxis] >> shifts) & np.uint64(1)).reshape(-1)
+    if len(bits) < code_len:
+        raise ValueError(f"{len(words)} code words hold fewer than {code_len} chips")
+    return bits[:code_len].astype(np.int64)
 
 
 def synthetic_codes(
@@ -260,3 +299,19 @@ def synthetic_codes(
     """2-bit codes of a synthetic real L1 C/A signal (see `pyrx.synth.synth_l1ca`)."""
     x = synth_l1ca(prn, fs, f_if, doppler, code_offset, n, cn0_dbhz, iq=False, seed=seed)
     return to_sign_mag(x.real)
+
+
+def synthetic_pilot_codes(
+    spec: SignalSpec,
+    prn: int,
+    fs: float,
+    doppler: float,
+    code_offset: int,
+    n: int,
+    cn0_dbhz: float,
+    seed: int = 0,
+) -> np.ndarray:
+    """1-bit I/Q codes of a synthetic pilot signal with its data component at zero IF (see
+    `pyrx.synth.synth_pilot`)."""
+    x = synth_pilot(spec, prn, fs, 0.0, doppler, code_offset, n, cn0_dbhz, seed=seed)
+    return to_iq_sign(x)
