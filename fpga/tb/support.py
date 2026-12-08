@@ -10,7 +10,7 @@ import cocotb
 import numpy as np
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, ReadOnly, RisingEdge, Timer, ValueChange
-from pyrx.codes import CA_CHIP_RATE, gps_ca
+from pyrx.codes import CA_CHIP_RATE
 from pyrx.signals import L1_FREQ
 
 from fpgamodel import regmap as R
@@ -245,10 +245,18 @@ def signed32(v: int) -> int:
     return v - (1 << 32) if v & (1 << 31) else v
 
 
-async def load_code(bus: RegAccess, k: int, prn: int) -> None:
+async def load_code(
+    bus: RegAccess, k: int, chips: np.ndarray, data_chips: np.ndarray | None = None
+) -> None:
+    """Write a code's chips (+1/-1) into channel k's code memory and, in a build that has
+    one, the data code's chips into its own."""
     await bus.write(R.ch(k, R.CODE_WR_ADDR), 0)
-    for word in code_bits(gps_ca(prn)):
+    for word in code_bits(chips):
         await bus.write(R.ch(k, R.CODE_WR_DATA), int(word))
+    if data_chips is not None:
+        await bus.write(R.ch(k, R.CODE_WR_ADDR), R.CODE_WR_DATA_CODE)
+        for word in code_bits(data_chips):
+            await bus.write(R.ch(k, R.CODE_WR_DATA), int(word))
 
 
 async def load_playback(bus: RegAccess, codes: np.ndarray) -> None:
@@ -280,23 +288,25 @@ async def start_playback(bus: RegAccess, n_samples: int) -> None:
     await bus.write(R.PLAYBACK_CTRL, 1)
 
 
-async def read_dump(bus: RegAccess, k: int) -> tuple[Dump | None, bool]:
+async def read_dump(bus: RegAccess, k: int, n_sums: int = 6) -> tuple[Dump | None, bool]:
     """The channel's holding registers as a Dump (sample = -1: the core does not know it),
-    cleared, and whether to read again at once.
+    cleared, and whether to read again at once. `n_sums` is the build's N_SUMS.
 
     A dump that lands during the read replaces the registers the moment it does, EPOCH with
-    them. One burst of eight words reads EPOCH, the six sums and EPOCH again: a change means
+    them. One burst reads EPOCH, the build's sums and EPOCH again: a change means
     the sums could mix two dumps, so the result is (None, True), nothing is cleared (the new
     dump is pending, and DUMP_MISSED counted the one it replaced) and the caller reads again.
     Otherwise the clear goes out and EPOCH is read a third time: a change there means a dump
     landed around the clear and sits in the registers, acknowledged or not, so the dump read
     is good and the caller must read again at once, whatever DUMP_PENDING says."""
-    words = await bus.read_words(R.ch(k, R.DUMP_BURST), R.DUMP_BURST_WORDS)
+    words = await bus.read_words(R.ch(k, R.DUMP_BURST), R.dump_burst_words(n_sums))
     epoch = words[0]
     if words[-1] != epoch:
         return None, True
     await bus.write(R.DUMP_CLEAR, 1 << k)
-    return Dump(epoch, *map(signed32, words[1:-1]), -1), await bus.read(R.ch(k, R.EPOCH)) != epoch
+    sums = [signed32(w) for w in words[1:-1]]
+    dump = Dump(epoch, *sums[:6], -1, *sums[6:])
+    return dump, await bus.read(R.ch(k, R.EPOCH)) != epoch
 
 
 async def read_event(bus: RegAccess) -> tuple[int, int]:
@@ -310,25 +320,27 @@ async def read_event(bus: RegAccess) -> tuple[int, int]:
             return seq, (hi << 32) | lo
 
 
-async def read_dumps_now(bus: RegAccess, k: int) -> list[Dump]:
+async def read_dumps_now(bus: RegAccess, k: int, n_sums: int = 6) -> list[Dump]:
     """Every dump channel k holds right now: `read_dump` again while it asks for it."""
     dumps: list[Dump] = []
     again = True
     while again:
-        dump, again = await read_dump(bus, k)
+        dump, again = await read_dump(bus, k, n_sums)
         if dump is not None:
             dumps.append(dump)
     return dumps
 
 
-async def collect_dumps(bus: RegAccess, n_channels: int, poll_cycles: int = 20) -> list[list[Dump]]:
+async def collect_dumps(
+    bus: RegAccess, n_channels: int, poll_cycles: int = 20, n_sums: int = 6
+) -> list[list[Dump]]:
     """Read every dump of every channel until playback is done and nothing is pending."""
     dumps: list[list[Dump]] = [[] for _ in range(n_channels)]
     while True:
         pending = await bus.read(R.DUMP_PENDING)
         for k in range(n_channels):
             if pending & (1 << k):
-                dumps[k].extend(await read_dumps_now(bus, k))
+                dumps[k].extend(await read_dumps_now(bus, k, n_sums))
         status = await bus.read(R.STATUS)
         if status & R.STATUS_PB_DONE and not pending:
             await ClockCycles(bus.dut.clk, 8)

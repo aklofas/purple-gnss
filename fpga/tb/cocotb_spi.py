@@ -2,6 +2,7 @@
 default RAM)."""
 
 import random
+from dataclasses import replace
 
 import cocotb
 import numpy as np
@@ -10,9 +11,10 @@ from cocotb.triggers import ClockCycles, RisingEdge, Timer
 from pyrx.acquisition import acquire_l1ca
 from pyrx.codes import gps_ca
 from pyrx.samples import read_samples
+from pyrx.signalspec import L5
 
 from fpgamodel import regmap as R
-from fpgamodel.channel import Channel, synthetic_codes
+from fpgamodel.channel import Channel, code_step, nco_step, synthetic_codes, synthetic_pilot_codes
 from fpgamodel.compare import start_phase
 from fpgamodel.quantize import code_bits, pack_words, to_sign_mag
 from tb.support import (
@@ -27,6 +29,7 @@ from tb.support import (
     collect_dumps,
     configure_channel,
     enable_channel,
+    read_dump,
     start_playback,
 )
 
@@ -591,3 +594,41 @@ async def board_sequence_over_spi_recording(dut):
     best = max(results, key=lambda a: a.cn0 if a.detected else -1.0)
     assert best.detected
     await board_sequence(spi, best.prn, best.doppler, best.code_offset, to_sign_mag(x))
+
+
+@cocotb.test()
+async def quad_read_of_a_pilot_dump(dut):
+    # a build with 10,230-chip codes and the data code: both codes go in over SPI at their
+    # addresses, and a dump comes back as one burst of ten words, on four lanes and on one
+    spi = await start(dut, quad=True)
+    assert await spi.read_words(R.CODE_LEN, 3) == [10230, 8, 1]
+    fs, doppler = 24e6, 1500.0
+    codes = synthetic_pilot_codes(L5, 18, fs, doppler, 0, 40_000, 45.0)
+    steps = nco_step(doppler, fs), code_step(L5.chip_rate * (1 + doppler / L5.carrier), fs)
+    pilot, data = code_bits(L5.code(18)), code_bits(L5.data_code(18))
+    for addr, words in ((0, pilot), (R.CODE_WR_DATA_CODE, data)):
+        await spi.write(R.ch(0, R.CODE_WR_ADDR), addr)
+        await spi.write_words(R.ch(0, R.CODE_WR_DATA), [int(w) for w in words], increment=False)
+        assert await spi.read(R.ch(0, R.CODE_WR_ADDR)) == addr + 320
+    await spi.write(R.PB_ADDR, 0)
+    await spi.write_words(R.PB_DATA, pack_words(codes), increment=False)
+    await configure_channel(spi, 0, *steps)
+    await enable_channel(spi, 0)
+    await spi.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK | R.CTRL_SAMPLE_IQ)
+    await start_playback(spi, len(codes))
+    await ClockCycles(dut.clk, len(codes) + 50)
+
+    m = Channel(pilot, code_len=10230, data_bits=data)
+    m.sample_iq = True
+    m.set_steps(*steps)
+    m.enabled = True
+    (last,) = m.run(codes)
+    sums = (last.ie, last.qe, last.ip, last.qp, last.il, last.ql, last.ipd, last.qpd)
+    assert (last.ipd, last.qpd) != (0, 0)
+    burst = [1, *(s & 0xFFFF_FFFF for s in sums), 1]
+    for quad in (True, False):
+        words = await spi.read_words(R.ch(0, R.DUMP_BURST), R.dump_burst_words(8), quad=quad)
+        assert words == burst, quad
+    assert await read_dump(spi, 0, n_sums=8) == (replace(last, sample=-1), False)
+    assert await spi.read(R.DUMP_PENDING) == 0
+    assert await link_status(spi) == (0, 0, 0)
