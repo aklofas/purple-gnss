@@ -95,14 +95,22 @@ module channel #(
     reg [31:0] epoch0;  // dumps so far, counted where the wrap happens (epoch lags it by the pipeline)
     reg [4:0]  integ_a, period_cnt;  // active periods per dump; periods done since the last dump
     wire [4:0] integ_c = (integ == 5'd0) ? 5'd1 : (integ > 5'd20) ? 5'd20 : integ;
-    wire [CODE_AW-1:0] idx_prev  = (chip_idx == 0) ? CODE_LEN - 1 : chip_idx - 1;
-    wire [CODE_AW-1:0] idx_next  = (chip_idx == CODE_LEN - 1) ? 0 : chip_idx + 1;
-    wire [CODE_AW-1:0] idx_next2 = (chip_idx >= CODE_LEN - 2) ? chip_idx + 2 - CODE_LEN : chip_idx + 2;
-    wire [CODE_AW-1:0] idx_next3 = (chip_idx >= CODE_LEN - 3) ? chip_idx + 3 - CODE_LEN : chip_idx + 3;
+    // the code's last chip indices at the index's width, so that the arithmetic below has
+    // one width whatever width a parameter override gives CODE_LEN
+    localparam [31:0] LEN = CODE_LEN;
+    localparam [CODE_AW-1:0] IDX_LAST  = LEN[CODE_AW-1:0] - 1'b1,  // CODE_LEN - 1
+                             IDX_LAST1 = IDX_LAST - 1'b1,          // CODE_LEN - 2
+                             IDX_LAST2 = IDX_LAST1 - 1'b1;         // CODE_LEN - 3
+    localparam [CODE_AW-1:0] IDX_0 = {CODE_AW{1'b0}}, IDX_1 = IDX_0 + 1'b1, IDX_2 = IDX_1 + 1'b1,
+                             IDX_3 = IDX_2 + 1'b1;
+    wire [CODE_AW-1:0] idx_prev  = (chip_idx == IDX_0) ? IDX_LAST : chip_idx - IDX_1;
+    wire [CODE_AW-1:0] idx_next  = (chip_idx == IDX_LAST) ? IDX_0 : chip_idx + IDX_1;
+    wire [CODE_AW-1:0] idx_next2 = (chip_idx >= IDX_LAST1) ? chip_idx - IDX_LAST1 : chip_idx + IDX_2;
+    wire [CODE_AW-1:0] idx_next3 = (chip_idx >= IDX_LAST2) ? chip_idx - IDX_LAST2 : chip_idx + IDX_3;
 
     wire [34:0] code_sum = {1'b0, code_frac} + {1'b0, code_step_a};
     wire chip_inc = code_sum[34];
-    wire wrap     = chip_inc && (chip_idx == CODE_LEN - 1);
+    wire wrap     = chip_inc && (chip_idx == IDX_LAST);
     wire dump_now = wrap && (period_cnt + 5'd1 >= integ_a);
 
     // enable is honored READY_CLOCKS after it rises; until then the chip neighbors refresh
