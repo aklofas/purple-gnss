@@ -1,6 +1,6 @@
 import pytest
 
-from tb.conftest import RTL, TB, build, needs_captures, run_cocotb
+from tb.conftest import RTL, TB, build, needs_captures, needs_pilot_captures, run_cocotb
 
 HIGH_CODE_RATE = [
     "code_step_just_under_one_chip_per_sample",
@@ -29,7 +29,18 @@ CASES = [
     "random_code_high_rate_half_chip",
     "l5_ratio_with_valid_gaps",
     "measurement_latch_at_l5_ratio",
+    "iq_samples_in_an_l1_build",
     *HIGH_CODE_RATE,
+]
+
+# in a build with 10,230-chip codes and the data code
+PILOT_CASES = [
+    "pilot_and_data_dumps_match_model",
+    "data_chip_at_one_chip_per_sample_across_the_wrap",
+    "enable_right_after_phase_load_with_data_code",
+    "real_samples_in_a_pilot_build",
+    pytest.param("recording_l5_100ms", marks=needs_pilot_captures),
+    pytest.param("recording_e5a_100ms", marks=needs_pilot_captures),
 ]
 
 
@@ -38,9 +49,20 @@ def channel_build():
     return build("tb_channel", [RTL / "channel.v", TB / "tb_channel.v"])
 
 
+@pytest.fixture(scope="module")
+def pilot_channel_build():
+    parameters = {"CODE_LEN": 10230, "DATA_CODE": 1}
+    return build("tb_channel", [RTL / "channel.v", TB / "tb_channel.v"], parameters)
+
+
 @pytest.mark.parametrize("case", CASES)
 def test_channel(channel_build, case):
     run_cocotb(channel_build, "tb_channel", "tb.cocotb_channel", case)
+
+
+@pytest.mark.parametrize("case", PILOT_CASES)
+def test_pilot_channel(pilot_channel_build, case):
+    run_cocotb(pilot_channel_build, "tb_channel", "tb.cocotb_channel", case)
 
 
 def test_channel_20_bit_accumulators_wrap():

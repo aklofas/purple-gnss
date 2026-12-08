@@ -184,6 +184,8 @@ module rx_core #(
     wire [32*N_CHANNELS-1:0]    ch_epoch, ch_meas_carr, ch_meas_frac, ch_meas_epoch;
     wire [(CODE_AW+2)*N_CHANNELS-1:0] ch_meas_chip;
     wire [ACC_W*N_CHANNELS-1:0] ch_ie, ch_qe, ch_ip, ch_qp, ch_il, ch_ql;
+    wire [ACC_W*N_CHANNELS-1:0] ch_ipd, ch_qpd;  // the data code's sums: not in the register map
+    wire _unused_data_sums = &{1'b0, ch_ipd, ch_qpd};
     reg  [N_CHANNELS-1:0]       pending_vec;
 
     genvar k;
@@ -247,13 +249,14 @@ module rx_core #(
 
         channel #(.CODE_LEN(CODE_LEN), .CODE_AW(CODE_AW), .ACC_W(ACC_W)) ch (
             .clk(clk), .rst(rst_i),
-            .sample_valid(src_valid), .sample(src_sample),
+            .sample_valid(src_valid), .sample(src_sample), .sample_iq(1'b0),
             .enable(ch_en[k]),  // the global enable gates src_valid instead, so it never restarts the channel's enable guard
             .integ(ch_integ[k]), .started(ch_started[k]),
             .carr_step(ch_carr_step[k]), .code_step(ch_code_step[k]), .spacing_q(ch_spacing[k]),
             .load_phase(ch_load[k]), .carr_phase_in(ch_carr_ph[k]), .code_frac_in(ch_code_frac[k]),
             .chip_q_in(ch_chip_q[k]),
-            .code_we(ch_code_we[k]), .code_waddr(code_waddr_r), .code_wdata(code_wdata_r),
+            .code_we(ch_code_we[k]), .code_wsel(1'b0), .code_waddr(code_waddr_r),
+            .code_wdata(code_wdata_r),
             .meas_strobe(meas_strobe),
             .meas_carr_phase(ch_meas_carr[k*32 +: 32]), .meas_code_frac(ch_meas_frac[k*32 +: 32]),
             .meas_epoch(ch_meas_epoch[k*32 +: 32]), .meas_chip_q(ch_meas_chip[k*(CODE_AW+2) +: CODE_AW+2]),
@@ -261,6 +264,7 @@ module rx_core #(
             .ie(ch_ie[k*ACC_W +: ACC_W]), .qe(ch_qe[k*ACC_W +: ACC_W]),
             .ip(ch_ip[k*ACC_W +: ACC_W]), .qp(ch_qp[k*ACC_W +: ACC_W]),
             .il(ch_il[k*ACC_W +: ACC_W]), .ql(ch_ql[k*ACC_W +: ACC_W]),
+            .ipd(ch_ipd[k*ACC_W +: ACC_W]), .qpd(ch_qpd[k*ACC_W +: ACC_W]),
             .epoch(ch_epoch[k*32 +: 32])
         );
     end endgenerate

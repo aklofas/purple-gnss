@@ -13,6 +13,7 @@ ON_RECORDING = [
     "model/tests/test_compare.py::test_lo_loss_on_recording",
     "model/tests/test_loop.py::test_model_loop_tracks_like_pyrx",
     "tb/test_channel.py::test_channel[recording_200ms]",
+    "tb/test_channel.py::test_pilot_channel[recording_l5_100ms]",
 ]
 
 
