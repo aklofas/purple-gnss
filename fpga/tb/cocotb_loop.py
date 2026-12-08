@@ -4,29 +4,43 @@ Three seconds of the recording stream into rx_spi's live sample pins; after ever
 bench reads the six sums over SPI, runs the tracker and writes the next step words. The RTL's
 dumps must equal a model run fed the same samples and the same step schedule, and the loop
 must track like pyrx (`fpgamodel.loop.compare_with_pyrx`).
+
+The pilot case does the same for GPS L5 in a build with 10,230-chip codes and the data code:
+one second of the L5 band recording as 1-bit I/Q samples, the steady-state pilot loop taking
+over a pyrx track two seconds after the secondary code's sync, ten words per dump.
 """
 
+from dataclasses import replace
 from pathlib import Path
 
 import cocotb
 import numpy as np
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, First, RisingEdge, Timer
-from pyrx.acquisition import acquire_l1ca
+from pyrx.acquisition import acquire_l1ca, acquire_signal
 from pyrx.codes import CA_CHIP_RATE, gps_ca
 from pyrx.samples import SampleFile, read_samples
 from pyrx.signals import L1_FREQ
-from pyrx.tracking import track_l1ca
+from pyrx.signalspec import L5
+from pyrx.tracking import track, track_l1ca
 
 from fpgamodel import regmap as R
 from fpgamodel.channel import Channel
 from fpgamodel.compare import start_phase
-from fpgamodel.loop import Epoch, Tracker, compare_with_pyrx
-from fpgamodel.quantize import code_bits, pack_words, to_sign_mag
+from fpgamodel.loop import (
+    Epoch,
+    PilotTracker,
+    Tracker,
+    channel_start,
+    compare_with_pyrx,
+    pilot_seed,
+)
+from fpgamodel.quantize import code_bits, pack_words, to_iq_sign, to_sign_mag
 from tb.support import (
     CLK_NS,
     F_IF,
     FS,
+    PILOT_RECORDING,
     RECORDING,
     SpiMaster,
     assert_dumps_equal,
@@ -124,3 +138,108 @@ def tracker_doppler(steps: tuple[int, int]) -> float:
     carr = steps[0]
     f = carr / 2**32 * FS
     return f - F_IF
+
+
+PILOT_PRN = 18
+PILOT_SEED_AFTER_SYNC = 2000  # epochs: the loop's rate estimate has settled by then
+PILOT_DURATION = 1.0
+
+
+@cocotb.test()
+async def closed_loop_rtl_pilot(dut):
+    spec, prn = L5, PILOT_PRN
+    path = captures_dir(PILOT_RECORDING) / PILOT_RECORDING
+    acq = acquire_signal(read_samples(path, FS, True, 0.0, 0.020), FS, 0.0, spec, prn)
+    assert acq.detected
+    # pyrx's track, to seed the loop from and to compare it with: the sync comes 1.5 s in
+    ref = track(
+        SampleFile(path, FS, True), 0.0, spec, prn, acq.code_offset, acq.doppler, acq.cn0,
+        duration=1.6 + PILOT_SEED_AFTER_SYNC * 1e-3 + PILOT_DURATION,
+    )  # fmt: skip
+    assert ref.locked and ref.sec_sync is not None
+    k0 = ref.sec_sync + PILOT_SEED_AFTER_SYNC
+    seed = pilot_seed(ref, spec, prn, k0)
+    first, carr_phase, chip_q, frac = channel_start(ref, spec, k0, FS)
+    codes = to_iq_sign(read_samples(path, FS, True, first / FS, PILOT_DURATION))
+    np.savetxt(Path.cwd() / "samples.hex", pack_words(codes), fmt="%08x")
+
+    cocotb.start_soon(Clock(dut.clk, CLK_NS, unit="ns").start())
+    dut.load.value = 0
+    dut.stream_en.value = 0
+    dut.evt_in.value = 0
+    dut.n_samples.value = len(codes)
+    spi = SpiMaster(dut)
+    dut.rst.value = 1
+    await ClockCycles(dut.clk, 4)
+    dut.rst.value = 0
+    dut.load.value = 1
+    await ClockCycles(dut.clk, 2)
+    dut.load.value = 0
+
+    n_sums = await spi.read(R.N_SUMS)
+    assert (await spi.read(R.CODE_LEN), n_sums) == (spec.code_length, 8)
+    tracker = PilotTracker(spec, prn, FS, 0.0, seed)
+    first_steps = tracker.steps()
+    step_hi = first_steps[1] >> 32  # staged once: the loop moves the code step's low word only
+    await load_code(spi, 0, spec.code(prn), spec.data_code(prn))
+    await configure_channel(spi, 0, *first_steps, carr_phase, frac, chip_q)
+    await enable_channel(spi, 0)
+    await spi.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SAMPLE_IQ)
+    dut.stream_en.value = 1
+
+    dumps, schedule, coasted = [], [], 0
+    while True:
+        # wait on the levels, not the edges: playback can end while a dump is being served
+        if not int(dut.dump_irq.value) and not int(dut.done.value):
+            await First(RisingEdge(dut.dump_irq), RisingEdge(dut.done), Timer(5, unit="ms"))
+            assert int(dut.dump_irq.value) or int(dut.done.value), "no dump for 5 ms"
+        if not int(dut.dump_irq.value):
+            await ClockCycles(dut.clk, 8)  # a dump from the last sample is still in the pipeline
+            if not int(dut.dump_irq.value):
+                break  # done, and nothing pending
+        for d in await read_dumps_now(spi, 0, n_sums):
+            steps = tracker.update(d)
+            assert steps[1] >> 32 == step_hi
+            await spi.write_words(R.ch(0, R.CARR_STEP), [steps[0], steps[1] & 0xFFFF_FFFF])
+            coasted += tracker.coasting
+            dumps.append(d)
+            schedule.append(steps)
+        if not tracker.locked:
+            break
+    assert tracker.locked and coasted == 0
+    assert len(dumps) >= round(PILOT_DURATION * 1e3) - 1
+    assert await spi.read(R.ch(0, R.DUMP_MISSED)) == 0
+
+    # the same samples and step schedule through the model, and its dumps through a second
+    # tracker: the closed loop is bit-exact, the eight sums of every dump and the Doppler
+    m = Channel(
+        code_bits(spec.code(prn)),
+        code_len=spec.code_length,
+        data_bits=code_bits(spec.data_code(prn)),
+    )
+    m.sample_iq = True
+    m.set_steps(*first_steps)
+    m.set_phase(carr_phase, frac, chip_q)
+    m.enabled = True
+    model_tracker = PilotTracker(spec, prn, FS, 0.0, seed)
+    expected, history = [], []
+    k = 0
+    for start in range(0, len(codes), 12_000):
+        for dump in m.run(codes[start : start + 12_000]):
+            if k < len(schedule):
+                assert model_tracker.update(dump) == schedule[k], k
+                m.set_steps(*schedule[k])
+                code_q = m.dump_chip_q + m.dump_code_frac / 2**32
+                history.append(Epoch(first + dump.sample, model_tracker.doppler, code_q))
+            expected.append(dump)
+            k += 1
+    assert any((d.ipd, d.qpd) != (0, 0) for d in expected)
+    assert_dumps_equal(dumps, [replace(d, sample=-1) for d in expected])
+    assert model_tracker.doppler == tracker.doppler
+
+    dopp_rms, code_max = compare_with_pyrx(history, ref, FS, t_from=0.0, spec=spec)
+    dut._log.info(
+        f"{spec.name} PRN {prn}: Doppler RMS {dopp_rms:.4f} Hz, code max {code_max:.5f} chips"
+    )
+    assert dopp_rms < 1.5 * 0.0408  # the bounds of the model loop test, which runs 3 s
+    assert code_max < 1.5 * 0.00100
