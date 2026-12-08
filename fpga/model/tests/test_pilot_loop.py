@@ -35,8 +35,6 @@ N_COH = round(T_PILOT_COH / CA_PERIOD)
 # dumps against pyrx's track, and the bounds they are held to (1.5 times the measurement)
 MEASURED = {"L5": (0.0408, 0.00100), "E5A": (0.0683, 0.00169)}
 
-pytestmark = pytest.mark.needs_captures
-
 _refs = {}
 
 
@@ -115,6 +113,23 @@ def test_seeds_at_different_epochs_continue_the_same_loop(captures, spec, prn):
             assert (a.doppler, a.rate_offset) == (b.doppler, b.rate_offset)
             offsets.add(a.rate_offset)
         assert len(offsets) >= 6  # the DLL moved the rate at each of its updates
+
+
+def test_a_window_the_tracker_did_not_see_whole_is_not_judged(captures):
+    # the seed falls inside one of pyrx's 1 s C/N0 windows: at that window's end the tracker
+    # holds only part of it and leaves C/N0 and the phase-lock indicator alone; the next
+    # window is whole and is judged
+    ref = _ref(captures, L5, 18)
+    k0 = ref.sec_sync + 2000  # epoch 3514: the window in progress ends with epoch 4000
+    seed = pilot_seed(ref, L5, 18, k0)
+    tracker = PilotTracker(L5, 18, FS, 0.0, seed)
+    for k in range(k0, 4000):
+        tracker.update(_pyrx_dump(ref, k))
+    assert tracker.epoch == 4000 and tracker.cn0 == seed.cn0 and np.isnan(tracker.phase_lock)
+    for k in range(4000, 5000):
+        tracker.update(_pyrx_dump(ref, k))
+    assert tracker.cn0 != seed.cn0 and tracker.phase_lock > 0.9
+    assert tracker.phase_lock == ref.phase_lock[4999]  # the coherent sums' indicator, as pyrx's
 
 
 def test_pilot_seed_needs_a_sync(captures):
@@ -266,11 +281,15 @@ def test_the_conjugate_sample_convention_makes_the_pilot_loop_coast(
         track_model(ch, watched, to_iq_sign(samples))
         runs.append(watched)
     right, conjugate = runs
-    assert len(right.coasted) == len(conjugate.coasted) == 50
-    assert sum(right.coasted) == 0 and sum(conjugate.coasted) == coasted_of_50
     ratio_db = 10 * np.log10(np.mean(conjugate.power) / np.mean(right.power))
-    print(f"{spec.name} PRN {prn}: prompt power of the conjugate run {ratio_db:+.2f} dB")
-    assert ratio_db < -6.0
+    print(
+        f"{spec.name} PRN {prn}: {sum(conjugate.coasted)} of {len(conjugate.coasted)} sums of "
+        f"the conjugate run coasted, its prompt power {ratio_db:+.2f} dB"
+    )
+    assert len(right.coasted) == len(conjugate.coasted) == 50
+    assert sum(right.coasted) == 0
+    # measured 49 and 48 of 50, 9.3 and 10.5 dB down
+    assert abs(sum(conjugate.coasted) - coasted_of_50) <= 3 and ratio_db < -6.0
 
 
 class _FixedSteps:

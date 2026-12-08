@@ -71,7 +71,7 @@ The cocotb benches build the RTL with Icarus by default (`SIM=verilator` selects
 stream their samples from a hex file through a small Verilog wrapper, so simulation time is
 spent in the simulator, not in Python; the core and SPI benches load the playback RAM through
 register writes. The whole `fpga` run takes about fourteen minutes; the two channel cases on
-200 ms of the L1 recording are 90 s each, the two on 100 ms of the L5 band recording 46 s each.
+200 ms of the L1 recording are 90 s each, the two on 100 ms of the L5 band recording 45 s each.
 
 ## Sample encoding and channel arithmetic
 
@@ -89,8 +89,8 @@ end or a file calls Q. The L5 band recording's Q byte has the other sense (`pyrx
 the file as I − jQ), so the model's quantizer `fpgamodel.quantize.to_iq_sign` takes `pyrx`'s
 samples, and a board turns the pin at the top level. With the other sense a channel sees the
 conjugate signal, which turns at minus its Doppler: in a second of the recording the 1 ms
-prompts are 9 to 10 dB down and the pilot loop below coasts on nearly every 20 ms sum (49 of
-50 on GPS L5, 48 of 50 on Galileo E5a; `fpga/model/tests/test_pilot_loop.py`). Samples count
+prompts are 9.3 dB (GPS L5) and 10.5 dB (Galileo E5a) down and the pilot loop below coasts on
+nearly every 20 ms sum (49 and 48 of 50; `fpga/model/tests/test_pilot_loop.py`). Samples count
 only while valid, so a channel fed from the playback RAM freezes when the RAM ends.
 
 A core is built with one kind of channel (`rtl/channel.v`'s parameters): `CODE_LEN` = 1023

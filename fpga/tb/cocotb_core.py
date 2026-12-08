@@ -534,6 +534,14 @@ async def code_write_past_the_code_is_dropped(dut):
     code_len, n_sums = build_of(dut)
     n_words = (code_len + 31) // 32
     ch = dut.g[0].ch
+    passed_on = [0]  # code words the core hands to the channel: a dropped one never gets there
+
+    async def count_code_writes():
+        while True:
+            await RisingEdge(dut.clk)
+            passed_on[0] += int(ch.code_we.value)
+
+    cocotb.start_soon(count_code_writes())
     await write_code_words(bus, 0, 0, [0xAAAA_0000, 0xAAAA_0001])
     await write_code_words(bus, 0, n_words - 1, [0x1111_0000 + i for i in range(33)])
     assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == n_words + 32
@@ -562,6 +570,8 @@ async def code_write_past_the_code_is_dropped(dut):
     assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == 0
     await ClockCycles(dut.clk, 3)
     assert int(ch.code_mem[0].value) == 0xAAAA_0000
+    # only the words that exist reached the channel: two and the last one of each memory
+    assert passed_on[0] == (6 if n_sums == 8 else 3)
 
 
 # ---- map 0x0300: integration length, dump burst, first-sample latch, wide code step ------
@@ -920,23 +930,32 @@ def build_of(dut) -> tuple[int, int]:
     return int(dut.CODE_LEN.value), 8 if int(dut.DATA_CODE.value) else 6
 
 
-async def set_up_random_channel(bus, dut, seed: int) -> tuple[Channel, int]:
-    """Channel 0 with a random code in every code memory the build has, at a code period of
-    2000 samples (12 000 with 10,230-chip codes), enabled; returns the model in the same
-    state and the period."""
+def random_channel(dut, seed: int, carr_phase: int = 0):
+    """(model, code words, data code words or None, code step, period) of a channel with a
+    random code in every code memory the build has, at a code period of 2000 samples (12 000
+    with 10,230-chip codes); the model is enabled."""
     code_len, n_sums = build_of(dut)
     period = PERIOD if code_len < PERIOD else 12_000
     step = round(code_len / period * 2**34)
     rng = np.random.default_rng(seed)
     words = rng.integers(0, 2**32, size=(2, (code_len + 31) // 32), dtype=np.uint64)
-    await write_code_words(bus, 0, 0, words[0])
-    if n_sums == 8:
-        await write_code_words(bus, 0, R.CODE_WR_DATA_CODE, words[1])
+    data = words[1] if n_sums == 8 else None
+    m = Channel(words[0], code_len=code_len, data_bits=data)
+    m.set_steps(FAST_CARR, step)
+    m.set_phase(carr_phase, 0, 0)
+    m.enabled = True
+    return m, words[0], data, step, period
+
+
+async def set_up_random_channel(bus, dut, seed: int) -> tuple[Channel, int]:
+    """Channel 0 set up as `random_channel` and enabled; returns the model in the same
+    state and the period."""
+    m, words, data, step, period = random_channel(dut, seed)
+    await write_code_words(bus, 0, 0, words)
+    if data is not None:
+        await write_code_words(bus, 0, R.CODE_WR_DATA_CODE, data)
     await configure_channel(bus, 0, FAST_CARR, step)
     await enable_channel(bus, 0)
-    m = Channel(words[0], code_len=code_len, data_bits=words[1] if n_sums == 8 else None)
-    m.set_steps(FAST_CARR, step)
-    m.enabled = True
     return m, period
 
 
@@ -1091,3 +1110,64 @@ async def both_code_memories_load_over_the_bus(dut):
     swapped.set_steps(FAST_CARR, JUST_UNDER_A_CHIP)
     swapped.enabled = True
     assert swapped.run(samples) != expected
+
+
+@cocotb.test()
+async def soft_reset_in_a_pilot_build(dut):
+    # a soft reset clears the data code's sums with the rest and keeps both code memories:
+    # steps, phase and enable alone track the same samples again
+    bus = await start(dut)
+    assert build_of(dut) == (10230, 8)
+    m, period = await set_up_random_channel(bus, dut, seed=23)
+    m.sample_iq = True
+    codes = random_samples(2 * period + 100)
+    await play(bus, codes, R.CTRL_SAMPLE_IQ)
+    last = m.run(codes)[-1]
+    sums = [await bus.read(R.ch(0, off)) for off in (R.IPD, R.QPD)]
+    assert [signed32(w) for w in sums] == [last.ipd, last.qpd] and 0 not in sums
+    await bus.write(R.CTRL, R.CTRL_RESET)
+    await ClockCycles(dut.clk, 4)
+    zeroed = (R.EPOCH, R.IE, R.QE, R.IP, R.QP, R.IL, R.QL, R.IPD, R.QPD, R.CODE_WR_ADDR)
+    for off in zeroed:
+        assert await bus.read(R.ch(0, off)) == 0, hex(off)
+    assert await bus.read(R.CTRL) == 0  # the sample format too
+    fresh, _, _, step, _ = random_channel(dut, 23)
+    fresh.sample_iq = True
+    await configure_channel(bus, 0, FAST_CARR, step)
+    await enable_channel(bus, 0)
+    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK | R.CTRL_SAMPLE_IQ)
+    await start_playback(bus, len(codes))
+    dumps = (await collect_dumps(bus, 1, n_sums=8))[0]
+    assert_dumps_equal(dumps, fresh.run(codes), ignore_sample=True)
+
+
+@cocotb.test()
+async def pilot_channels_share_the_code_write_path(dut):
+    # run in a three-channel build: the code word, its address and the memory select are one
+    # set of registers for all channels, so codes written to two channels in turn, one of
+    # them data code first, must each land in their own channel's own memory
+    bus = await start(dut)
+    assert build_of(dut) == (10230, 8) and await bus.read(R.N_CHANNELS) == 3
+    a, a_code, a_data, step, period = random_channel(dut, 41)
+    b, b_code, b_data, _, _ = random_channel(dut, 42, carr_phase=0x4000_0000)
+    half = len(a_code) // 2
+    await write_code_words(bus, 0, 0, a_code[:half])
+    await write_code_words(bus, 2, R.CODE_WR_DATA_CODE, b_data)
+    await write_code_words(bus, 0, half, a_code[half:])
+    await write_code_words(bus, 0, R.CODE_WR_DATA_CODE, a_data)
+    await write_code_words(bus, 2, 0, b_code)
+    await configure_channel(bus, 0, FAST_CARR, step)
+    await configure_channel(bus, 2, FAST_CARR, step, 0x4000_0000)
+    await enable_channel(bus, 0)
+    await enable_channel(bus, 2)
+    codes = random_samples(3 * period + 100, seed=43)
+    a.sample_iq = b.sample_iq = True
+    await load_playback(bus, codes)
+    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK | R.CTRL_SAMPLE_IQ)
+    await start_playback(bus, len(codes))
+    dumps = await collect_dumps(bus, 3, n_sums=8)
+    expected_a, expected_b = a.run(codes), b.run(codes)
+    assert len(expected_a) == 3 and expected_a != expected_b
+    assert_dumps_equal(dumps[0], expected_a, ignore_sample=True)
+    assert_dumps_equal(dumps[2], expected_b, ignore_sample=True)
+    assert dumps[1] == []

@@ -39,6 +39,7 @@ PILOT_CASES = [
     "data_chip_at_one_chip_per_sample_across_the_wrap",
     "enable_right_after_phase_load_with_data_code",
     "real_samples_in_a_pilot_build",
+    "pilot_gaps_two_periods_per_dump_and_a_disable",
     pytest.param("recording_l5_100ms", marks=needs_pilot_captures),
     pytest.param("recording_e5a_100ms", marks=needs_pilot_captures),
 ]
