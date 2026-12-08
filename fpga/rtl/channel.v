@@ -3,7 +3,13 @@
 // prompt / late code correlation at quarter-chip tap spacing, integrate-and-dump every
 // integ code periods (1 to 20). Everything with a feedback loop lives in software.
 //
-// Samples are 2-bit {sign, mag} (values +/-1, +/-3) and count only while sample_valid is high
+// Samples are two bits: real {sign, mag} (values +/-1, +/-3) or, while sample_iq is high,
+// complex {real part negative, imaginary part negative} with each part +/-1; the mixer forms
+// the sample times the replica exp(-j phase). A build with DATA_CODE = 1 holds a second code
+// of the same length (the data component of a signal with a pilot), written with code_wsel
+// high, and correlates the mixed sample with its chip at the chip index into ipd and qpd,
+// which dump with the six sums; without it they read zero and code_wsel is ignored.
+// Samples count only while sample_valid is high
 // and the channel is active: enable takes effect eight clocks after it rises, and the channel
 // spends them re-reading the chips around its code phase, so a phase load or code write
 // followed at once by enable is still exact. A code write while enabled would leave those
@@ -34,12 +40,14 @@ module channel #(
     parameter CODE_LEN = 1023,
     parameter CODE_AW  = ($clog2(CODE_LEN) > 6) ? $clog2(CODE_LEN) : 6,  // chip index width, at least
                                                                          // one 32-chip word's worth
-    parameter ACC_W    = 25                  // 20 code periods of full-scale input do not wrap
+    parameter ACC_W    = 25,                 // 20 code periods of full-scale input do not wrap
+    parameter DATA_CODE = 0                  // 1: a second code with its prompt sums
 ) (
     input  wire        clk,
     input  wire        rst,
     input  wire        sample_valid,
-    input  wire [1:0]  sample,            // {sign, mag}
+    input  wire [1:0]  sample,            // {sign, mag}, or {re < 0, im < 0} with sample_iq
+    input  wire        sample_iq,
     input  wire        enable,
     input  wire [4:0]  integ,             // code periods per dump
     output wire        started,
@@ -51,11 +59,13 @@ module channel #(
     input  wire [31:0] code_frac_in,
     input  wire [CODE_AW+1:0] chip_q_in,  // quarter-chip index
     input  wire        code_we,
-    input  wire [CODE_AW-6:0] code_waddr, // 32-chip word index
+    input  wire        code_wsel,         // the write goes to the data code
+    input  wire [CODE_AW-6:0] code_waddr, // 32-chip word index within the code
     input  wire [31:0] code_wdata,
     input  wire        meas_strobe,
     output reg         dump,
     output reg  signed [ACC_W-1:0] ie, qe, ip, qp, il, ql,
+    output wire signed [ACC_W-1:0] ipd, qpd,  // the data code's prompt sums
     output reg  [31:0] epoch,
     output wire [31:0] meas_carr_phase,
     output wire [31:0] meas_code_frac,
@@ -66,7 +76,8 @@ module channel #(
 
     // ---- code memory and the chips around the current one ---------------------------
     (* syn_ramstyle = "block_ram" *) reg [31:0] code_mem [0:CODE_WORDS-1];
-    always @(posedge clk) if (code_we) code_mem[code_waddr] <= code_wdata;
+    wire code_we_d = (DATA_CODE != 0) && code_we && code_wsel;
+    always @(posedge clk) if (code_we && !code_we_d) code_mem[code_waddr] <= code_wdata;
 
     reg  [CODE_AW-1:0] rd_idx;  // combinational: the chip to read on this clock
     reg  [31:0] rd_word;
@@ -149,7 +160,7 @@ module channel #(
     wire tap_e = (qf_plus > 3'd3) ? c_next : c_cur;
     wire tap_l = (code_frac[33:32] < sp) ? c_prev : c_cur;
 
-    reg        s1_v, s1_dump;
+    reg        s1_v, s1_dump, s1_iq;
     reg [2:0]  s1_ph;
     reg [1:0]  s1_sample;
     reg        s1_e, s1_p, s1_l;
@@ -175,6 +186,7 @@ module channel #(
                 s1_dump   <= dump_now;
                 s1_ph     <= carr_acc[31:29];
                 s1_sample <= sample;
+                s1_iq     <= sample_iq;
                 s1_e      <= tap_e;
                 s1_p      <= c_cur;
                 s1_l      <= tap_l;
@@ -217,14 +229,26 @@ module channel #(
         end
     endfunction
 
+    // a complex sample (I, Q), each part +/-1, times the replica (cos, -sin):
+    // (I cos + Q sin, Q cos - I sin), +/-1 or +/-3 since |cos| and |sin| differ
+    wire signed [2:0] lo_c = lo_c_neg ? (lo_c_big ? -3'sd2 : -3'sd1) : (lo_c_big ? 3'sd2 : 3'sd1);
+    wire signed [2:0] lo_s = lo_s_neg ? (lo_s_big ? -3'sd2 : -3'sd1) : (lo_s_big ? 3'sd2 : 3'sd1);
+    wire signed [2:0] i_cos = s1_sample[1] ? -lo_c : lo_c;
+    wire signed [2:0] i_sin = s1_sample[1] ? -lo_s : lo_s;
+    wire signed [2:0] q_cos = s1_sample[0] ? -lo_c : lo_c;
+    wire signed [2:0] q_sin = s1_sample[0] ? -lo_s : lo_s;
+    wire signed [4:0] iq_i = {{2{i_cos[2]}}, i_cos} + {{2{q_sin[2]}}, q_sin};
+    wire signed [4:0] iq_q = {{2{q_cos[2]}}, q_cos} - {{2{i_sin[2]}}, i_sin};
+
     reg s2_v, s2_dump, s2_e, s2_p, s2_l;
     reg signed [4:0] mix_i, mix_q;
     always @(posedge clk) begin
         s2_v    <= s1_v && !rst;
         s2_dump <= s1_dump;
         s2_e <= s1_e; s2_p <= s1_p; s2_l <= s1_l;
-        mix_i <=  prod(s1_sample[1], s1_sample[0], lo_c_neg, lo_c_big);
-        mix_q <= -prod(s1_sample[1], s1_sample[0], lo_s_neg, lo_s_big);  // replica exp(-j phase)
+        // a real sample times the replica exp(-j phase): (s cos, -s sin)
+        mix_i <= s1_iq ? iq_i :  prod(s1_sample[1], s1_sample[0], lo_c_neg, lo_c_big);
+        mix_q <= s1_iq ? iq_q : -prod(s1_sample[1], s1_sample[0], lo_s_neg, lo_s_big);
     end
 
     // ---- stage 2: correlate and dump ------------------------------------------------
@@ -255,6 +279,58 @@ module channel #(
             end
         end
     end
+
+    // ---- the data code: its chip at the chip index, correlated beside the prompt ----------
+    // d_cur / d_next hold the data chips at chip_idx and chip_idx + 1, kept as c_cur and
+    // c_next are from a second memory read at the same index.
+    generate if (DATA_CODE != 0) begin : g_data
+        (* syn_ramstyle = "block_ram" *) reg [31:0] data_mem [0:CODE_WORDS-1];
+        always @(posedge clk) if (code_we_d) data_mem[code_waddr] <= code_wdata;
+        reg [31:0] rd_word_d;
+        always @(posedge clk) rd_word_d <= data_mem[rd_idx[CODE_AW-1:5]];
+        wire rd_data_d = rd_word_d[rd_bit];
+
+        reg d_cur, d_next;
+        always @(posedge clk) begin
+            if (advance) begin
+                d_cur  <= d_next;
+                d_next <= rd_data_d;
+            end else if (!active) begin
+                case (ready_cnt)
+                    4'd2: d_cur  <= rd_data_d;
+                    4'd3: d_next <= rd_data_d;
+                    default: ;
+                endcase
+            end
+        end
+
+        reg s1_d, s2_d;
+        always @(posedge clk) begin
+            if (v0) s1_d <= d_cur;
+            s2_d <= s1_d;
+        end
+
+        reg signed [ACC_W-1:0] a_ipd, a_qpd, r_ipd, r_qpd;
+        wire signed [ACC_W-1:0] n_ipd = a_ipd + (s2_d ? -mi : mi);
+        wire signed [ACC_W-1:0] n_qpd = a_qpd + (s2_d ? -mq : mq);
+        always @(posedge clk) begin
+            if (rst) begin
+                a_ipd <= 0; a_qpd <= 0; r_ipd <= 0; r_qpd <= 0;
+            end else if (s2_v) begin
+                if (s2_dump) begin
+                    r_ipd <= n_ipd; r_qpd <= n_qpd;
+                    a_ipd <= 0; a_qpd <= 0;
+                end else begin
+                    a_ipd <= n_ipd; a_qpd <= n_qpd;
+                end
+            end
+        end
+        assign ipd = r_ipd;
+        assign qpd = r_qpd;
+    end else begin : g_no_data
+        assign ipd = {ACC_W{1'b0}};
+        assign qpd = {ACC_W{1'b0}};
+    end endgenerate
 
     // ---- measurement latch: the state before the strobed sample ----------------------
     reg [31:0] meas_carr_r, meas_frac_r, meas_epoch_r;

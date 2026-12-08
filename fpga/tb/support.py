@@ -2,6 +2,7 @@
 
 import os
 import random
+from dataclasses import replace
 from pathlib import Path
 from typing import Protocol
 
@@ -17,13 +18,14 @@ from fpgamodel.channel import Dump, code_step, nco_step
 from fpgamodel.quantize import code_bits, pack_words
 
 RECORDING = "L1_20211226_082401_24MHz_I.bin"
+PILOT_RECORDING = "L5_20211226_082401_24MHz_IQ.bin"  # GPS L5 and Galileo E5a at zero IF, I/Q
 FS, F_IF = 24e6, 6.0e6
 CLK_NS = 10
 
 
-def captures_dir() -> Path | None:
+def captures_dir(recording: str = RECORDING) -> Path | None:
     value = os.environ.get("PYRX_CAPTURES")
-    if value and (Path(value) / RECORDING).is_file():
+    if value and (Path(value) / recording).is_file():
         return Path(value)
     return None
 
@@ -51,7 +53,8 @@ class ChannelBench:
         cocotb.start_soon(Clock(dut.clk, CLK_NS, unit="ns").start())
         for name in ("load", "n_samples", "gap", "stream_en", "pause_en", "pause_at", "enable",
                      "carr_step", "code_step", "load_phase", "carr_phase_in", "code_frac_in",
-                     "chip_q_in", "code_we", "code_waddr", "code_wdata", "meas_strobe"):
+                     "chip_q_in", "code_we", "code_wsel", "code_waddr", "code_wdata", "meas_strobe",
+                     "sample_iq"):
             getattr(dut, name).value = 0
         dut.spacing_q.value = 1
         dut.integ.value = 1
@@ -72,6 +75,7 @@ class ChannelBench:
                 dut.ip.value.to_signed(), dut.qp.value.to_signed(),
                 dut.il.value.to_signed(), dut.ql.value.to_signed(),
                 int(dut.dump_sample.value),
+                dut.ipd.value.to_signed(), dut.qpd.value.to_signed(),
             ))
 
     async def load_samples(self, codes: np.ndarray, gap: int = 0) -> None:
@@ -83,14 +87,17 @@ class ChannelBench:
         self.dut.load.value = 0
         await RisingEdge(self.dut.clk)
 
-    async def load_code(self, words: np.ndarray) -> None:
+    async def load_code(self, words: np.ndarray, data: bool = False) -> None:
+        """Write a code's words: the pilot's (or only) code, or with `data` the data code."""
         dut = self.dut
+        dut.code_wsel.value = int(data)
         for addr, word in enumerate(words):
             dut.code_we.value = 1
             dut.code_waddr.value = addr
             dut.code_wdata.value = int(word)
             await RisingEdge(dut.clk)
         dut.code_we.value = 0
+        dut.code_wsel.value = 0
         await ClockCycles(dut.clk, 8)  # the channel refreshes its chip neighbors
 
     def set_steps(self, carr_step: int, code_step: int) -> None:
@@ -179,7 +186,7 @@ class ChannelBench:
 
 def assert_dumps_equal(rtl: list[Dump], model: list[Dump], ignore_sample: bool = False) -> None:
     def key(d: Dump):
-        return (d.epoch, d.ie, d.qe, d.ip, d.qp, d.il, d.ql) if ignore_sample else d
+        return replace(d, sample=0) if ignore_sample else d
 
     assert len(rtl) == len(model), f"{len(rtl)} RTL dumps, {len(model)} model dumps"
     for a, b in zip(rtl, model, strict=True):

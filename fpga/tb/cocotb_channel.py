@@ -1,17 +1,29 @@
 """Channel RTL against the bit-true model: every dump must match exactly."""
 
+from dataclasses import replace
+
 import cocotb
 import numpy as np
-from pyrx.acquisition import acquire_l1ca
+from pyrx.acquisition import acquire_l1ca, acquire_signal
 from pyrx.codes import gps_ca
 from pyrx.samples import read_samples
+from pyrx.signalspec import E5A, L5
 
-from fpgamodel.channel import Channel, Dump, Measurement, code_step, synthetic_codes
+from fpgamodel.channel import (
+    Channel,
+    Dump,
+    Measurement,
+    code_step,
+    nco_step,
+    synthetic_codes,
+    synthetic_pilot_codes,
+)
 from fpgamodel.compare import start_phase
-from fpgamodel.quantize import code_bits, to_sign_mag
+from fpgamodel.quantize import code_bits, to_iq_sign, to_sign_mag
 from tb.support import (
     F_IF,
     FS,
+    PILOT_RECORDING,
     RECORDING,
     ChannelBench,
     assert_dumps_equal,
@@ -598,3 +610,192 @@ async def disable_for_one_and_two_clocks(dut):
     expected = model(doppler=doppler).run(kept)
     assert_dumps_equal(bench.dumps, expected, ignore_sample=True)
     assert len(bench.dumps) >= 2
+
+
+# ---- 1-bit I/Q samples and the data code ----------------------------------------------
+
+
+@cocotb.test()
+async def iq_samples_in_an_l1_build(dut):
+    # the sample format does not depend on the build: a channel without a data code takes
+    # complex samples into its six sums, and its data sums read zero
+    from pyrx.synth import synth_l1ca
+
+    doppler = 1000.0
+    x = synth_l1ca(PRN, FS, F_IF, doppler, 0, 72_000, 45.0, iq=True)
+    codes = to_iq_sign(x)
+    bench = await setup(dut, doppler=doppler)
+    dut.sample_iq.value = 1
+    await run_all(bench, codes)
+    m = model(doppler=doppler)
+    m.sample_iq = True
+    expected = m.run(codes)
+    assert len(expected) >= 2 and abs(complex(expected[1].ip, expected[1].qp)) > 1500
+    assert expected != model(doppler=doppler).run(codes)  # not what the real format gives
+    assert all((d.ipd, d.qpd) == (0, 0) for d in bench.dumps)
+    assert_dumps_equal(bench.dumps, expected)
+
+
+def pilot_steps(spec, doppler: float) -> tuple[int, int]:
+    """(carrier step, code step) of a pilot signal at zero IF."""
+    return nco_step(doppler, FS), code_step(spec.chip_rate * (1 + doppler / spec.carrier), FS)
+
+
+def pilot_model(spec, prn, doppler=0.0, phase=(0, 0, 0)) -> Channel:
+    ch = Channel(
+        code_bits(spec.code(prn)),
+        code_len=spec.code_length,
+        data_bits=code_bits(spec.data_code(prn)),
+    )
+    ch.sample_iq = True
+    ch.set_steps(*pilot_steps(spec, doppler))
+    ch.set_phase(*phase)
+    ch.enabled = True
+    return ch
+
+
+async def pilot_setup(dut, spec, prn, doppler=0.0, phase=(0, 0, 0)) -> ChannelBench:
+    bench = ChannelBench(dut)
+    await bench.start()
+    await bench.load_code(code_bits(spec.code(prn)))
+    await bench.load_code(code_bits(spec.data_code(prn)), data=True)
+    dut.sample_iq.value = 1
+    bench.set_steps(*pilot_steps(spec, doppler))
+    await bench.load_phase(*phase)
+    await bench.set_enable(True)
+    return bench
+
+
+@cocotb.test()
+async def pilot_and_data_dumps_match_model(dut):
+    doppler = 1500.0
+    codes = synthetic_pilot_codes(L5, 18, FS, doppler, 0, 24_000 * 30, 45.0)
+    bench = await pilot_setup(dut, L5, 18, doppler)
+    await run_all(bench, codes)
+    expected = pilot_model(L5, 18, doppler).run(codes)
+    assert len(expected) >= 29
+    # both components are there: over the dumps the data prompt is as large as the pilot's
+    pilot = sum(abs(complex(d.ip, d.qp)) for d in expected)
+    data = sum(abs(complex(d.ipd, d.qpd)) for d in expected)
+    assert pilot > 29 * 1500 and 0.8 * pilot < data < 1.25 * pilot
+    assert_dumps_equal(bench.dumps, expected)
+
+
+def _random_pilot_codes(seed: int) -> tuple[np.ndarray, np.ndarray]:
+    words = np.random.default_rng(seed).integers(0, 2**32, size=(2, 320), dtype=np.uint64)
+    return words[0], words[1]
+
+
+def _random_pilot_model(seed: int, step: int, phase=(0, 0, 0), iq=True, spacing_q=1) -> Channel:
+    pilot, data = _random_pilot_codes(seed)
+    m = Channel(pilot, code_len=10230, data_bits=data)
+    m.sample_iq = iq
+    m.spacing_q = spacing_q
+    m.set_steps(CARR_STEP, step)
+    m.set_phase(*phase)
+    m.enabled = True
+    return m
+
+
+async def _random_pilot_bench(dut, seed: int) -> ChannelBench:
+    pilot, data = _random_pilot_codes(seed)
+    bench = ChannelBench(dut)
+    await bench.start()
+    await bench.load_code(pilot)
+    await bench.load_code(data, data=True)
+    return bench
+
+
+@cocotb.test()
+async def data_chip_at_one_chip_per_sample_across_the_wrap(dut):
+    # the chip index advances on every sample but one in 2^34, through the end of a code
+    # that is not a whole number of 32-chip words: the data sum uses the chip at the index
+    # on every sample, as the pilot's prompt does
+    codes = np.random.default_rng(11).integers(0, 4, size=3 * 10_230 + 500, dtype=np.uint8)
+    phase = (0, 0x8000_0000, 4 * 10_200)  # the first wrap comes 30 samples in
+    bench = await _random_pilot_bench(dut, seed=12)
+    dut.sample_iq.value = 1
+    bench.set_steps(CARR_STEP, JUST_UNDER_A_CHIP)
+    await bench.load_phase(*phase)
+    await bench.set_enable(True)
+    await run_all(bench, codes)
+    expected = _random_pilot_model(12, JUST_UNDER_A_CHIP, phase).run(codes)
+    assert len(expected) == 4 and expected[0].sample == 30
+    assert_dumps_equal(bench.dumps, expected)
+
+
+@cocotb.test()
+async def enable_right_after_phase_load_with_data_code(dut):
+    # the phase lands at the code's first chip, its last and one in the middle, and the
+    # enable follows on the next clock: the first samples after the guard already use the
+    # data chip at the new index, also where the index then passes the code's end
+    codes = np.random.default_rng(13).integers(0, 4, size=32_000, dtype=np.uint8)
+    bench = await _random_pilot_bench(dut, seed=14)
+    for step in (JUST_UNDER_A_CHIP, L5_AT_24_MSPS):
+        for chip in (0, 10_229, 5000):
+            phase = (0x1234_5678, 0xF000_0000, 4 * chip + 3)
+            await bench.restart()
+            dut.sample_iq.value = 1
+            dut.spacing_q.value = 2
+            bench.set_steps(CARR_STEP, step)
+            await bench.load_samples(codes)
+            bench.stream()
+            await bench.pause_at(5000)
+            dut.carr_phase_in.value, dut.code_frac_in.value, dut.chip_q_in.value = phase
+            dut.load_phase.value = 1
+            bench.resume()
+            await cocotb.triggers.RisingEdge(dut.clk)
+            dut.load_phase.value = 0
+            dut.enable.value = 1  # no wait for the chips around the new phase
+            await bench.finish()
+            k0 = bench.started()[1]
+            assert k0 == 5009, k0  # the eight-clock guard, then the first sample it accepts
+            expected = _random_pilot_model(14, step, phase, spacing_q=2).run(codes[k0:])
+            assert len(expected) >= 1, (step, chip)
+            shifted = [replace(d, sample=d.sample + k0) for d in expected]
+            assert_dumps_equal(bench.dumps, shifted)
+
+
+@cocotb.test()
+async def real_samples_in_a_pilot_build(dut):
+    # the build's code length and data code do not depend on the sample format: 2-bit real
+    # samples go into all eight sums
+    codes = np.random.default_rng(15).integers(0, 4, size=60_000, dtype=np.uint8)
+    bench = await _random_pilot_bench(dut, seed=16)
+    bench.set_steps(CARR_STEP, L5_AT_24_MSPS)
+    await bench.load_phase(0, 0, 0)
+    await bench.set_enable(True)
+    await run_all(bench, codes)
+    expected = _random_pilot_model(16, L5_AT_24_MSPS, iq=False).run(codes)
+    assert len(expected) == 2 and all((d.ipd, d.qpd) != (0, 0) for d in expected)
+    assert expected != _random_pilot_model(16, L5_AT_24_MSPS, iq=True).run(codes)
+    assert_dumps_equal(bench.dumps, expected)
+
+
+async def _pilot_recording(dut, spec, prn: int, seconds: float) -> None:
+    # pyrx's samples of the recording as 1-bit I/Q codes, the NCOs fixed where the
+    # acquisition found the satellite: every dump's eight sums are the model's
+    x = read_samples(captures_dir(PILOT_RECORDING) / PILOT_RECORDING, FS, iq=True, duration=seconds)
+    acq = acquire_signal(x[: round(FS * 0.020)], FS, 0.0, spec, prn)
+    assert acq.detected
+    chip_rate = spec.chip_rate * (1 + acq.doppler / spec.carrier)
+    chip_q, frac = start_phase(acq.code_offset, chip_rate, spec.code_length)
+    codes = to_iq_sign(x)
+    bench = await pilot_setup(dut, spec, prn, acq.doppler, phase=(0, frac, chip_q))
+    await run_all(bench, codes)
+    expected = pilot_model(spec, prn, acq.doppler, phase=(0, frac, chip_q)).run(codes)
+    assert len(expected) >= round(seconds * 1000) - 1
+    pilot = sum(abs(complex(d.ip, d.qp)) for d in expected)
+    data = sum(abs(complex(d.ipd, d.qpd)) for d in expected)
+    assert data > 0.5 * pilot > 0  # the satellite's data component is in the data sums
+    assert_dumps_equal(bench.dumps, expected)
+
+
+@cocotb.test()
+async def recording_l5_100ms(dut):
+    await _pilot_recording(dut, L5, 18, 0.1)
+
+
+@cocotb.test()
+async def recording_e5a_100ms(dut):
+    await _pilot_recording(dut, E5A, 8, 0.1)

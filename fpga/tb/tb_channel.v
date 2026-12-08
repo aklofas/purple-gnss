@@ -8,6 +8,7 @@ module tb_channel #(
     parameter CODE_LEN = 1023,
     parameter CODE_AW = ($clog2(CODE_LEN) > 6) ? $clog2(CODE_LEN) : 6,
     parameter ACC_W = 25,
+    parameter DATA_CODE = 0,
     parameter MAX_SAMPLES = 5_000_000,
     parameter DUMP_LATENCY = 2   // clock edges from the one taking the wrap sample to dump high
 ) (
@@ -26,6 +27,7 @@ module tb_channel #(
     output reg  [31:0] started_at,
     output reg  [31:0] started_count,
     input  wire        enable,
+    input  wire        sample_iq,
     input  wire [4:0]  integ,
     input  wire [31:0] carr_step,
     input  wire [33:0] code_step,
@@ -35,11 +37,12 @@ module tb_channel #(
     input  wire [31:0] code_frac_in,
     input  wire [CODE_AW+1:0] chip_q_in,
     input  wire        code_we,
+    input  wire        code_wsel,
     input  wire [CODE_AW-6:0] code_waddr,
     input  wire [31:0] code_wdata,
     input  wire        meas_strobe,
     output wire        dump,
-    output wire signed [ACC_W-1:0] ie, qe, ip, qp, il, ql,
+    output wire signed [ACC_W-1:0] ie, qe, ip, qp, il, ql, ipd, qpd,
     output wire [31:0] epoch,
     output wire [31:0] meas_carr_phase, meas_code_frac, meas_epoch,
     output wire [CODE_AW+1:0] meas_chip_q
@@ -86,16 +89,17 @@ module tb_channel #(
         end
     end
 
-    channel #(.CODE_LEN(CODE_LEN), .CODE_AW(CODE_AW), .ACC_W(ACC_W)) ch (
+    channel #(.CODE_LEN(CODE_LEN), .CODE_AW(CODE_AW), .ACC_W(ACC_W), .DATA_CODE(DATA_CODE)) ch (
         .clk(clk), .rst(rst),
-        .sample_valid(valid), .sample(sample),
+        .sample_valid(valid), .sample(sample), .sample_iq(sample_iq),
         .enable(enable), .integ(integ), .started(started),
         .carr_step(carr_step), .code_step(code_step), .spacing_q(spacing_q),
         .load_phase(load_phase), .carr_phase_in(carr_phase_in), .code_frac_in(code_frac_in),
         .chip_q_in(chip_q_in),
-        .code_we(code_we), .code_waddr(code_waddr), .code_wdata(code_wdata),
+        .code_we(code_we), .code_wsel(code_wsel), .code_waddr(code_waddr), .code_wdata(code_wdata),
         .meas_strobe(meas_strobe),
-        .dump(dump), .ie(ie), .qe(qe), .ip(ip), .qp(qp), .il(il), .ql(ql), .epoch(epoch),
+        .dump(dump), .ie(ie), .qe(qe), .ip(ip), .qp(qp), .il(il), .ql(ql), .ipd(ipd), .qpd(qpd),
+        .epoch(epoch),
         .meas_carr_phase(meas_carr_phase), .meas_code_frac(meas_code_frac),
         .meas_epoch(meas_epoch), .meas_chip_q(meas_chip_q)
     );

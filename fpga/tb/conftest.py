@@ -14,7 +14,7 @@ from xml.etree import ElementTree
 import pytest
 from cocotb_tools.runner import Runner, get_results, get_runner
 
-from tb.support import RECORDING
+from tb.support import PILOT_RECORDING, RECORDING
 
 TB = Path(__file__).resolve().parent
 FPGA = TB.parent
@@ -25,15 +25,19 @@ CAPTURES = os.environ.get("PYRX_CAPTURES")
 if CAPTURES:
     # the simulator runs in its own directory, so a relative path has to be made absolute here
     CAPTURES = os.environ["PYRX_CAPTURES"] = str(Path(CAPTURES).resolve())
-_have_recording = bool(CAPTURES and (Path(CAPTURES) / RECORDING).is_file())
 needs_captures = pytest.mark.needs_captures  # a case on the recording (see pytest.ini)
+needs_pilot_captures = pytest.mark.needs_captures(PILOT_RECORDING)  # on the L5 band recording
 
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_setup(item):
     # before any fixture: a build is not worth making for a case that cannot run
-    if item.get_closest_marker("needs_captures") and not _have_recording:
-        reason = "PYRX_CAPTURES does not name the directory holding the recording"
+    marker = item.get_closest_marker("needs_captures")
+    if marker is None:
+        return
+    recording = marker.args[0] if marker.args else RECORDING
+    if not (CAPTURES and (Path(CAPTURES) / recording).is_file()):
+        reason = f"PYRX_CAPTURES does not name the directory holding the recording {recording}"
         if os.environ.get("PYRX_REQUIRE_CAPTURES"):
             pytest.fail(f"{reason} (PYRX_REQUIRE_CAPTURES is set)")
         pytest.skip(reason)
