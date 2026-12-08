@@ -125,6 +125,7 @@ class Channel:
         self._periods = 0  # code periods completed since the last dump
         self._acc = [0] * self.n_sums  # ie, qe, ip, qp, il, ql and, with a data code, ipd, qpd
         self.dump_code_frac = 0  # code NCO fraction right after the last dump's wrap
+        self.dump_chip_q = 0  # and its quarter-chip index there: 0 below a quarter chip per sample
 
     # ---- configuration ---------------------------------------------------------
     @property
@@ -184,6 +185,7 @@ class Channel:
         self._periods = 0
         self.integ = self._integ_shadow
         self.dump_code_frac = self.code_acc
+        self.dump_chip_q = self.chip_q
         self.epoch += 1
         sums = [self._wrap(a) for a in self._acc]
         d = Dump(self.epoch, *sums[:6], self.sample_count, *sums[6:])

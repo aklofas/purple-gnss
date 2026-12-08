@@ -19,14 +19,23 @@ difference 3 is the firmware's. Four deliberate differences from pyrx:
    the residual carrier of pull-in leave alone.
 4. The FLL pull-in is the 1 ms two-stage one (5 Hz, then 2 Hz); pyrx pulls in on 2 ms then
    5 ms coherent sums, so the two Dopplers agree only from the handover on.
+
+`PilotTracker` is the loop of a pilot signal (GPS L5, Galileo E5a) in its steady state, after
+the secondary code is known: the channel dumps every 1 ms code period, the tracker removes the
+secondary chip from each prompt and runs pyrx's carrier loop on coherent sums of 20 ms and
+pyrx's DLL every 10 ms, with differences 1 to 3 as above. It has no pull-in and no search
+for the secondary code: it starts from a `PilotSeed`, the state of a pyrx track at an epoch
+after the sync (`pilot_seed`), with the channel placed where pyrx's NCOs stood
+(`channel_start`).
 """
 
-from dataclasses import dataclass
-from math import atan, log10, nan, pi, sqrt
+from dataclasses import dataclass, replace
+from math import atan, ceil, log10, nan, pi, sqrt
 
 import numpy as np
 from pyrx.codes import CA_CHIP_RATE, CA_PERIOD
 from pyrx.signals import L1_FREQ
+from pyrx.signalspec import L1CA, SignalSpec
 from pyrx.tracking import (
     CN0_LOST,
     LOST_WINDOWS,
@@ -34,11 +43,14 @@ from pyrx.tracking import (
     T_CN0,
     T_DLL,
     T_FLL_PULLIN,
+    T_PILOT_COH,
     CarrierLoop,
+    TrackResult,
     dll_update,
 )
 
 from fpgamodel.channel import Channel, Dump, code_step, nco_step
+from fpgamodel.compare import start_phase
 
 B_FLL = (5.0, 2.0)  # Hz, halves of a 1 ms two-stage pull-in (pyrx sums 2 ms then 5 ms instead)
 
@@ -46,8 +58,8 @@ B_FLL = (5.0, 2.0)  # Hz, halves of a 1 ms two-stage pull-in (pyrx sums 2 ms the
 @dataclass(frozen=True)
 class Epoch:
     """Loop state after one dump: the dump's sample count (up to and including its last
-    sample), the Doppler the loop then set, and the code fraction (quarter chips) the code
-    NCO held at that sample."""
+    sample), the Doppler the loop then set, and the code phase (quarter chips: the index
+    after the wrap and its fraction) the code NCO held at that sample."""
 
     sample: int
     doppler: float
@@ -141,13 +153,7 @@ class Tracker:
         self._sum_d += prompt.real**2 - prompt.imag**2
         self._sum_p += abs(prompt) ** 2
         if self.epoch % self._n_cn0 == 0:
-            mag2 = np.array(self._prompt_mag2)
-            m2, m4 = mag2.mean(), (mag2 * mag2).mean()
-            s = sqrt(max(2.0 * m2 * m2 - m4, 0.0))
-            n = m2 - s
-            if n > 0.0:
-                s = max(s, 0.01 * n)
-                self.cn0 += 0.5 * (10.0 * log10(s / n / t) - self.cn0)
+            self.cn0 = _cn0_from_moments(self.cn0, self._prompt_mag2)
             # the phase-lock indicator as pyrx sums it, in the same order, and its loss rule
             self.phase_lock = self._sum_d / self._sum_p if self._sum_p > 0.0 else nan
             # the carrier spins by design in the window that holds the pull-in: the first
@@ -162,7 +168,222 @@ class Tracker:
         return self.steps()
 
 
-def track_model(ch: Channel, tracker: Tracker, codes: np.ndarray, block: int = 12_000) -> list[Epoch]:
+def _cn0_from_moments(cn0: float, prompt_mag2: list[float]) -> float:
+    """The C/N0 estimate moved halfway to that of one window of 1 ms prompts, given their
+    squared magnitudes; unchanged for a window without noise."""
+    mag2 = np.array(prompt_mag2)
+    m2, m4 = mag2.mean(), (mag2 * mag2).mean()
+    s = sqrt(max(2.0 * m2 * m2 - m4, 0.0))
+    n = m2 - s
+    if n > 0.0:
+        s = max(s, 0.01 * n)
+        cn0 += 0.5 * (10.0 * log10(s / n / CA_PERIOD) - cn0)
+    return cn0
+
+
+@dataclass(frozen=True)
+class PilotSeed:
+    """What a pilot loop holds before epoch `epoch` of a pyrx track (pyrx's count of 1 ms
+    epochs from the channel's start), an epoch after the secondary code's sync: the Doppler
+    and C/N0 in force, the secondary code's origin and polarity, the carrier loop's state,
+    and the sums in progress, since the 20 ms coherent sums count from the sync and the 10 ms
+    windows from the channel's start, so that in general an epoch starts neither."""
+
+    epoch: int
+    doppler: float  # Hz
+    cn0: float  # dB-Hz
+    sec_origin: int
+    sec_polarity: int
+    carrier: CarrierLoop
+    coh_acc: complex  # the coherent sum in progress, its prompts' power and their count
+    coh_pow: float
+    coh_n: int
+    sum_e: float  # early and late magnitudes of the DLL window in progress
+    sum_l: float
+    rate_offset: float  # chips per second, from the last DLL update
+
+
+def pilot_seed(ref: TrackResult, spec: SignalSpec, prn: int, k0: int) -> PilotSeed:
+    """The seed for a pilot loop that takes over a pyrx track at its epoch `k0`.
+
+    pyrx returns its Doppler but not its loop's state, so that state is rebuilt by replaying
+    pyrx's own updates on its recorded sums, with the same calls in the same order, from the
+    FLL handover on: the Costas loop on single prompts up to and including the sync epoch,
+    then the hold's window and the coherent sums counted from the sync, and the early and
+    late magnitudes on the DLL's windows. `k0` must lie after the sync, within the track.
+    """
+    if ref.sec_sync is None or not ref.sec_sync < k0 <= len(ref.t):
+        raise ValueError(f"epoch {k0} is not after the secondary code's sync ({ref.sec_sync})")
+    sec = spec.secondary(prn)
+    n_dll, n_coh = round(T_DLL / CA_PERIOD), round(T_PILOT_COH / CA_PERIOD)
+    epoch_chips = spec.code_length // spec.epochs
+    pll = CarrierLoop()
+    coh_acc, coh_pow, coh_n = 0j, 0.0, 0
+    sum_e = sum_l = advance = 0.0
+    for k in range(k0):
+        c = ref.corr[k].astype(np.complex128)
+        prompt = complex(c[0])
+        epoch = k + 1
+        if epoch * CA_PERIOD <= T_FLL_PULLIN:
+            pass  # the FLL's pull-in leaves the loop's state alone
+        elif k <= ref.sec_sync:
+            pll.update(prompt, epoch % n_dll == 0)
+        else:
+            pll.fade_window(prompt, epoch % n_dll == 0)
+            coh_acc += prompt * (sec[(k - ref.sec_origin) % len(sec)] * ref.sec_polarity)
+            coh_pow += abs(prompt) ** 2
+            coh_n += 1
+            if coh_n == n_coh:
+                pll.update_coherent(coh_acc, coh_pow, T_PILOT_COH)
+                coh_acc, coh_pow, coh_n = 0j, 0.0, 0
+        sum_e += float(abs(c[1]))
+        sum_l += float(abs(c[2]))
+        if epoch % n_dll == 0:
+            advance = dll_update(sum_e, sum_l, epoch_chips, spec.dll_slope)[1]
+            sum_e = sum_l = 0.0
+    return PilotSeed(
+        epoch=k0,
+        doppler=float(ref.doppler[k0 - 1]),
+        cn0=float(ref.cn0[k0 - 1]),
+        sec_origin=ref.sec_origin,
+        sec_polarity=ref.sec_polarity,
+        carrier=pll,
+        coh_acc=coh_acc,
+        coh_pow=coh_pow,
+        coh_n=coh_n,
+        sum_e=sum_e,
+        sum_l=sum_l,
+        rate_offset=advance * spec.chip_rate / T_DLL,
+    )
+
+
+def channel_start(ref: TrackResult, spec: SignalSpec, k0: int, fs: float) -> tuple[int, int, int, int]:
+    """Where to start a channel that takes over a pyrx track at its epoch `k0`: the index of
+    the first sample of that epoch's code period, and the carrier phase word, quarter-chip
+    index and 32-bit fraction of pyrx's NCOs at that sample. The channel's first dump is then
+    epoch `k0`, whole."""
+    doppler = float(ref.doppler[k0 - 1])  # in force during epoch k0
+    t_window = float(ref.t[k0])
+    t_code = t_window + (float(ref.code_offset[k0]) - t_window + 0.5 * CA_PERIOD) % CA_PERIOD
+    t_code -= 0.5 * CA_PERIOD  # the code period's exact start, within half a sample of the window's
+    first = ceil(t_code * fs)
+    f_if = 0.0  # pyrx's NCO phase counts from the IF phase at sample 0; the recordings here are at zero IF
+    phase = float(ref.phase[k0]) + (f_if + doppler) * (first - round(t_window * fs)) / fs
+    chip_rate = spec.chip_rate * (1.0 + doppler / spec.carrier)
+    chip_q, frac = start_phase(t_code - first / fs, chip_rate, spec.code_length)
+    return first, round((phase % 1.0) * 2**32) % 2**32, chip_q, frac
+
+
+class PilotTracker:
+    """The steady-state loop of a pilot signal on a channel's 1 ms dumps, continuing a pyrx
+    track from `seed`. Per dump, in pyrx's order: the prompt goes into the hold's power window;
+    the prompt with its secondary chip removed adds to the coherent sum, and the epoch that
+    completes a sum of 20 ms updates the carrier loop (`coasting` says the loop did not take
+    that sum); early and late magnitudes move the code rate every 10 ms. C/N0 comes from the
+    moments of the prompt magnitude as in `Tracker`, the phase-lock indicator from the coherent
+    sums as pyrx forms it for a pilot, and the loss rule is `Tracker`'s; the windows of both
+    are pyrx's, and one the tracker did not see whole (the seed's) is not judged.
+
+    `epoch` is pyrx's count of epochs before the next dump. `data_prompts` collects the data
+    component's prompt of every dump taken, as correlated. `skip_first` drops a partial
+    first dump as in `Tracker`; a channel placed by `channel_start` has none.
+    """
+
+    def __init__(
+        self,
+        spec: SignalSpec,
+        prn: int,
+        fs: float,
+        f_if: float,
+        seed: PilotSeed,
+        skip_first: bool = False,
+    ):
+        self.spec = spec
+        self.fs = fs
+        self.f_if = f_if
+        self.doppler = seed.doppler
+        self.cn0 = seed.cn0
+        self.epoch = seed.epoch
+        self.locked = True
+        self.phase_lock = nan  # cos 2φ of the coherent sums of the last whole C/N0 window
+        self.rate_offset = seed.rate_offset
+        self.coasting = seed.carrier.coasting
+        self.data_prompts: list[complex] = []
+        self._skip = skip_first
+        self._last_epoch: int | None = None
+        self._sec = spec.secondary(prn)
+        self._sec_origin = seed.sec_origin
+        self._sec_polarity = seed.sec_polarity
+        self._pll = replace(seed.carrier)  # the seed stays as it is
+        self._coh_acc, self._coh_pow, self._coh_n = seed.coh_acc, seed.coh_pow, seed.coh_n
+        self._sum_e, self._sum_l = seed.sum_e, seed.sum_l
+        self._prompt_mag2: list[float] = []
+        self._sum_d = self._sum_ps = 0.0  # I^2 - Q^2 and I^2 + Q^2 of the window's coherent sums
+        self._bad_windows = 0
+        self._n_dll = round(T_DLL / CA_PERIOD)
+        self._n_coh = round(T_PILOT_COH / CA_PERIOD)
+        self._n_cn0 = round(T_CN0 / CA_PERIOD)
+        self._epoch_chips = spec.code_length // spec.epochs
+
+    def chip_rate(self) -> float:
+        return self.spec.chip_rate * (1.0 + self.doppler / self.spec.carrier) + self.rate_offset
+
+    def steps(self) -> tuple[int, int]:
+        return nco_step(self.f_if + self.doppler, self.fs), code_step(self.chip_rate(), self.fs)
+
+    def update(self, dump: Dump) -> tuple[int, int]:
+        """Take one dump, update the loops, return the next (carrier step, code step). The
+        dumps must come in order with none missing, as for `Tracker.update`."""
+        if self._last_epoch is not None and dump.epoch != self._last_epoch + 1:
+            raise ValueError(
+                f"dump epoch {dump.epoch} after {self._last_epoch}: the loops need every dump in order"
+            )
+        self._last_epoch = dump.epoch
+        if self._skip:
+            self._skip = False  # the partial first period: no update, no epoch
+            return self.steps()
+        k = self.epoch
+        self.epoch = epoch = k + 1
+        prompt = complex(dump.ip, dump.qp)
+        self.data_prompts.append(complex(dump.ipd, dump.qpd))
+
+        # carrier: pyrx's own calls on the same expressions, so the increments match bit for bit
+        self._pll.fade_window(prompt, epoch % self._n_dll == 0)
+        chip = self._sec[(k - self._sec_origin) % len(self._sec)] * self._sec_polarity
+        self._coh_acc += prompt * chip
+        self._coh_pow += abs(prompt) ** 2
+        self._coh_n += 1
+        if self._coh_n == self._n_coh:
+            self.doppler += self._pll.update_coherent(self._coh_acc, self._coh_pow, T_PILOT_COH)[0]
+            self.coasting = self._pll.coasting
+            self._sum_d += self._coh_acc.real**2 - self._coh_acc.imag**2
+            self._sum_ps += abs(self._coh_acc) ** 2
+            self._coh_acc, self._coh_pow, self._coh_n = 0j, 0.0, 0
+
+        self._sum_e += abs(complex(dump.ie, dump.qe))
+        self._sum_l += abs(complex(dump.il, dump.ql))
+        if epoch % self._n_dll == 0:
+            advance = dll_update(self._sum_e, self._sum_l, self._epoch_chips, self.spec.dll_slope)[1]
+            self.rate_offset = advance * self.spec.chip_rate / T_DLL
+            self._sum_e = self._sum_l = 0.0
+
+        self._prompt_mag2.append(abs(prompt) ** 2)
+        if epoch % self._n_cn0 == 0:
+            if len(self._prompt_mag2) == self._n_cn0:
+                self.cn0 = _cn0_from_moments(self.cn0, self._prompt_mag2)
+                self.phase_lock = self._sum_d / self._sum_ps if self._sum_ps > 0.0 else nan
+                bad = self.cn0 < CN0_LOST or self.phase_lock < PLI_LOCKED
+                self._bad_windows = self._bad_windows + 1 if bad else 0
+                if self._bad_windows >= LOST_WINDOWS:
+                    self.locked = False
+            self._prompt_mag2.clear()
+            self._sum_d = self._sum_ps = 0.0
+        return self.steps()
+
+
+def track_model(
+    ch: Channel, tracker: Tracker | PilotTracker, codes: np.ndarray, block: int = 12_000
+) -> list[Epoch]:
     """Close `tracker` around the model channel over `codes`; returns one Epoch per dump.
 
     Each run stops at the first dump so its feedback is applied before any later sample,
@@ -179,7 +400,8 @@ def track_model(ch: Channel, tracker: Tracker, codes: np.ndarray, block: int = 1
         pos += ch.sample_count - before
         for dump in dumps:
             ch.set_steps(*tracker.update(dump))
-            history.append(Epoch(dump.sample, tracker.doppler, ch.dump_code_frac / 2**32))
+            code_q = ch.dump_chip_q + ch.dump_code_frac / 2**32
+            history.append(Epoch(dump.sample, tracker.doppler, code_q))
             if not tracker.locked:
                 return history
     return history
@@ -187,13 +409,15 @@ def track_model(ch: Channel, tracker: Tracker, codes: np.ndarray, block: int = 1
 
 def code_start_time(epoch: Epoch, fs: float, chip_rate: float) -> float:
     """Seconds from the data start to the code-period start the channel saw at this dump: the
-    quarter-chip fraction left in the NCO places it just before the next sample."""
+    quarter chips left in the NCO place it before the next sample."""
     return epoch.sample / fs - epoch.code_frac_q / (4.0 * chip_rate)
 
 
-def compare_with_pyrx(history: list[Epoch], ref, fs: float, t_from: float) -> tuple[float, float]:
+def compare_with_pyrx(
+    history: list[Epoch], ref, fs: float, t_from: float, spec: SignalSpec = L1CA
+) -> tuple[float, float]:
     """(Doppler RMS difference in Hz, largest code-start difference in chips) against a pyrx
-    TrackResult, over the epochs at or after `t_from` seconds."""
+    TrackResult of the signal `spec`, over the epochs at or after `t_from` seconds."""
     ref_start = ref.t + ((ref.code_offset - ref.t + 0.5 * CA_PERIOD) % CA_PERIOD) - 0.5 * CA_PERIOD
     dopp, code = [], []
     for e in history:
@@ -205,7 +429,7 @@ def compare_with_pyrx(history: list[Epoch], ref, fs: float, t_from: float) -> tu
             continue
         # ref.doppler[j] is set after window j; the Doppler in force during it, like the one
         # this dump's update set for the channel's next period, is ref.doppler[j - 1]
-        chip_rate = CA_CHIP_RATE * (1.0 + ref.doppler[j - 1] / L1_FREQ)
+        chip_rate = spec.chip_rate * (1.0 + ref.doppler[j - 1] / spec.carrier)
         t_model = code_start_time(e, fs, chip_rate)
         dt = (t_model - ref_start[j] + 0.5 * CA_PERIOD) % CA_PERIOD - 0.5 * CA_PERIOD
         dopp.append(e.doppler - ref.doppler[j - 1])
