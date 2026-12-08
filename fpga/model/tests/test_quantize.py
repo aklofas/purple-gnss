@@ -1,7 +1,7 @@
 import numpy as np
 from pyrx.codes import gps_ca
 
-from fpgamodel.quantize import code_bits, pack_words, to_sign_mag, values
+from fpgamodel.quantize import code_bits, pack_words, to_iq_sign, to_sign_mag, values
 
 
 def test_recording_values_round_trip():
@@ -62,3 +62,10 @@ def test_two_bit_check_is_exact_and_blockwise():
     x[2345] = 2.0
     assert not _holds_only_two_bit_values(x, block=7)
     assert not _holds_only_two_bit_values(np.zeros(0))
+
+
+def test_iq_sign_takes_the_signs_of_both_parts():
+    x = np.array([1 + 1j, -1 + 3j, 3 - 1j, -3 - 3j, 0j])
+    codes = to_iq_sign(x)
+    assert codes.dtype == np.uint8
+    assert codes.tolist() == [0, 2, 1, 3, 0]

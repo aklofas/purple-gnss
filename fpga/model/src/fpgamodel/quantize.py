@@ -1,8 +1,10 @@
-"""The 2-bit sample encoding and the word layouts the register bus uses.
+"""The 2-bit sample encodings and the word layouts the register bus uses.
 
-A sample is the 2-bit code {sign, mag}: bit 1 set means negative, bit 0 set means
-magnitude 3, clear means magnitude 1 (the MAX2771's 2-bit output). Playback words hold
-16 samples, code words hold 32 chips.
+A real sample is the 2-bit code {sign, mag}: bit 1 set means negative, bit 0 set means
+magnitude 3, clear means magnitude 1 (the MAX2771's 2-bit output). A complex sample is
+one bit per part: bit 1 set means the real part is negative, bit 0 set means the imaginary
+part is negative, each part of value +/-1. Playback words hold 16 samples, code words hold
+32 chips.
 """
 
 import numpy as np
@@ -39,6 +41,23 @@ def values(codes: np.ndarray) -> np.ndarray:
     codes = np.asarray(codes)
     mag = np.where(codes & 1, 3, 1).astype(np.int8)
     return np.where(codes & 2, -mag, mag).astype(np.int8)
+
+
+def to_iq_sign(x: np.ndarray) -> np.ndarray:
+    """2-bit codes for complex samples, one bit per part: bit 1 is set where the real part
+    is negative, bit 0 where the imaginary part is.
+
+    The samples are the ones the receiver computes with (a satellite's signal turns at plus
+    its Doppler), so take a recording's from `pyrx.samples`, not from the file's bytes.
+    """
+    x = np.asarray(x)
+    return ((x.real < 0).astype(np.uint8) << 1) | (x.imag < 0).astype(np.uint8)
+
+
+def iq_values(codes: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Real and imaginary parts, each +/-1 (int8), of 1-bit I/Q codes."""
+    codes = np.asarray(codes)
+    return (1 - (codes & 2)).astype(np.int8), (1 - 2 * (codes & 1)).astype(np.int8)
 
 
 def pack_words(codes: np.ndarray) -> np.ndarray:
