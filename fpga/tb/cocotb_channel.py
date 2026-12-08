@@ -772,6 +772,37 @@ async def real_samples_in_a_pilot_build(dut):
     assert_dumps_equal(bench.dumps, expected)
 
 
+@cocotb.test()
+async def pilot_gaps_two_periods_per_dump_and_a_disable(dut):
+    # what the L1 cases cover without data sums: idle clocks between samples, more than one
+    # code period per dump, and a disable in mid-period that drops samples; the eight sums
+    # stay the model's
+    codes = np.random.default_rng(17).integers(0, 4, size=6 * 10_230, dtype=np.uint8)
+    k, skipped = 25_000, 1000
+    bench = await _random_pilot_bench(dut, seed=18)
+    dut.sample_iq.value = 1
+    bench.set_integ(2)
+    bench.set_steps(CARR_STEP, JUST_UNDER_A_CHIP)
+    await bench.load_phase(0, 0, 0)
+    await bench.set_enable(True)
+    await bench.load_samples(codes, gap=2)
+    bench.stream()
+    await bench.pause_at(k)
+    await bench.set_enable(False)
+    bench.resume()
+    await bench.pause_at(k + skipped)
+    await bench.set_enable(True)
+    bench.resume()
+    await bench.finish()
+    m = _random_pilot_model(18, JUST_UNDER_A_CHIP)
+    m.enabled = False
+    m.set_integ(2)
+    m.enabled = True
+    expected = m.run(codes[:k]) + m.run(codes[k + skipped :])
+    assert len(expected) == 2 and all((d.ipd, d.qpd) != (0, 0) for d in expected)
+    assert_dumps_equal(bench.dumps, expected, ignore_sample=True)
+
+
 async def _pilot_recording(dut, spec, prn: int, seconds: float) -> None:
     # pyrx's samples of the recording as 1-bit I/Q codes, the NCOs fixed where the
     # acquisition found the satellite: every dump's eight sums are the model's

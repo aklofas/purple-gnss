@@ -51,6 +51,7 @@ PILOT_CASES = [
     "code_write_past_the_code_is_dropped",
     "pilot_dump_burst_matches_model",
     "both_code_memories_load_over_the_bus",
+    "soft_reset_in_a_pilot_build",
 ]
 
 
@@ -75,6 +76,11 @@ def test_core(core_build, case):
 @pytest.mark.parametrize("case", PILOT_CASES)
 def test_pilot_core(pilot_core_build, case):
     run_cocotb(pilot_core_build, "rx_core", "tb.cocotb_core", case)
+
+
+def test_pilot_core_3_channels():
+    runner = build("rx_core", SOURCES, {"N_CHANNELS": 3, "CODE_LEN": 10230, "DATA_CODE": 1})
+    run_cocotb(runner, "rx_core", "tb.cocotb_core", "pilot_channels_share_the_code_write_path")
 
 
 def test_core_12_channels():
