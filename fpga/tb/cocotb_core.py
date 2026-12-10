@@ -29,6 +29,7 @@ from tb.support import (
     enable_channel,
     load_code,
     load_playback,
+    read_bracketed,
     read_dump,
     read_dumps_now,
     read_event,
@@ -430,16 +431,12 @@ async def code_chip_out_of_range_is_ignored(dut):
 
 async def read_measurement(bus, k):
     """The channel's latch as a Measurement, read again if a strobe landed during the read."""
-    while True:
-        seq = await bus.read(R.MEAS_SEQ)
-        frac = await bus.read(R.ch(k, R.MEAS_CODE_PHASE_FRAC))
-        chip_q = await bus.read(R.ch(k, R.MEAS_CODE_CHIP))
-        carr = await bus.read(R.ch(k, R.MEAS_CARR_PHASE))
-        epoch = await bus.read(R.ch(k, R.MEAS_EPOCH))
-        lo = await bus.read(R.ch(k, R.MEAS_SAMPLE_LO))
-        hi = await bus.read(R.ch(k, R.MEAS_SAMPLE_HI))
-        if await bus.read(R.MEAS_SEQ) == seq:
-            return Measurement(carr, frac, chip_q, epoch, (hi << 32) | lo)
+    words = (R.MEAS_CODE_PHASE_FRAC, R.MEAS_CODE_CHIP, R.MEAS_CARR_PHASE, R.MEAS_EPOCH,
+             R.MEAS_SAMPLE_LO, R.MEAS_SAMPLE_HI)
+    _, (frac, chip_q, carr, epoch, lo, hi) = await read_bracketed(
+        bus, R.MEAS_SEQ, [R.ch(k, w) for w in words]
+    )
+    return Measurement(carr, frac, chip_q, epoch, (hi << 32) | lo)
 
 
 @cocotb.test()
@@ -514,11 +511,13 @@ async def measurement_trigger_on_a_periodic_strobe_gets_its_own_strobe(dut):
     seq = 0
     for n, (clocks_early, strobes) in enumerate(((0, 2), (1, 1)), start=1):
         periodic = at_write + n * period  # the sample the n-th periodic strobe latches
-        while True:
+        for _ in range(2 * period):
             await RisingEdge(dut.clk)
             await ReadOnly()
             if int(dut.sample_cnt.value) == periodic - clocks_early:
                 break
+        else:
+            raise AssertionError(f"sample count stuck at {int(dut.sample_cnt.value)}")
         await FallingEdge(dut.clk)
         await bus.write(R.MEAS_TRIG, 1)  # taken on the clock that accepts that sample
         await ClockCycles(dut.clk, 5)
