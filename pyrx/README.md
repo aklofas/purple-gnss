@@ -1093,8 +1093,9 @@ used (velocity within 0.1 m/s on the 2021-12-26 recording, the only one with
 Doppler); on a day of the IGS station USUD, 29 km from the recording site, within
 1 m at every common epoch with the same satellites, where at most two epochs may
 differ in satellite count (a satellite at the mask) and are then allowed 5 m, and
-with 2 mm in the mean and 1 mm at the 99th percentile over the day (measured 0.9 mm
-and 0.08 mm: the two solvers apply the same models number for number); the same
+with 2 mm in the mean and 1 mm at the 99th percentile and at worst over the day (measured
+0.05 mm, 0.07 mm and 0.08 mm: the two solvers apply the same models number for number and
+take the same records); the same
 bounds over an hour with a navigation file without ionosphere coefficients; and
 the day's mean position at USUD within 5 m of the station's published coordinates.
 
