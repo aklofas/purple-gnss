@@ -6,6 +6,8 @@ sample pins on PMOD header J17, five LEDs, SW2 as reset.
 
 ## Build and load
 
+From this directory (`fpga/targets/evn`):
+
 ```
 ./build.sh            # one channel: build/n1/top.bit, report.txt
 ./build.sh 12         # twelve channels: build/n12/
@@ -28,8 +30,7 @@ nothing without a warning, it counts the pull-ups and pull-downs in the FASM aga
 names and the constraint SCK was timed against with the file's `create_clock` (a
 `create_clock` that names no net is only a warning to nextpnr, which then times SCK against
 12 MHz), and prints the utilization and the fmax of the fabric clock and of the SPI clock
-domain (SCK reaches a global clock net from N7 over general routing, N7 not being a clock
-pin). Every check comes before the bitstream is packed, so a failed one leaves no `top.bit`.
+domain. Every check comes before the bitstream is packed, so a failed one leaves no `top.bit`.
 `report.txt` also records the source commit, the SHA-256 of `top.bit` (two images of the same
 map version read the same `VERSION`: compare `sha256sum build/n1/top.bit` with it before
 loading) and the versions of the three tools.
@@ -44,23 +45,33 @@ verilator --lint-only -Wall -Wno-DECLFILENAME -Wno-PINMISSING -Wno-PINCONNECTEMP
 
 ## Clocking
 
-The board's only fabric clock input is the 12 MHz oscillator on L13, below the GPLL's 18 MHz
-minimum reference (data sheet fIN), and the 125 and 200 MHz oscillators reach only the SERDES
+The board's only fabric clock source is the 12 MHz oscillator on L13, below the GPLL's 18 MHz
+minimum reference (data sheet fIN); JP5 reaches three clock pins as well (L5, L7 and M2), with
+nothing on them, and the 125 and 200 MHz oscillators reach only the SERDES
 reference pins. The fabric therefore runs from the device's internal oscillator, 450 MHz / 12
 = 37.5 MHz nominal; the oscillator is specified at 418.5 to 481.5 MHz, so the fabric runs
 between 34.9 and 40.1 MHz (the receiver does not depend on the rate: NCO step words absorb it
 and the SPI slave runs on SCK); on one board the oscillator measured 463 MHz, 38.6 MHz in the
 fabric. A GPLL referenced from the same oscillator runs
 alongside, 37.5 MHz × 3 = 112.5 MHz on CLKOP with a 1125 MHz VCO, only to check that a
-bitstream from the open toolchain configures a PLL that locks. For a precise clock later,
+bitstream from the open toolchain configures a PLL that locks. nextpnr derives another rate
+for that output, 40.1 MHz from a 401.3 MHz VCO, and times the one counter on it against that;
+the counter's path reaches over 500 MHz, so the report's figure for it is of no consequence.
+
+SCK comes in on N7, the Raspberry Pi header's SPI0 clock position, which is not a clock pin,
+where Lattice's guidance (TN-02095, section 6.3) asks for a dedicated clock pin for any external
+clock. It reaches a global clock net over general routing, and the timing report's SCK figure
+covers the paths behind that net only. The link has run that way at 21.3 MHz on four lanes and
+at 32 MHz with the master sampling late. JP5 pin 31 (L7) is a clock pin, for a build that
+wants SCK on one. For a precise clock later,
 J17 pins 1 and 2 (D10, D9) are the GPLL0 dedicated inputs and are left free.
 
 ### PLL settings
 
 The open toolchain's defaults for the `PLL` primitive leave the GPLL powered down: LED0 off
-and LED4 dark, CLKOP not running. With the settings below it locks: LED0 on and LED4 blinking
-at 1.6 to 1.8 Hz (34.9 to 40.1 MHz × 3 / 2^26); LED1 blinks either way, since the fabric runs
-from the oscillator.
+and LED4 dark, CLKOP not running. With the settings below it locks: LED0 on and LED4 blinking,
+by the arithmetic at 1.6 to 1.8 Hz (34.9 to 40.1 MHz × 3 / 2^26; seen blinking, not timed);
+LED1 blinks either way, since the fabric runs from the oscillator.
 
 | Setting | Default | `top.v` | Why |
 |---|---|---|---|
@@ -82,17 +93,21 @@ JP5 is the Raspberry Pi header (bank 6; 3.3 V with J33 on 1-2, the default; EB-0
 calls that jumper J42, a typo: J42 is the core-current header across R162). The board ships with
 JP5 unpopulated (its 2 × 20 receptacle is "DNL" in the bill of materials), so solder a header on
 first. The pins are numbered as on the Pi, odd pins in one row and even in the other (Table 8.3).
-Pins 1 and 2 carry 3.3 V and 5 V only with JP3 and JP4 closed, and both are open by default
-(leave them open), so tell the orientation from the grounds instead: with the board
-unpowered, pins 6, 9, 14, 20 and 25 ring through to the board's ground on a continuity
-meter and their neighbors do not. The SPI lines sit
+The supply pins (1 and 17 for 3.3 V, 2 and 4 for 5 V) are live only with JP3 and JP4 closed,
+and both are open by default (leave them open), so tell the orientation from the grounds
+instead: with the board unpowered, pins 6, 9, 14, 20 and 25 ring through to the board's
+ground on a continuity meter (30, 34 and 39 too) and their neighbors do not. The SPI lines sit
 on the Pi's SPI0 positions, the two further data lanes and the event input on free pins beside
 them. A NUCLEO-H723ZG drives them from OCTOSPI1 in indirect mode, with the data on one line
-(the first four rows and a ground are enough) or on four. Every solder bridge on the Nucleo
-stays at its default (SB59 and SB63 route NCS and CLK to CN10; SB67 also takes PE2 to CN9
-pin 14, which stays unconnected).
+(SCK, lanes 0 and 1, CS and a ground: the table's first three rows, the sixth and the last) or
+on four. Any SPI master in mode 0 that keeps the timing rules of the
+[SPI transaction](../../README.md#spi-transaction) works on those one-lane wires. Every
+solder bridge on the Nucleo stays at its default (SB59 and SB63 route NCS and CLK to CN10;
+SB67 also takes PE2 to CN9 pin 14, which stays unconnected; UM2407's Table 14 calls IO2
+unusable with SB67 fitted, but the bridge only branches PE2 off, and the four-lane runs used
+PE2 on CN10 with it in place).
 
-| JP5 pin | Ball | Signal | Direction | Nucleo CN10 pin | STM32 pin | OCTOSPI1 signal |
+| JP5 pin | Ball | Signal | Direction | Nucleo CN10 pin | STM32 pin | Nucleo function |
 |---|---|---|---|---|---|---|
 | 23 | N7 | SPI SCK (pulled down) | in | 15 | PB2 | CLK |
 | 19 | N4 | SPI lane 0, MOSI (pulled down) | in / out | 23 | PD11 | IO0 |
@@ -100,7 +115,7 @@ pin 14, which stays unconnected).
 | 26 | N5 | SPI lane 2 (pulled down) | in / out | 25 | PE2 | IO2 |
 | 18 | K7 | SPI lane 3 (pulled down) | in / out | 19 | PD13 | IO3 |
 | 24 | P6 | SPI CS (active low, pulled up) | in | 13 | PG6 | NCS |
-| 22 | K5 | DUMP_IRQ (high while any dump is unread) | out | 20 | PE7 | a GPIO input |
+| 22 | K5 | DUMP_IRQ (high while any bit of `DUMP_PENDING` is set) | out | 20 | PE7 | a GPIO input |
 | 29 | K8 | event input (pulled down) | in | 24 | PE10 | TIM1_CH2N, as a test pulse |
 | 25 | | GND | | 17 | GND | |
 
@@ -111,27 +126,33 @@ pins at their fastest drive setting; the slave ignores pulses shorter than a fab
 with it the sequence below ran clean at every rate tried (4.27 to 21.3 MHz, and 32 MHz
 sampled late, with the build of register map 0x0300). A moderate drive setting on the MCU's
 data pins is still the better choice for this link. The slave releases every lane
-when it is not sending read data, so a read with the FPGA not loaded, or with a wire off,
-returns whatever the line floats to (zeros with the FPGA's pull-downs in place), never a
-driven idle level.
+when it is not sending read data, so no read returns a driven idle level: from an FPGA that is
+not configured it returns zeros (the device keeps weak pull-downs on its pins then, as the
+loaded design does on the lanes), and with a wire off whatever the MCU's own pin floats to.
 
-The configuration pins this target does not use are free for a design: with a bitstream from
-this toolchain, ball D14 (MSPI DQ2, pin 11 of the parallel configuration header J20) was seen
-toggling as an ordinary output, 0 V to 3.3 V.
+One configuration pin was checked as an ordinary pin: with a bitstream from this toolchain,
+ball D14 (MSPI DQ2, pin 11 of the parallel configuration header J20) was seen toggling as an
+output, 0 V to 3.3 V. That shows nothing for the others. The four pins that JTAG shares with
+the slave SPI port (TCK/SCLK, TMS/SCSN, TDI/SI, TDO/SO) stay JTAG pins while JTAG_EN is high,
+as it is on this board (TN-02099, Table 4.4), and the persistence settings of a bitstream can
+keep further ones. Whether a board that uses those four for the link after configuration can
+still hand them to a debugger is not decided and has not been tried.
 
-J17 (PMOD0) pins 3 and 4 (D7, D8) are the live sample input `{sign, mag}`; nothing drives them
-on the EVN, so they are pulled down, and `pin_valid` is tied high, so select the playback source
-before enabling.
+J17 (PMOD0) pins 3 and 4 (D7, D8) are the live sample input: the sign and magnitude of a real
+sample, or with `SAMPLE_IQ` set the signs of the real and imaginary parts (a front end's Q
+can have the other sense, see the main README). Nothing drives them on the EVN, so they are
+pulled down, and `pin_valid` is tied high, so select the playback source before enabling.
 
-| LED | Ball | Meaning (lit = active) |
+| LED (silkscreen) | Ball | Meaning (lit = active) |
 |---|---|---|
-| LED0 | E17 | PLL lock |
-| LED1 | F13 | fabric heartbeat, about 1.1 Hz |
-| LED2 | G13 | a dump is pending (held about 56 ms) |
-| LED3 | F14 | SPI chip select active (held about 56 ms) |
-| LED4 | L16 | PLL heartbeat, about 1.7 Hz |
+| LED0 (D3) | E17 | PLL lock |
+| LED1 (D4) | F13 | fabric heartbeat, about 1.1 Hz |
+| LED2 (D5) | G13 | a dump is pending (held about 56 ms) |
+| LED3 (D6) | F14 | SPI chip select active (held about 56 ms) |
+| LED4 (D7) | L16 | PLL heartbeat, about 1.7 Hz |
 
-SW2 (G14) resets everything but the RAM contents (playback samples and code chips). Press it
+SW2 (G14) resets everything but the RAM contents (playback samples and code chips), the PLL
+(only the power-on reset reaches it) and the two heartbeat counters. Press it
 only while the link is idle: a frame under way when a reset begins or ends is not supported.
 After configuration the design holds itself in reset for 65,536 fabric clocks (1.9 ms at the
 slowest), and frames sent in that time are ignored. A master that is already running, as the
@@ -140,11 +161,17 @@ else ([SPI transaction](../../README.md#spi-transaction)).
 
 ## First test on the board
 
+Before the first step: a header soldered on JP5; J33 on 1-2 (bank 6 at 3.3 V) and JP3 and JP4
+open; the Nucleo's solder bridges as shipped; the wires of the table above, with two ground
+wires and no supply wire between the boards.
+
 1. Load `build/n1/top.bit` over the board's FTDI JTAG. LED1 blinking shows the fabric running;
    LED0 on with LED4 blinking shows the PLL locked. If LED0 stays off, check that the PLL
    settings above reached the bitstream (`grep IP_PLL_ build/n1/top.fasm` shows `PLLPD_N` and
    `FBK_MASK`) and whether LED4 runs at all, and note what was seen.
-2. Configure OCTOSPI1 for indirect mode (IMODE and ADMODE = 1 line, DMODE = 1 line or 4):
+2. Put the six pins on OCTOSPI1 (alternate function 9 on PB2, PD11, PD12, PE2 and PD13, 10 on
+   PG6; the OCTOSPI I/O manager's port 1) and configure it for indirect mode (IMODE and
+   ADMODE = 1 line, DMODE = 1 line or 4):
    instruction 8 bits, address 16 bits, 8 dummy cycles on reads and none on writes, DLR =
    4n − 1 for n words, CKMODE 0 (clock idle low), SSHIFT 0 (1 above about 20 MHz: the read
    data is 14 to 18 ns behind the falling edge of CLK), DLYBYP 1 (no delay block), DEVSIZE
@@ -153,16 +180,18 @@ else ([SPI transaction](../../README.md#spi-transaction)).
    OCTOSPI field stays at its reset value of 0 (DQSE, CSBOUND, REFRESH, MAXTRAN, DMM: do not
    start from a flash memory's configuration). Do not go
    much below 1 MHz: a dump's service in step 4 is a burst of eight words, a write and a
-   read, about 420 CLK cycles on one line plus the host's turnaround, against 0.64 ms between
+   read, about 410 CLK cycles on one line (470 with a poll of `DUMP_PENDING`) plus the host's
+   turnaround, against 0.64 ms between
    dumps (`DUMP_MISSED` counts up when it no longer fits). The OCTOSPI holds NCS high for at
    least a CLK cycle between commands; the slave wants five fabric clocks, 143 ns at the
-   slowest, so above 7 MHz set CSHT for it
+   slowest, so from 7 MHz up set CSHT for it
    ([SPI transaction](../../README.md#spi-transaction)). Words go out high byte first, so
    byte-swap each 32-bit word of a little-endian buffer. The command bytes are 0x16 read and
    0x96 write, plus 0x40 to auto-increment the address and 0x20 for data on four lanes. Read
    `ID` (0x0000) and expect `0x50474E53`, `VERSION` (0x0001) = `0x000F0400` (register map
    0x0400), `LINK_STATUS` (0x000F) = 0.
-3. On the host, acquire the first 3 ms of the recording (`pyrx.acquisition.acquire_l1ca`,
+3. On the host, acquire the first 3 ms of the recording `L1_20211226_082401_24MHz_I.bin`
+   (real samples at 24 MHz, IF 6 MHz; `pyrx.acquisition.acquire_l1ca`,
    PRN 1 to 32, keep the strongest) and convert the samples with
    `fpgamodel.quantize.to_sign_mag`. With chip rate = 1.023 MHz × (1 + Doppler / 1575.42 MHz),
    `fpgamodel.compare.start_phase(code_offset, chip rate)` gives `CODE_CHIP` and
@@ -180,18 +209,29 @@ else ([SPI transaction](../../README.md#spi-transaction)).
    0x1007); `CH_CTRL` (0x1000) = 1; `CTRL` = 5 (enable, playback source); `PLAYBACK_LEN` =
    72000 (samples); and `PLAYBACK_CTRL` = 1 last, since playback runs from that write.
 4. Poll `DUMP_PENDING` or watch DUMP_IRQ, and whenever bit 0 is set read eight words (`N_SUMS` + 2 of this L1 C/A build) from 0x100F in one auto-increment
-   burst: `EPOCH`, the signed 32-bit sums `IE..QL` and `EPOCH` again. If the two `EPOCH`
+   burst: `EPOCH`, the sums `IE..QL` (25 bits, sign-extended to 32) and `EPOCH` again. If the two `EPOCH`
    words differ, a dump landed during the read, so discard what was read and read again
    without clearing. Otherwise write `DUMP_CLEAR` = 1 and read `EPOCH` (0x100B): if that
    changed, keep the dump and read again at once. Playback runs one sample per fabric clock, so a dump arrives
    about every 0.64 ms. When `STATUS` bit 2 (done) is set, read `DUMP_PENDING` once more
    (the last dump lands a few clocks after the last sample); when that shows nothing
    pending, `DUMP_MISSED` (0x100C) must read 0 and `SAMPLE_CNT_LO` 72000 (a new run does
-   not clear the count: soft-reset first if anything ran before, a previous playback run or
-   the pins source).
+   not clear the count, and an enabled channel takes no phase or code write: before a second
+   run, soft-reset or press SW2 and start again at step 3).
 5. Run `fpgamodel.channel.Channel` on the same code words and 2-bit samples with the same steps and phase
    (`set_steps`, `set_phase(0, CODE_PHASE_FRAC, CODE_CHIP)`, `enabled = True`, `run`): the
    board returns as many dumps as the model, and each dump's epoch and six sums equal the
    model's (the board reports no sample index, so the model's `sample` field is not compared).
-   `fpga/tb/cocotb_spi.py::board_sequence_over_spi` is this sequence in simulation, on one
-   lane and on four. At the end `LINK_STATUS` must still read 0.
+   In `fpga/tb/cocotb_spi.py`, `board_sequence_over_spi` is this sequence in simulation on
+   one lane with synthetic samples, `board_sequence_over_spi_quad` the same on four lanes and
+   `board_sequence_over_spi_recording` on one lane with the recording. At the end
+   `LINK_STATUS` must still read 0.
+
+A build for the pilot signals (`./build.sh 1 l5`, `build/l5n1/top.bit`) takes the same steps
+with these differences: `CODE_LEN` (0x0010) reads 10230 and `N_SUMS` (0x0011) reads 8; both
+codes are loaded, the pilot's 320 words from `CODE_WR_ADDR` = 0 and the data code's from
+0x200; the samples are 1-bit I/Q (`fpgamodel.quantize.to_iq_sign` on `pyrx`'s samples of
+`L5_20211226_082401_24MHz_IQ.bin`) and `CTRL` = 0xD selects them; `CODE_STEP_HI` (0x100E) is
+written before `CODE_STEP`; and a dump is a burst of ten words. `quad_read_of_a_pilot_dump` in
+the same bench file exercises these differences in simulation. A pilot build has not been run
+on the board.

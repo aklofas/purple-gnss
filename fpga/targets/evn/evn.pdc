@@ -48,4 +48,6 @@ ldc_set_port -iobuf {IO_TYPE=LVCMOS33} [get_ports {led_n[1]}]
 ldc_set_port -iobuf {IO_TYPE=LVCMOS33} [get_ports {led_n[2]}]
 ldc_set_port -iobuf {IO_TYPE=LVCMOS33} [get_ports {led_n[3]}]
 ldc_set_port -iobuf {IO_TYPE=LVCMOS33} [get_ports {led_n[4]}]
-ldc_set_port -iobuf {IO_TYPE=LVCMOS33} [get_ports btn_rst_n]
+# no pull in SW2's pad (its level comes from the board), said outright: the same as the
+# packer's default
+ldc_set_port -iobuf {IO_TYPE=LVCMOS33 PULLMODE=NONE} [get_ports btn_rst_n]
