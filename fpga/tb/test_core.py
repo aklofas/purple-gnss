@@ -91,5 +91,7 @@ def test_core_12_channels():
     run_cocotb(runner, "rx_core", "tb.cocotb_core", "last_channel_tracks_like_the_first")
 
 
-def test_core_16_channels_elaborates():
-    build("rx_core", SOURCES, {"N_CHANNELS": 16})  # the map's ceiling: four channel-index bits
+def test_core_16_channels():
+    # the map's ceiling, four channel-index bits: channel 15 is decoded and read back
+    runner = build("rx_core", SOURCES, {"N_CHANNELS": 16})
+    run_cocotb(runner, "rx_core", "tb.cocotb_core", "last_channel_tracks_like_the_first")

@@ -1,9 +1,10 @@
-"""rx_core.v's register offsets against fpgamodel.regmap, name for name and value for value."""
+"""rx_core.v's register offsets and the README's register tables against fpgamodel.regmap,
+name for name and value for value."""
 
 import re
 
 from fpgamodel import regmap as R
-from tb.conftest import RTL
+from tb.conftest import FPGA, RTL
 
 GLOBAL = [
     "ID", "VERSION", "CTRL", "STATUS", "SAMPLE_CNT_LO", "SAMPLE_CNT_HI", "DUMP_PENDING",
@@ -19,7 +20,17 @@ CHANNEL = [
     "MEAS_CARR_PHASE", "MEAS_EPOCH", "MEAS_SAMPLE_LO", "MEAS_SAMPLE_HI",
 ]  # fmt: skip
 
+# regmap's other integer constants: values and bit masks, the block layout, and names for an
+# offset or address bit that a list above already holds under its register's name
+NOT_OFFSETS = {
+    "ID_VALUE", "VERSION_BASE", "VERSION_LATCH", "VERSION_START_SAMPLE", "VERSION_QUAD_LINK",
+    "VERSION_EVENT_STAMP", "VERSION_ALL", "CTRL_ENABLE", "CTRL_RESET", "CTRL_SOURCE_PLAYBACK",
+    "CTRL_SAMPLE_IQ", "STATUS_PLL_LOCK", "STATUS_PB_RUNNING", "STATUS_PB_DONE", "EVT_ENABLE",
+    "EVT_FALLING", "CH_BASE", "CH_STRIDE", "DUMP_BURST", "CODE_WR_DATA_CODE",
+}  # fmt: skip
+
 SOURCE = (RTL / "rx_core.v").read_text()
+README = (FPGA / "README.md").read_text()
 
 
 def _localparams(prefix: str, width: int) -> dict[str, int]:
@@ -42,6 +53,93 @@ def test_id_and_version_match_regmap():
     assert version == R.VERSION_ALL == 0x000F0400
 
 
+def test_every_offset_in_regmap_is_in_a_list():
+    # a register added to regmap alone would be compared with nothing
+    constants = {
+        name for name, value in vars(R).items()
+        if name.isupper() and isinstance(value, int) and not name.startswith("CMD_")
+    }  # fmt: skip
+    assert constants - NOT_OFFSETS == set(GLOBAL) | set(CHANNEL)
+    assert not NOT_OFFSETS - constants
+
+
+def _bit(pattern: str) -> int:
+    """The mask of the one bit index `pattern` captures, which must match once in rx_core.v."""
+    (index,) = re.findall(pattern, SOURCE)
+    return 1 << int(index)
+
+
 def test_control_bits_and_the_data_code_select_match_regmap():
-    assert f"bus_wdata[{R.CTRL_SAMPLE_IQ.bit_length() - 1}]" in SOURCE
-    assert f"[{R.CODE_WR_DATA_CODE.bit_length() - 1}]" in SOURCE
+    assert _bit(r"\bg_enable <= bus_wdata\[(\d+)\]") == R.CTRL_ENABLE
+    assert _bit(r"\bsoft_rst <= wr_g && \(g_off == A_CTRL\) && bus_wdata\[(\d+)\]") == R.CTRL_RESET
+    assert _bit(r"\bsource <= bus_wdata\[(\d+)\]") == R.CTRL_SOURCE_PLAYBACK
+    assert _bit(r"\bsample_iq <= bus_wdata\[(\d+)\]") == R.CTRL_SAMPLE_IQ
+    assert _bit(r"\bevt_enable <= bus_wdata\[(\d+)\]") == R.EVT_ENABLE
+    assert _bit(r"\bevt_falling <= bus_wdata\[(\d+)\]") == R.EVT_FALLING
+    # the memory select of a code write, where it is latched and where a word is refused
+    assert _bit(r"code_wsel_r\s*<= ch_code_addr\[ch_k\[KW-1:0\]\]\[(\d+)\]") == R.CODE_WR_DATA_CODE
+    assert _bit(r"!ch_code_addr\[k\]\[(\d+)\]") == R.CODE_WR_DATA_CODE
+
+
+def _readme_tables() -> list[dict[str, str]]:
+    """The register tables of the README's map section in order: {offset cell: name cell}."""
+    section = README.split("\n## Register map\n")[1].split("\n## ")[0]
+    tables: list[dict[str, str]] = []
+    for line in section.splitlines():
+        cells = [cell.strip() for cell in line.split("|")]
+        if cells[1:3] == ["Offset", "Name"]:
+            tables.append({})
+        elif len(cells) > 3 and tables and not set(cells[1]) <= set("-"):
+            assert cells[1] not in tables[-1], cells[1]
+            tables[-1][cells[1]] = cells[2]
+    return tables
+
+
+def _offsets(cell: str) -> list[int]:
+    """The offsets of a table row: `0x04`, `0x202, 0x203` or `0x10..0x15`."""
+    if ".." in cell:
+        first, last = (int(part, 16) for part in cell.split(".."))
+        return list(range(first, last + 1))
+    return [int(part, 16) for part in cell.split(", ")]
+
+
+def _names(cell: str) -> list[str]:
+    """The register names of a table row: one, a list, or a `_LO/HI` pair."""
+    (text,) = re.findall(r"`([^`]+)`", cell)
+    if text.endswith("_LO/HI"):
+        return [text[:-5] + "LO", text[:-5] + "HI"]
+    return text.split(", ")
+
+
+def _readme_map(table: dict[str, str], special: dict[str, str]) -> dict[str, int]:
+    """{register name: offset} of a README table; `special` names the rows that are not a
+    plain list of registers and are checked by themselves."""
+    regs: dict[str, int] = {}
+    for offset_cell, name_cell in table.items():
+        if offset_cell in special:
+            assert name_cell == special[offset_cell], offset_cell
+            continue
+        offsets, names = _offsets(offset_cell), _names(name_cell)
+        assert len(offsets) == len(names), offset_cell
+        regs.update(zip(names, offsets, strict=True))
+    return regs
+
+
+def test_readme_register_tables_match_regmap():
+    assert f"Global block at `0x{0:04X}`" in README
+    assert f"Channel k at `0x{R.CH_BASE:04X} + k·0x{R.CH_STRIDE:X}` (up to 16 channels)" in README
+    global_table, channel_table = _readme_tables()
+    assert _readme_map(global_table, {}) == {name: getattr(R, name) for name in GLOBAL}
+    # EPOCH is in the table three times: at its own offset, right before the sums and at
+    # every offset of the dump block behind the build's sums
+    again = {
+        f"0x{R.EPOCH_HEAD:02X}": "`EPOCH` again",
+        f"the rest of 0x{R.IE:02X}..0x{R.DUMP_BLOCK_END:02X}": "`EPOCH` again",
+    }
+    in_readme = _readme_map(channel_table, again)
+    assert set(again) <= set(channel_table)
+    expected = {name: getattr(R, name) for name in CHANNEL}
+    del expected["EPOCH_HEAD"], expected["DUMP_BLOCK_END"]
+    assert in_readme == expected
+    assert f"| 0x{R.ID:02X} | `ID` | R | `0x{R.ID_VALUE:08X}` |" in README
+    assert f"| 0x{R.VERSION:02X} | `VERSION` | R | `0x{R.VERSION_ALL:08X}`" in README
