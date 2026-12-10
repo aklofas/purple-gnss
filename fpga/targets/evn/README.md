@@ -148,7 +148,9 @@ else ([SPI transaction](../../README.md#spi-transaction)).
    4n − 1 for n words, CKMODE 0 (clock idle low), SSHIFT 0 (1 above about 20 MHz: the read
    data is 14 to 18 ns behind the falling edge of CLK), DLYBYP 1 (no delay block), DEVSIZE
    31 (the address is a word index, so the OCTOSPI's byte-based size check must never bind),
-   and a prescaler for a CLK of up to 25 MHz (kernel clock / (PRESCALER + 1)). Do not go
+   and a prescaler for a CLK of up to 25 MHz (kernel clock / (PRESCALER + 1)). Every other
+   OCTOSPI field stays at its reset value of 0 (DQSE, CSBOUND, REFRESH, MAXTRAN, DMM: do not
+   start from a flash memory's configuration). Do not go
    much below 1 MHz: a dump's service in step 4 is a burst of eight words, a write and a
    read, about 420 CLK cycles on one line plus the host's turnaround, against 0.64 ms between
    dumps (`DUMP_MISSED` counts up when it no longer fits). The OCTOSPI holds NCS high for at
