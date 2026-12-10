@@ -323,6 +323,11 @@ def read_rinex_observations(
 
     Parses the RINEX 3 text itself (after Hatanaka or gzip decompression) so the
     loss-of-lock indicators come through. A blank or 0.0 field is a missing value.
+    `tlim` bounds the epochs in GPS time, both ends included exactly (RTKLIB lets an
+    epoch 25 ms outside in); a phase flagged as having lost lock (indicator bit 0) in
+    an epoch the bounds leave out hands the bit to the first phase of its satellite
+    and signal that they let in, in file order, much as RTKLIB carries it to the
+    satellite's next epoch read.
     A satellite is kept at an epoch when it has a pseudorange or carrier phase on
     any requested signal; epochs without satellites are dropped. Epochs come out
     in time order; a repeated epoch or satellite keeps its first record and an
@@ -372,6 +377,7 @@ def read_rinex_observations(
         columns.append([codes.index(k + sig[1:]) if k + sig[1:] in codes else None for k in "CLDS"])
     n_sig = len(signals)
     by_time: dict[datetime, dict[str, tuple[np.ndarray, np.ndarray]]] = {}
+    lost: set[tuple[str, int]] = set()  # satellite and signal index
     while i + 1 < len(lines):
         i += 1
         line = lines[i]
@@ -408,9 +414,8 @@ def read_rinex_observations(
             if cut and (inside or cut[0] != len(records) - 1):
                 raise ValueError(f"line {first + cut[0] + 1}: truncated observation record")
             break  # the file ends inside this epoch
-        if tlim is not None and not (tlim[0] <= t <= tlim[1]):
-            continue
-        epoch = by_time.setdefault(t, {})
+        kept = tlim is None or tlim[0] <= t <= tlim[1]
+        epoch = by_time.setdefault(t, {}) if kept else {}
         for rec in records:
             if rec[:1] not in types or not rec[1:3].strip().isdigit():
                 continue
@@ -423,7 +428,7 @@ def read_rinex_observations(
                 if sig[0] != sat[0]:
                     continue
                 for k, col in enumerate(columns[j]):
-                    if col is None:
+                    if col is None or not (kept or k == 1):
                         continue
                     field = rec[3 + 16 * col : 3 + 16 * col + 14].strip()
                     if field and float(field) != 0.0:  # 0.0 is a missing value, as a blank
@@ -431,7 +436,13 @@ def read_rinex_observations(
                         if k == 1:
                             ind = rec[3 + 16 * col + 14 : 3 + 16 * col + 15].strip()
                             lli[j] = int(ind) if ind else 0
-            if np.isfinite(row[0]).any() or np.isfinite(row[1]).any():
+                # a lost lock outside the window waits for the first phase inside it
+                if not kept and lli[j] & 1:
+                    lost.add((sat, j))
+                elif kept and np.isfinite(row[1, j]) and (sat, j) in lost:
+                    lost.remove((sat, j))
+                    lli[j] |= 1
+            if kept and (np.isfinite(row[0]).any() or np.isfinite(row[1]).any()):
                 epoch[sat] = (row, lli)
     epochs = []
     for t in sorted(by_time):
