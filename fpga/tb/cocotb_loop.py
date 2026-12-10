@@ -89,7 +89,7 @@ async def closed_loop_rtl(dut):
 
     dumps, schedule = [], []
     while True:
-        # wait on the levels, not the edges: playback can end while a dump is being served
+        # wait on the levels, not the edges: the stream can end while a dump is being served
         if not int(dut.dump_irq.value) and not int(dut.done.value):
             await First(RisingEdge(dut.dump_irq), RisingEdge(dut.done), Timer(5, unit="ms"))
             assert int(dut.dump_irq.value) or int(dut.done.value), "no dump for 5 ms"
@@ -192,7 +192,7 @@ async def closed_loop_rtl_pilot(dut):
 
     dumps, schedule, coasted = [], [], 0
     while True:
-        # wait on the levels, not the edges: playback can end while a dump is being served
+        # wait on the levels, not the edges: the stream can end while a dump is being served
         if not int(dut.dump_irq.value) and not int(dut.done.value):
             await First(RisingEdge(dut.dump_irq), RisingEdge(dut.done), Timer(5, unit="ms"))
             assert int(dut.dump_irq.value) or int(dut.done.value), "no dump for 5 ms"

@@ -413,7 +413,8 @@ class SpiMaster:
     before its data. Command and address go out on lane 0; the data goes out on lane 0 and
     comes back on lane 1, or with `quad` uses all four lanes, high nibble first with lane 3
     the most significant bit. The master is asynchronous to the fabric clock, as the board's
-    is: every transaction starts at a random offset from the clock (seeded by cocotb) and
+    is: a transaction starts at a random offset from the clock (seeded by cocotb) unless the
+    case gives one, and
     the default period, 82.6 ns, is not a multiple of it. On every clock it checks which
     lanes the slave drives: none while chip select is high, during the command, the address,
     the dummy clocks and a write's data; lane 1, or all four in a quad frame, during read
@@ -425,7 +426,8 @@ class SpiMaster:
         self.dut = dut
         self.half_ns = sck_period_ns / 2
         self.quad = quad
-        # chip select stays high this long after a frame: by default six fabric clocks
+        # chip select stays high this long after a frame: by default two SCK periods, and six
+        # fabric clocks at least
         self.cs_high_ns = max(4 * self.half_ns, 6 * CLK_NS) if cs_high_ns is None else cs_high_ns
         dut.spi_sck.value = 0
         dut.spi_io_i.value = 0

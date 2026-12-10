@@ -1,10 +1,9 @@
 """rx_core: register bus, global registers, sample mux and playback RAM around channels.
 
-Synthetic stimulus at 8 MHz (2 MHz IF): the quarter-chip code NCO needs more than 4.092 MHz,
-and 12 ms is then 96 000 samples, which fits the board's 147 456-sample playback RAM.
-N_CHANNELS = 2, except for the one case the 12-channel build runs and for the build with
-10,230-chip codes and the data code, which has one channel; the cases that run in both kinds
-of build read what the build is from the design.
+Synthetic stimulus at 8 MHz (2 MHz IF): 12 ms is then 96 000 samples, which fits the board's
+147 456-sample playback RAM. N_CHANNELS = 2, except for the cases the 12- and 16-channel
+builds run and for the builds with 10,230-chip codes and the data code, which have one channel
+and three; the cases that run in both kinds of build read what the build is from the design.
 """
 
 import cocotb
@@ -413,7 +412,7 @@ async def step_pair_commits_on_the_code_step_write(dut):
             if len(dumps) == 4:
                 await bus.write(R.ch(0, R.CARR_STEP), carr_new)  # alone: nothing changes
             if len(dumps) == 7:
-                await bus.write(R.ch(0, R.CODE_STEP), code_new)  # both land, from dump 8 on
+                await bus.write(R.ch(0, R.CODE_STEP), code_new)  # both land, from dump 9 on
         else:
             await ClockCycles(dut.clk, 20)
     m = model(PRN, 1000.0)
@@ -619,7 +618,7 @@ async def code_write_past_the_code_is_dropped(dut):
     assert passed_on[0] == (7 if n_sums == 8 else 3)
 
 
-# ---- map 0x0300: integration length, dump burst, first-sample latch, wide code step ------
+# ---- integration length, dump burst, first-sample latch, wide code step ------------------
 PERIOD = 2000  # samples per code period in the cases below: 45 periods fit the playback RAM
 FAST_STEP = round(1023 / PERIOD * 2**34)
 FAST_CARR = round(0.3 * 2**32)
@@ -914,7 +913,7 @@ async def code_step_hi_commits_with_the_code_step_write(dut):
             if before < 3 <= len(dumps):
                 await bus.write(R.ch(0, R.CODE_STEP_HI), 1)  # alone: nothing changes
             if before < 6 <= len(dumps):
-                await bus.write(R.ch(0, R.CODE_STEP), l5 & 0xFFFF_FFFF)  # all three land
+                await bus.write(R.ch(0, R.CODE_STEP), l5 & 0xFFFF_FFFF)  # both code words land
         else:
             await ClockCycles(dut.clk, 20)
     assert await bus.read(R.ch(0, R.DUMP_MISSED)) == 0
@@ -929,7 +928,7 @@ async def code_step_hi_commits_with_the_code_step_write(dut):
 
 
 @cocotb.test()
-async def soft_reset_clears_the_map_0300_registers(dut):
+async def soft_reset_clears_integ_evt_ctrl_and_the_staged_step(dut):
     bus = await start(dut)
     words, codes = random_words(6), random_samples(16_000)
     slow = round(1023 / 5000 * 2**34)  # under a quarter chip per sample: the high bits are 0

@@ -343,7 +343,8 @@ module rx_core #(
                     C_CH_START_SAMPLE_LO: bus_rdata <= ch_start[rk][31:0];
                     C_CH_START_SAMPLE_HI: bus_rdata <= {16'd0, ch_start[rk][47:32]};
                     // the step and phase words are write-only: the live phase is read through
-                    // the measurement latch, and their readback was a third of the channel's mux
+                    // the measurement latch, and reading them back would cost a third of the
+                    // channel's mux
                     C_SPACING_Q: bus_rdata <= {30'd0, ch_spacing[rk]};
                     C_CODE_WR_ADDR: bus_rdata <= {22'd0, ch_code_addr[rk]};
                     // EPOCH again on both sides of the sums: one burst brackets them
@@ -369,7 +370,7 @@ module rx_core #(
                     C_MEAS_SAMPLE_LO: bus_rdata <= meas_sample[31:0];
                     C_MEAS_SAMPLE_HI: bus_rdata <= {16'd0, meas_sample[47:32]};
                     // the rest of the dump block, after the build's sums, reads EPOCH: a burst
-                    // of any build's length from EPOCH_HEAD ends on it
+                    // from EPOCH_HEAD that is as long as the build's own, or longer, ends on it
                     default: if (ch_off > C_QPD && ch_off <= C_DUMP_BLOCK_END)
                         bus_rdata <= ch_epoch[rk*32 +: 32];
                 endcase

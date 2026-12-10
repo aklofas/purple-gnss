@@ -480,8 +480,8 @@ async def pulse_cs_after_fall(dut, at_ps: int, width_ps: int) -> None:
 async def cs_glitch_right_after_the_frame_start_does_not_end_it(dut):
     # one pulse on chip select at each nanosecond of a frame's first 32, at every phase of the
     # fabric clock: the fabric clock has not seen chip select low yet, the first SCK edge at
-    # the rated rate has come, and the frame logic must not take the pulse for the end of the
-    # frame before. A write, then a read back through a frame with the same pulse
+    # the rated rate falls inside those 32 ns, and the frame logic must not take the pulse for
+    # the end of the frame before. A write, then a read back through a frame with the same pulse
     spi = await start(dut)
     n = 0
     for quad in (False, True):
@@ -917,7 +917,7 @@ async def board_sequence_over_spi_recording(dut):
 
 
 @cocotb.test()
-async def quad_read_of_a_pilot_dump(dut):
+async def pilot_dump_read_on_four_lanes_and_on_one(dut):
     # a build with 10,230-chip codes and the data code: both codes go in over SPI at their
     # addresses, and a dump comes back as one burst of ten words, on four lanes and on one
     spi = await start(dut, quad=True)
