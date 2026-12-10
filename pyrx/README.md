@@ -351,9 +351,9 @@ or public) and a navigation file. `--nav-add FILE`, which may be repeated, names
 further navigation file for the systems the files before it lack: every system's
 ephemerides come from the first file that has it, and the ionosphere from the first that
 has one, so a rover that decodes GPS only can add a public file for Galileo and keep its
-own GPS records. `--base-xyz` is the base marker; the
-marker-to-antenna offsets are taken from each file's `ANTENNA: DELTA H/E/N` unless
-given. `--signals` lists the signals to use as system letter plus RINEX attribute
+own GPS records. `--base-xyz` is the base marker in ECEF meters; the
+marker-to-antenna offsets (`--base-delta` and `--rover-delta`, east, north and up in
+meters) are taken from each file's `ANTENNA: DELTA H/E/N` unless given. `--signals` lists the signals to use as system letter plus RINEX attribute
 (GPS `G1C G2W G5Q`, Galileo `E1C E5Q E7Q`); the single-point seed solves on GPS L1
 C/A when it is listed and otherwise on the first GPS signal given (it is an L1 solver,
 so a GPS signal must be listed). With `--slips check`, the default, a phase the rover
@@ -362,9 +362,11 @@ the number of updates a new ambiguity waits before the integer search (RTKLIB's
 `pos2-arlockcnt`), and `--fix-sats` the number of satellites that search must span for a
 fix. `--change-limit` (m, with `--slips check`; 0 turns it off): a flagged phase keeps its
 ambiguity when its satellite's other signal shows it continuous (their geometry-free
-difference did not step, see RTK below); the limit is how far either of the two may
-change against the other satellites from one epoch to the next before that is no longer
-taken and the flagged phase is tested against the rest of the epoch instead.
+difference did not step from its earlier value, see RTK below), and is tested against the
+rest of the epoch where there is no other signal or no earlier value; the limit is how far
+either of the two may change against the other satellites from one epoch to the next
+before the other signal's word is no longer taken and the flagged phase goes to that test
+as well.
 `--slips restart --min-lock 0 --fix-sats 0` is RTKLIB's behavior, which is also what the
 library's `RtkOptions` default to (see RTK below). `--backward` runs the filter from the
 last epoch to the first; the output stays in time order. `--ts` and `--te` bound the
@@ -373,8 +375,8 @@ outside them); a phase a receiver flagged as having lost lock before `--ts` pass
 to its first phase inside the bounds, as in RTKLIB, so its ambiguity waits `--min-lock`
 updates there as well. The
 command prints the numbers of fixed and float epochs, the mean fixed baseline in
-the base's east-north-up frame and the median ratio, then the run time; `-v`
-prints one line per solved epoch; `-o` writes those lines with the header
+the base's east-north-up frame and the median ratio of the fixed epochs, then the run
+time; `-v` prints one line per solved epoch; `-o` writes those lines with the header
 `% week tow x y z Q ns ratio age` (rover marker in ECEF meters, `Q` 1 fixed 2
 float, satellites used, ratio, age of the base epoch). It returns 2 when no
 epoch solves.
@@ -468,7 +470,9 @@ solver on GPS L1 C/A when it is among the signals, else on the first GPS signal
 listed (no GPS signal is an error). The seed is a GPS solution whatever other systems
 the signals hold: an epoch with fewer than four GPS satellites has no solution, where
 RTKLIB seeds on every system with an offset between them. A rover epoch is paired with the latest base epoch
-not later than it and no older than 30 s; before the first base epoch it is paired with
+not later than it and no older than 30 s, where a base epoch up to 25 ms after the
+rover's counts as not later (`DTTOL`: time tags that close are one epoch, and the age is
+negative by that much); before the first base epoch it is paired with
 that one when it lies within 30 s ahead, as RTKLIB does forward, and the reported age
 is negative.
 
@@ -480,7 +484,10 @@ removed when a satellite misses five epochs that reach the relative
 solution, on a loss-of-lock flag at either receiver, or when the single-differenced
 geometry-free combination of a satellite's first and another signal jumps by more
 than 5 cm. A phase whose code is missing at either receiver keeps the row of the ambiguity
-it has, as in RTKLIB; a new ambiguity needs the code to begin on. An epoch uses a
+it has; a new ambiguity needs the code to begin on. RTKLIB does otherwise with these
+files: reading RINEX it takes a signal's identity from its pseudorange field, so a phase
+without its code forms no residual and stays out of the update. The difference is kept on
+purpose, since the phase continues its ambiguity without the code. An epoch uses a
 phase, for its lock count, its outage and the satellite count, when its double
 difference is formed and within the innovation limit before the update or at the
 updated position, as in RTKLIB.
@@ -493,7 +500,8 @@ phase-center model (the reference pairs have identical antennas). This is what
 RTKLIB's single-baseline mode applies with its default options, so the two solvers
 compare number for number on the same files; the deliberate differences (existing
 ambiguities aligned to the current clock per signal rather than per frequency, the
-geometry-free slip test run past a missing band, the tie order of two reference
+geometry-free slip test run past a missing band, a phase without its code kept on the
+ambiguity it has, the tie order of two reference
 candidates at the same elevation, a slip flagged in a base epoch that pairs with no
 rover epoch carried to the next paired one, a slip flagged in a base epoch paired with
 several rover epochs applied at the first of them that has the satellite (RTKLIB loses it
@@ -508,30 +516,39 @@ listed in `rtk.py` and do not change the default-configuration comparisons. One 
 flags are read only for satellites both receivers contribute at an epoch, so a slip
 flagged by one receiver while the other lacks the satellite goes unseen if the satellite
 is common again within five epochs (a second signal's geometry-free test can still catch
-it). Contributed means observed by both and above the elevation mask at the base: a
-satellite under the mask at the rover alone keeps its flags read and its ambiguity looked
-after, and only its rows stay out of the update. Double differences are formed per system against
+it). Contributed means observed by both, with a broadcast record whose orbit can be
+evaluated and a code at the base to place the satellite by, and above the elevation mask
+at the base. Nothing else decides it: a satellite under the mask at the rover alone, one
+whose record is unhealthy or of no stated accuracy, and one whose rover phases come
+without a code keep their flags read and their ambiguities looked after, and only their
+rows stay out of the update. Double differences are formed per system against
 the highest satellite, carrier phase and code, with RTKLIB's single-difference
 variance `2 (a² + b² / sin² el)` (3 mm for phase, 100 times that for code) plus a
 receiver-clock-stability term in the age of the base epoch, and the block
 covariance of a shared reference; a double difference beyond 30 m is dropped. One
 Kalman update per epoch, linearized at the seed; the update stands but the epoch
-reports no solution when fewer than four satellites of the first signal were used.
+reports no solution when fewer than four satellites were used on the first signal
+listed for their system.
 A satellite is used on a signal through a phase double difference that was kept, as in
 RTKLIB: its code alone does not count it, raise its lock count or end its outage.
 
 Integer ambiguities are searched with LAMBDA (decorrelation and a depth-first
 search keeping the two best candidates) over the double differences of the
 satellites used this epoch whose ambiguity has survived at least one validated
-epoch, against the oldest surviving ambiguity of each system and signal (the
+epoch and has no half cycle open (the half-cycle bit of its phase, "Flagged phases"
+below), against the oldest surviving ambiguity of each system and signal (the
 choice of reference is a change of basis and does not change the fixed position).
 A fix is accepted when at least two ambiguities were searched and the ratio of the
-second to the best squared norm is at least 3, or the best norm is zero; the float
+second to the best squared norm is at least 3, or the best norm is zero (the ratio
+reported for such a fix is 0, as RTKLIB reports it); the float
 states are kept (continuous mode, no hold). Galileo E1/E5a and GPS L5 run through
 the same engine with a reference satellite per system. Two reported values are not
-RTKLIB's and change no fix or position: the ratio of a float epoch with a single
-double-differenced ambiguity is 0 (RTKLIB reports the value of a search it does not
-use), and two integer candidates of exactly equal norm come back in the other order.
+RTKLIB's and change no fix or position: the ratio of a float epoch whose search did not
+run or failed is 0, which is the case with a single double-differenced ambiguity (RTKLIB
+reports the value of a search it does not use), with a search that `min_fix_sats` held
+back and with one that failed on an ill-conditioned covariance; and two integer
+candidates of exactly equal norm come back in the other order. A ratio of 0 therefore
+does not say how many ambiguities an epoch had.
 
 The reference tests run on the first 6 h (721 epochs) of two IGS station pairs of
 2021-12-26, MATE–MAT1 (Matera, 11 m) and TLSE–TLSG (Toulouse, 1266 m), against the
@@ -573,8 +590,9 @@ The satellite's other signal. The engine compares the geometry-free difference o
 satellite's first signal and each other one with its earlier value and restarts both on a
 step of more than 5 cm. In check mode the earlier value is the one of the last epoch at
 which neither phase was in question (or of the last restart of either), so a slip spread
-over several flagged epochs is measured whole; and where there is no step, a phase in
-question beside an unflagged one is continuous. A step still restarts both, whichever
+over several flagged epochs is measured whole; and where there is an earlier value and
+no step, a phase in question beside an unflagged one is continuous (without an earlier
+value the other signal says nothing, and the rest of the epoch decides). A step still restarts both, whichever
 carries the flag: a fade hits both signals, and on the drive below restarting only the
 flagged one was worse than no check at all. With three signals of a system the first
 signal's word for the second does not outlast a step of the first against the third at
@@ -602,8 +620,9 @@ file's half-cycle bit says; a restarted one takes the file's bit.
 waits that many updates before it enters the integer search when it is begun again after
 a slip or an outage, begun on a phase that slipped then or earlier (a flag of either
 receiver, a geometry-free step, with or without a state at the time), or begun after the
-first five solved epochs; only one that appears within those first epochs with no slip
-before it is searched at once.
+first five epochs that reached the filter, whether or not they ended with a solution;
+only one that appears within those first epochs with no slip before it is searched at
+once.
 `min_fix_sats` keeps an epoch float unless the ambiguities eligible for the search span
 that many satellites, the reference among them. The number is meant for one system: every
 system has its own reference satellite, so with GPS and Galileo five satellites are three
@@ -616,11 +635,17 @@ epochs (`solve_rtk` returns the fixes in time order either way). A lost-lock fla
 the first phase after a discontinuity, so the backward filter reads that bit from the
 indicator it read before and restarts at the earlier phase, as RTKLIB does. With
 `slips="restart"` it takes the half-cycle bit from those indicators too, like RTKLIB,
-which follows a change of the bit one epoch late; with `slips="check"`, the command's
-default, an ambiguity is searched or not by the half-cycle bit of the phase it stands
-on, in both directions. RTKLIB pairs a rover epoch with the next base epoch when it runs
-backward, this engine with the previous one as it does forward; at equal rates that is
-the same epoch.
+which follows a change of the bit one epoch late (RTKLIB also wants the bit of the current
+phase clear on the ambiguity it takes as the reference of its search: the ambiguities
+searched are the same ones, differenced against another reference). With
+`slips="check"`, the command's default, an ambiguity takes the half-cycle bit of the phase
+it begins on, in both directions, and stays out of the search until one of its phases
+comes without the bit; from then on its half cycle is established, and it stays in the
+search through later phases that carry the bit for as long as it is not restarted. RTKLIB
+pairs a rover epoch with the next base epoch when it runs backward, this engine with the
+one it pairs forward (the previous one, or the first base epoch for the rover epochs
+before it); where every rover epoch has a base epoch at its own time, that is the same
+epoch.
 
 On the L1 observations of the car-roof drive, where the two engines have the same slip
 rules, the backward pass and a lock count of 5 in both directions give RTKLIB's solution
@@ -706,7 +731,10 @@ evidence at the level of centimeters, not millimeters. They depend on the satell
 with the strongest Galileo satellite left out, 83 epochs are agreed and two stand apart,
 54 of the agreed the same, and at those the forward fix lies 17 mm away in the median and
 more than 3 cm at fifteen epochs (7.3 cm at most). On the drive the same comparison keeps
-213 of 225 epochs, 6 mm apart in the median and one epoch over 3 cm. A solution from the Galileo satellites alone
+213 of 225 epochs, 6 mm apart in the median and one epoch over 3 cm. A relative solution
+from the Galileo satellites alone (the base's GPS observations taken out, so that no GPS
+satellite has a double difference; the rover keeps its own for the single-point seed, which
+is a GPS solution)
 would be a check that shares no satellite with the GPS one, but on one frequency and seven
 satellites it is not usable: it fixes 8 and 3 epochs of the capture started while driving,
 26 and 8 of the drive, none of the parked car, and no epoch in both directions. That check
@@ -751,7 +779,8 @@ capture down to 33 agreed epochs. Which direction is right in that stretch is no
 The parked car is as with E5a: every kinematic fix within 15 mm of their median, which lies
 2 mm from the GPS-only static solution.
 
-**GPS alone against Galileo alone** was to be the check that shares no satellite. With both
+**GPS alone against Galileo alone** (alone in the relative solution, as above; the seed
+stays a GPS solution) was to be the check that shares no satellite. With both
 bands Galileo alone still does not fix: no epoch of the parked car in kinematic or static
 mode (six satellites; the ratio stays below the threshold of 3, at 2.7 at most in static
 mode and 2.1 in kinematic), one of the capture started while driving, 4 forward and 12
@@ -788,7 +817,9 @@ and both its phases move by 6 to 21 cm against the others at three of them.
 of a phase changes by the change of the position error along its line of sight, by a
 receiver clock term that is one number per carrier frequency (it also holds the antenna's
 turn, one cycle a turn on every phase of a frequency), and by what the phase did on its
-own. The engine fits the change of position and the clocks to the phases that carry no
+own. The engine fits the change of position and the clocks to the phases of the satellites
+the update takes rows from at both epochs (above the rover's mask as well as the base's,
+with a healthy record) that carry no
 lost-lock bit at either epoch, no slip held from an epoch that ended early, and each
 receiver's half-cycle bit the same at both epochs (a half-cycle bit that stays set does
 not keep a phase out), with the least sum of absolute residuals, once without
@@ -799,8 +830,8 @@ the identifier of the satellite left out (`E05` before `G01`, `G01` before `G02`
 a convention: such solutions can differ on a phase near the limit, and a port that takes
 another gives another verdict there. A solution is formed only where the phases left determine it: three
 satellites, or several at one elevation, cannot tell a change of position from the clocks.
-That test is exact. Unflagged satellites within a few degrees of one elevation pass it
-and determine the height poorly. In a synthetic case of five such satellites on three
+That test is one of rank and has no margin for a geometry near that case: unflagged
+satellites within a few degrees of one elevation pass it and determine the height poorly. In a synthetic case of five such satellites on three
 frequencies and a flagged one at the zenith, with 2 mm of noise, the one at the zenith is
 called moved when it did not move in 258 of 300 epochs with a degree either side of that
 elevation, in 175 with three degrees, 7 with ten and none with twenty-five; and when it
@@ -913,8 +944,14 @@ distance of the capture; now the largest is 2.9 cm.
 What the integers say. A double-differenced ambiguity belongs to the two phases it is
 formed from, so two fixes must give two phases the same difference of integers as long as neither
 phase breaks between them (a lost-lock bit of either receiver, a change of a half-cycle
-bit, a missing phase), whatever the filter did in between. Checked on the fixes outside
-the package (no option of `pyrx-rtk` and no test does it): on both moving captures, with the command's options, the two directions hold the same integer on every
+bit, a missing phase; on the capture started while driving also five phases listed by
+hand, at its three slips of a whole cycle), whatever the filter did in between. Checked on
+the fixes outside the package (no option of `pyrx-rtk` and no test does it). The
+comparison is relative: a fix reports each integer against the reference satellite of its
+signal, so two fixes are compared signal by signal on the satellites both hold an integer
+for, with the constant a different reference adds taken out (the most common difference
+of the two sets, which needs two satellites in common). On both moving captures, with the
+command's options, the two directions hold the same integers in that sense on every
 phase both have one for at every epoch both fix (220 and 144 epochs), and no fix of either
 direction holds a difference of two integers that another fix contradicts across phases unbroken between them. So where the directions stand centimeters apart, in the drive's turn, no integer
 that both hold differs: they hold integers for different sets of 12 to 27 phases, the
@@ -1107,13 +1144,14 @@ slip of whole cycles at most. Where fades lie between the end of one subframe an
 start of the next one of the same polarity, the polarity came back, so they held no slip
 or two; with two, the phases between them are half a cycle off, and one long flickering
 fade can hold both. The phases after the first held epoch of the first such fade, up to
-the end of the last one's flag, therefore carry the half-cycle flag; so do the phases from a
-fade after a channel's last subframe to its end, since nothing decoded later says where
-the loop settled. A run of windows without phase lock counts as a fade in both rules: its
-own phases are withheld, and the loop that locks again after it stands on either half
-cycle with no hold to show for it. That takes the L1 phases with the half-cycle flag from 9.9 % to 13.6 %
-on the driving capture and from 10.2 % to 21.5 % on the cold-start drive, and adds three
-and five ambiguity restarts to the 270 and 700 an RTK engine makes on them.
+the latest end of those fades' flags, therefore carry the half-cycle flag; so do the phases
+from a fade after a channel's last subframe to its end, since nothing decoded later says
+where the loop settled. The fades take the L1 phases with the half-cycle flag from 9.9 % to
+13.6 % on the driving capture and from 10.2 % to 21.5 % on the cold-start drive, and add
+three and five ambiguity restarts to the 270 and 700 an RTK engine makes on them. A run of
+windows without phase lock counts as a fade in both rules: its own phases are withheld,
+and the loop that locks again after it stands on either half cycle with no hold to show
+for it. On these two captures that part of the rule changes no flag.
 
 ### L5 observations
 

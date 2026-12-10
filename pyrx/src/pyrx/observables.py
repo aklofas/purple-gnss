@@ -292,8 +292,8 @@ def _half_cycle_open(tr: TrackResult, polarity) -> np.ndarray:
     polarity is back where it was, and the phases between the slips are half a cycle off.
     So where fades lie between the end of one subframe and the start of the next of the
     same polarity, the half cycle is open from the epoch after the first held epoch of the
-    first fade (a held epoch counts for the phases after its own) to the end of the last
-    one's flag (one long fade can hold both slips); and from a fade
+    first fade (a held epoch counts for the phases after its own) to the latest end of
+    those fades' flags (one long fade can hold both slips); and from a fade
     after the last subframe to the end of the track, for nothing decoded after it says
     where the loop settled. A subframe that decoded held its polarity throughout, so a
     fade whose held epochs all lie under decoded subframes is a slip of whole cycles at
