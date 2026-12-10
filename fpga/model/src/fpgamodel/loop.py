@@ -265,6 +265,9 @@ def pilot_seed(ref: TrackResult, spec: SignalSpec, prn: int, k0: int) -> PilotSe
     )
 
 
+ON_SAMPLE = 1e-6  # samples: how near a sample a code period's start counts as on it
+
+
 def channel_start(
     ref: TrackResult, spec: SignalSpec, k0: int, fs: float, f_if: float = 0.0
 ) -> tuple[int, int, int, int]:
@@ -277,9 +280,17 @@ def channel_start(
     t_code = t_window + (float(ref.code_offset[k0]) - t_window + 0.5 * CA_PERIOD) % CA_PERIOD
     t_code -= 0.5 * CA_PERIOD  # the code period's exact start, within half a sample of the window's
     first = ceil(t_code * fs)
+    offset = t_code - first / fs
+    # A start within a millionth of a sample of a sample is taken to be on it. The stored
+    # times resolve about 1e-8 sample, and rounding that puts such a start just after its
+    # sample, or the sample count just past it, would begin the channel one sample before
+    # the period (a first dump of one sample) or one sample into it.
+    on_sample = round(t_code * fs)
+    if abs(t_code * fs - on_sample) < ON_SAMPLE:
+        first, offset = on_sample, 0.0
     phase = float(ref.phase[k0]) + (f_if + doppler) * (first - round(t_window * fs)) / fs
     chip_rate = spec.chip_rate * (1.0 + doppler / spec.carrier)
-    chip_q, frac = start_phase(t_code - first / fs, chip_rate, spec.code_length)
+    chip_q, frac = start_phase(offset, chip_rate, spec.code_length)
     return first, round((phase % 1.0) * 2**32) % 2**32, chip_q, frac
 
 
