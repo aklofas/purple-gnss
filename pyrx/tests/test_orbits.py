@@ -95,8 +95,8 @@ def test_select_ephemeris_by_system():
 def test_the_age_limits_are_those_of_rtklib():
     g = ephemeris(prn=4, toe=20000.0)
     e = replace(g, system="E")
-    # GPS: 7201 s either side of toe
-    for t, found in ((12799.0, True), (12798.5, False), (27201.0, True), (27201.5, False)):
+    # GPS: 7201 s either side of toe, and not a millisecond more
+    for t, found in ((12799.0, True), (12798.999, False), (27201.0, True), (27201.001, False)):
         assert (select_ephemeris([g], 4, t) is g) == found, t
     # Galileo: after toe alone, for 14400 s
     for t, found in ((19000.0, False), (20000.0, False), (20000.5, True), (34400.0, True)):

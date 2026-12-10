@@ -354,16 +354,19 @@ def test_reader_rejects_an_in_file_change_of_observation_types(tmp_path):
 
 def test_an_epoch_after_a_power_failure_is_read_as_any_other(tmp_path):
     # epoch flag 1: RTKLIB reads the epoch and leaves the slips to the indicators on its
-    # phases, and so does this reader. The values and the indicators are those of flag 0
-    plain = read_rinex_observations(_with_body(tmp_path, RINEX[len(HEADER) :]), ("G1C", "G2W"))
-    flagged = RINEX[len(HEADER) :].replace("30.0000000  0  1", "30.0000000  1  1")
-    assert flagged != RINEX[len(HEADER) :]
+    # phases, and so does this reader. The values and the indicators are those of flag 0:
+    # the epoch's own indicators, here 1 and 3, are neither cleared nor added to
+    record = _rec("G04", 2.2e7, (-1.1e8, 1), 420.9, 43.2, 2.2e7, (-9.1e7, 3), -327.9, 30.1)
+    body = RINEX[len(HEADER) : RINEX.rindex(">")] + "> 2021 12 26 00 00 30.0000000  0  1\n" + record
+    plain = read_rinex_observations(_with_body(tmp_path, body), ("G1C", "G2W"))
+    flagged = body.replace("30.0000000  0  1", "30.0000000  1  1")
+    assert flagged != body
     after = read_rinex_observations(_with_body(tmp_path, flagged), ("G1C", "G2W"))
     assert [e.tow for e in after] == [0.0, 30.0]
     for a, b in zip(after, plain, strict=True):
         np.testing.assert_array_equal(a.carrier_phase, b.carrier_phase)
         np.testing.assert_array_equal(a.lli, b.lli)
-    assert after[1].lli.tolist() == [[0, 0]]
+    assert after[1].lli.tolist() == [[1, 3]]
 
 
 def _with_body(tmp_path, body):

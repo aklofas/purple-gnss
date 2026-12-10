@@ -25,6 +25,7 @@ from pyrx.cli import (
 from pyrx.ephemeris import Ionosphere
 from pyrx.pvt import solve
 from pyrx.rinex import (
+    read_rinex_header,
     read_rinex_nav,
     read_rinex_obs,
     write_rinex_nav,
@@ -699,7 +700,7 @@ def test_rtk_main_hands_every_option_to_the_engine(tmp_path, monkeypatch, capsys
         "--ts", "2021-12-26 08:00:01", "--te", "2021-12-26 08:00:02", "-v", "-o", str(out),
     ]  # fmt: skip
     assert rtk_main([str(rov), str(base), str(nav), "--base-xyz", *map(str, USUD), *flags]) == 0
-    rover, _, _, station, rover_delta, options, _ = calls[0]
+    rover, base_read, _, station, rover_delta, options, _ = calls[0]
     assert options == RtkOptions(
         mode="static", mask_deg=20.0, slips="restart", min_lock=7, min_fix_sats=6,
         change_limit=0.04, backward=True,
@@ -708,6 +709,9 @@ def test_rtk_main_hands_every_option_to_the_engine(tmp_path, monkeypatch, capsys
     np.testing.assert_array_equal(station.delta_enu, [0.1, 0.2, 0.3])
     np.testing.assert_array_equal(rover_delta, [0.4, 0.5, 0.6])
     assert [o.tow for o in rover] == [TOW + 1.0, TOW + 2.0] and rover[0].signals == SIGNALS
+    # the window bounds the base as well, and the base is read on the same signals
+    assert [o.tow for o in base_read] == [TOW + 1.0, TOW + 2.0]
+    assert base_read[0].signals == SIGNALS
     rows = out.read_text().splitlines()[1:]
     printed = capsys.readouterr().out.splitlines()
     assert len(rows) == 2 and printed[:2] == rows  # -v prints the rows of the file
@@ -738,8 +742,9 @@ def test_rinex_main_takes_the_interval_and_the_week(tmp_path, capsys):
     write_iq_int8(x, f)
     obs = tmp_path / "o.obs"
     args = [str(f), "--fs", "2.5e6", "--iq", "--prn", "4", "--obs", str(obs)]
-    assert rinex_main([*args, "--interval", "0.5", "--week", "2200"]) == 0
+    assert rinex_main([*args, "--interval", "0.5", "--week", "2200", "--marker", "ROOF"]) == 0
     capsys.readouterr()
+    assert read_rinex_header(obs).marker == "ROOF"
     stamps = [line[2:29] for line in obs.read_text().splitlines() if line.startswith(">")]
     # week 2200 begins on 2022-03-06, ten weeks after the decoded week 2190; half-second steps
     assert all(stamp.startswith("2022 03 06 08 24 ") for stamp in stamps) and len(stamps) >= 30
@@ -773,15 +778,16 @@ def test_rtk_main_turns_away_a_change_limit_that_is_no_length(value, capsys):
 
 @pytest.mark.parametrize("option", ["--ts", "--te"])
 @pytest.mark.parametrize("value", ["2021-13-26 09:00:00", "noon", "2021-12-26T09:00:00+00:00"])
-def test_positioning_mains_turn_away_a_time_that_is_none(option, value, capsys):
+def test_positioning_mains_turn_away_a_time_that_is_none(option, value, tmp_path, capsys):
     rtk = ["r.obs", "b.obs", "n.nav", "--base-xyz", "1", "2", "3"]
     for main, args in ((pvt_main, ["o.obs", "n.nav"]), (rtk_main, rtk)):
         with pytest.raises(SystemExit) as e:
-            main([*args, option, value])
+            main([*args, option, value, "-o", str(tmp_path / "rows.txt")])
         assert e.value.code == 2
-        err = capsys.readouterr().err
+        out, err = capsys.readouterr()
         assert f"argument {option}" in err and "Traceback" not in err
         assert "YYYY-MM-DD" in err or "time zone" in err
+        assert out == "" and not (tmp_path / "rows.txt").exists()  # nothing printed or written
 
 
 @pytest.mark.parametrize("signals", ["G1C,E6C", "G1C,G2", "G1C,,G5Q", "L1", "E1C,E5Q"])
@@ -789,7 +795,8 @@ def test_rtk_main_turns_away_a_signal_of_no_band_in_use(signals, capsys):
     with pytest.raises(SystemExit) as e:
         rtk_main(["r.obs", "b.obs", "n.nav", "--base-xyz", "1", "2", "3", "--signals", signals])
     assert e.value.code == 2
-    assert "argument --signals" in capsys.readouterr().err
+    out, err = capsys.readouterr()
+    assert "argument --signals" in err and out == ""
 
 
 @pytest.mark.parametrize("signals", ["G1C,G1C", "G1C,G1X", "G1C,E5Q,E5X"])
@@ -802,11 +809,13 @@ def test_rtk_main_turns_away_a_second_signal_of_a_band(signals, capsys):
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "nan", "inf"])
-def test_rinex_main_turns_away_an_interval_that_is_no_step(value, capsys):
+def test_rinex_main_turns_away_an_interval_that_is_no_step(value, tmp_path, capsys):
+    obs = tmp_path / "o.obs"
     with pytest.raises(SystemExit) as e:
-        rinex_main(["s.bin", "--fs", "2.5e6", "--obs", "o.obs", "--interval", value])
+        rinex_main(["s.bin", "--fs", "2.5e6", "--obs", str(obs), "--interval", value])
     assert e.value.code == 2
-    assert "argument --interval: must be more than 0" in capsys.readouterr().err
+    out, err = capsys.readouterr()
+    assert "argument --interval: must be more than 0" in err and out == "" and not obs.exists()
 
 
 def test_acq_main_with_a_file_shorter_than_its_window_exits_2(tmp_path, capsys):
