@@ -55,7 +55,8 @@ logic is a second clock domain, clocked by SCK and constrained at its rated 25 M
 ## Running the bench
 
 From the repository root, in the virtual environment that holds `pyrx`, with Icarus Verilog on
-the path (Verilator too for lint and the closed-loop run):
+the path (Verilator too for lint and the closed-loop run, and Yosys for the check of the
+core's parameter limits in the synthesis tool, which is skipped without it):
 
 ```
 uv pip install --python .venv/bin/python -e 'fpga/model[dev]'
