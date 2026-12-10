@@ -280,7 +280,7 @@ async def two_channels_track_two_prns(dut):
 
 @cocotb.test()
 async def last_channel_tracks_like_the_first(dut):
-    # run in the 12-channel build: channel decode and readback at an index above 1
+    # run in the 12- and 16-channel builds: channel decode and readback at an index above 1
     bus = await start(dut)
     n = await bus.read(R.N_CHANNELS)
     assert n > 2
