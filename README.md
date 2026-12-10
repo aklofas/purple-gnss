@@ -29,11 +29,11 @@ pyrx-rinex L1_20211226_082401_24MHz_I.bin --fs 24e6 --f-if 6e6 --obs out.obs --n
 pyrx-pvt out.obs out.nav
 ```
 
-The first command acquires and tracks GPS satellites in a recording,
-decodes their navigation messages and writes the observations and ephemerides
-as RINEX files. The second solves a position from them. `pyrx-rtk` gives an
-RTK fix from rover and base observation files, a navigation file and the base's
-coordinates (`--base-xyz`); see
+After the install, `pyrx-rinex` acquires and tracks GPS satellites in a
+recording, decodes their navigation messages and writes the observations and
+ephemerides as RINEX files, and `pyrx-pvt` solves a position from them.
+`pyrx-rtk` gives an RTK fix from rover and base observation files, a navigation
+file and the base's coordinates (`--base-xyz`); see
 [RTK from the command line](pyrx/README.md#rtk-from-the-command-line).
 
 ## Documentation
