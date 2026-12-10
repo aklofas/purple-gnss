@@ -177,7 +177,7 @@ Global block at `0x0000`:
 | 0x0C | `PLAYBACK_LEN` | RW | samples; clamped to `PB_DEPTH`, 0 is done at once |
 | 0x0D | `PB_DEPTH` | R | playback RAM size in samples |
 | 0x0E | `MEAS_SEQ` | R | measurement strobes since reset; read it before and after a channel's `MEAS_*` words and read again if it changed |
-| 0x0F | `LINK_STATUS` | R | the SPI slave's error counters, saturating, zeroed by a soft reset: bits 15:0 frames rejected for a command byte without the signature, bits 23:16 write frames that lost words because the fabric side had not taken the ones before (only a stalled fabric clock does this; from the first lost word on, the rest of the frame is dropped too), bits 31:24 read frames whose data was clocked out before it arrived (such a frame returns zeros from the missing word on) |
+| 0x0F | `LINK_STATUS` | R | the SPI slave's error counters; each counts frames and saturates (at 0xFFFF, 0xFF and 0xFF). Bits 15:0: frames rejected for a command byte without the signature. Bits 23:16: frames in which a request found no room on its way to the fabric side, a write word or a frame's command and address, a read's included (only a stalled fabric clock does this; from the first request refused, the rest of the frame is dropped too). Bits 31:24: read frames in which a word was due and had not arrived (the frame returns zeros from that word on); the slave takes the next word at the last bit of the one it is sending, so a frame can count here for a word the master did not go on to clock out. A soft reset zeroes all three, on the fabric side: an event still on its way across from the SCK side when the reset is written counts after it |
 | 0x10 | `CODE_LEN` | R | chips per code period of every channel: 1023 or 10230 |
 | 0x11 | `N_SUMS` | R | correlator sums per dump: 6, or 8 in a build with the data code |
 | 0x12 | `CODE_EPOCHS` | R | epochs per code period: 1 in every build so far. An epoch is `CODE_LEN` / `CODE_EPOCHS` chips, `CH_INTEG` counts epochs per dump and `EPOCH` counts dumps, so a build for a code that is dumped several times per period needs no other map |
@@ -280,7 +280,7 @@ lane 0 as MOSI and lane 1 as MISO; the data phase alone can use all four lanes.
 |---|---|
 | 8 | command byte, on lane 0 |
 | 16 | word address, high byte first, on lane 0 |
-| read: 8 | dummy clocks while the slave fetches the first word; nobody drives a lane |
+| read: 8 | dummy clocks while the slave fetches the first word; the slave drives no lane (a master may: an OCTOSPI reading on one line keeps lane 0 driven and holds lanes 2 and 3 at 0 and 1) |
 | 32 or 8 per word | 32-bit data words, high byte first: on one lane (lane 0 in for a write, lane 1 out for a read), or on four lanes with the high nibble of each byte first and lane 3 its most significant bit |
 
 | Command bit | Meaning |
@@ -293,8 +293,12 @@ lane 0 as MOSI and lane 1 as MISO; the data phase alone can use all four lanes.
 So the commands are 0x16 and 0x56 (read, fixed and auto-increment), 0x36 and 0x76 the same on
 four lanes, 0x96 and 0xD6 the writes, 0xB6 and 0xF6 the four-lane writes
 (`fpgamodel.regmap.CMD_*`). A frame whose command byte lacks the signature is ignored up to
-its CS rise and counted in `LINK_STATUS`; a frame shifted by a stray clock fails the signature
-31 times in 32. Words keep coming for as long as CS is held low, the address advancing by one
+its CS rise and counted in `LINK_STATUS`. The signature is compared once, when the command
+byte is complete, so it finds a frame that has slipped by then and nothing later: with these
+eight commands, one or two stray or lost clocks ahead of the command byte always fail it, a
+stray clock just before the byte's last bit fails it half the time, longer slips can pass
+(three stray clocks ahead of 0xB6 always do), and a slip after the command byte is not seen.
+Words keep coming for as long as CS is held low, the address advancing by one
 per word in auto-increment mode. Raising CS ends the frame and drops a partial word, once CS
 has been high over three fabric clock edges with SCK idle (the rules are below).
 
@@ -370,7 +374,11 @@ The shape (command, address, dummy cycles, data, burst) is the STM32 OCTOSPI's i
 instruction 8 bits on one line, address 16 bits on one line, 8 dummy cycles on reads and 0 on
 writes, data on one line or four, DLR = 4n − 1 for n words, CKMODE 0, DLYBYP 1, SSHIFT as
 above, CSHT long enough for the gap between frames (NCS stays high for CSHT + 1 clock cycles:
-CSHT of at least 5 · f_SCK / f_fabric, rounded up, minus 1, which is 3 at 25 MHz against 34.9 MHz), DEVSIZE large enough never to bind. Words go high byte first, so a little-endian MCU swaps the bytes of each
+CSHT of at least 5 · f_SCK / f_fabric, rounded up, minus 1, which is 3 at 25 MHz against 34.9 MHz), DEVSIZE large enough never to bind, and every other field at its reset value of 0: DQSE,
+CSBOUND, REFRESH, MAXTRAN and DMM among them (a data strobe corrupts the reads, and a
+chip-select boundary or a refresh period lets NCS go in the middle of a burst), which matters
+to a configuration copied from a memory's. The one profile: SCK up to 25 MHz, the kernel clock
+over PRESCALER + 1, on one lane or four. Words go high byte first, so a little-endian MCU swaps the bytes of each
 word.
 
 ## Closed-loop tracking

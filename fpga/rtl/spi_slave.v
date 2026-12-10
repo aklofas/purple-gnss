@@ -5,9 +5,11 @@
 // first, for as long as CS stays low. Command bit 7 is write, bit 6 auto-increments the word
 // address, bit 5 puts the data on all four lanes (high nibble first, lane 3 the most
 // significant bit) instead of lane 0 in and lane 1 out, and bits 4:0 must be the signature
-// 10110: a frame without it, as one shifted by a stray clock almost always is, is ignored
-// and counted. A read has eight dummy clocks between the address and the data, in which
-// nobody drives. The slave drives lane 1, or all four, only while it sends read data.
+// 10110: a frame without it, as one shifted by one or two clocks ahead of the command
+// byte always is, is ignored and counted (the signature is compared once, at that byte: a
+// longer slip can pass, a later one is not seen). A read has eight dummy clocks between
+// the address and the data, in which the slave does not drive. The slave drives lane 1, or
+// all four, only while it sends read data.
 //
 // The frame logic runs on SCK itself (inputs taken on the rising edge, outputs changed on
 // the falling edge). A frame ends, and a partial word is dropped, when CS has stayed high
@@ -45,7 +47,11 @@
 // The pulse tolerance is for the framing only: CS releases the lanes for a pulse's length,
 // so read data sampled under one is not the slave's, and nothing counts it.
 //
-// bad_frames, overruns and underruns count frames and saturate; clr zeroes them. rst resets
+// bad_frames, overruns and underruns count frames and saturate; clr zeroes them. An overrun
+// is any request refused, a read's command and address included; an underrun is a response
+// FIFO found empty when a word is taken, which happens at the last bit of the word before,
+// so also for a word the master never clocks out. An event still crossing from the SCK
+// domain when clr comes counts after it. rst resets
 // both clock domains and must not come while a frame is in flight: frames during it are
 // ignored without a count, and one under way when it ends is parsed from where it stands.
 // The slave has no ready signal; a master reads ID until it is right, then soft-resets.
