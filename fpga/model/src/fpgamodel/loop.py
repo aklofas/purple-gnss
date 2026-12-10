@@ -442,16 +442,23 @@ def compare_with_pyrx(
     history: list[Epoch], ref, fs: float, t_from: float, spec: SignalSpec = L1CA
 ) -> tuple[float, float]:
     """(Doppler RMS difference in Hz, largest code-start difference in chips) against a pyrx
-    TrackResult of the signal `spec`, over the epochs at or after `t_from` seconds."""
+    TrackResult of the signal `spec`, over the epochs at or after `t_from` seconds. Every one
+    of those epochs is compared, each with a pyrx window of its own: a reference that ends
+    before the run does, or starts after `t_from`, is an error."""
     ref_start = ref.t + ((ref.code_offset - ref.t + 0.5 * CA_PERIOD) % CA_PERIOD) - 0.5 * CA_PERIOD
     dopp, code = [], []
+    paired: set[int] = set()
     for e in history:
         t_dump = e.sample / fs
         if t_dump < t_from:
             continue
         j = int(np.argmin(np.abs(ref.t - t_dump)))  # the pyrx window starting at this dump
-        if j == 0 or abs(ref.t[j] - t_dump) > CA_PERIOD:
-            continue
+        if j == 0 or abs(ref.t[j] - t_dump) > 0.5 * CA_PERIOD or j in paired:
+            raise ValueError(
+                f"the dump at {t_dump:.4f} s has no pyrx window of its own: the reference's "
+                f"windows start at {ref.t[1]:.4f} to {ref.t[-1]:.4f} s"
+            )
+        paired.add(j)
         # ref.doppler[j] is set after window j; the Doppler in force during it, like the one
         # this dump's update set for the channel's next period, is ref.doppler[j - 1]
         chip_rate = spec.chip_rate * (1.0 + ref.doppler[j - 1] / spec.carrier)
