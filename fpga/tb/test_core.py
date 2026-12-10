@@ -28,6 +28,8 @@ CASES = [
     "integ_register_reads_back_and_clamps",
     "meas_epoch_counts_dumps_at_integ_20",
     "sums_at_integ_20_are_sign_extended_from_25_bits",
+    "steps_written_inside_a_long_dump_apply_at_the_next_code_period",
+    "reads_stay_whole_when_a_dump_a_strobe_or_an_event_lands_in_them",
     "ch_start_sample_is_the_first_accepted_sample",
     "ch_start_sample_relatches_on_each_enable",
     "code_step_hi_commits_with_the_code_step_write",

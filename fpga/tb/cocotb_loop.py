@@ -107,6 +107,7 @@ async def closed_loop_rtl(dut):
     assert tracker.locked
     assert len(dumps) >= 2990
     assert await spi.read(R.ch(0, R.DUMP_MISSED)) == 0
+    assert await spi.read(R.LINK_STATUS) == 0  # no frame rejected, overrun or underrun
 
     # the same samples and step schedule through the model: bit-exact closed loop
     m = Channel(code_bits(gps_ca(best.prn)))
@@ -211,6 +212,7 @@ async def closed_loop_rtl_pilot(dut):
     assert tracker.locked and coasted == 0
     assert len(dumps) >= round(PILOT_DURATION * 1e3) - 1
     assert await spi.read(R.ch(0, R.DUMP_MISSED)) == 0
+    assert await spi.read(R.LINK_STATUS) == 0  # no frame rejected, overrun or underrun
 
     # the same samples and step schedule through the model, and its dumps through a second
     # tracker: the closed loop is bit-exact, the eight sums of every dump and the Doppler
