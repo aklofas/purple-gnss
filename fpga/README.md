@@ -101,6 +101,10 @@ prompts are 9.3 dB (GPS L5) and 10.5 dB (Galileo E5a) down and the pilot loop be
 nearly every 20 ms sum (49 and 48 of 50; `fpga/model/tests/test_pilot_loop.py`). Samples count
 only while valid, so a channel fed from the playback RAM freezes when the RAM ends.
 
+Real samples need a nonzero IF. At zero IF a real stream holds one projection of the signal
+only, so at some carrier phases a component is absent from the samples altogether: a pilot,
+which is in quadrature to its data component, can vanish from them.
+
 A core is built with one kind of channel (`rtl/channel.v`'s parameters): `CODE_LEN` = 1023
 for L1 C/A, or `CODE_LEN` = 10230 with `DATA_CODE` = 1 for a signal tracked on its pilot
 (GPS L5, Galileo E5a), where each channel holds the pilot's code and the data component's
@@ -139,7 +143,12 @@ it exactly.
    L1 C/A and a step update never waits longer than one code period. A pilot channel is
    run with `CH_INTEG` = 1: every 1 ms code period carries one chip of the pilot's secondary
    code, which the loop outside the FPGA removes before it sums further, and the data
-   component's symbols are formed outside from the 1 ms `IPD`/`QPD` sums.
+   component's symbols are formed outside from the 1 ms `IPD`/`QPD` sums. The count of
+   periods toward a dump survives a disable, as the sums do. To start a long integration on
+   a chosen code period (a data-bit edge after a reacquisition, say), write `CH_INTEG` = 1
+   while the channel is disabled, enable it, and write the long length after the enable:
+   the first dump comes at the end of the code period then running and holds what was left over,
+   so discard it, and every later dump follows it by the length written.
 
 The carrier step word is `round(f / f_sample × 2^32)` with `f` the IF plus Doppler
 (`fpgamodel.channel.nco_step`). The code step word is `round(chip rate / f_sample × 2^34)`,
@@ -166,7 +175,7 @@ Global block at `0x0000`:
 |---|---|---|---|
 | 0x00 | `ID` | R | `0x50474E53` |
 | 0x01 | `VERSION` | R | `0x000F0400`: bits 15:0 = `0x0400`, the register map's version (`0x0300` had six sums in every build, the dump burst's closing `EPOCH` fixed at 0x16, the measurement latch at 0x18, real samples only and a code write address that wrapped at the code's length; `0x0200` an oversampled single-lane SPI slave whose command bytes carried no signature, a code NCO limited to a quarter chip per sample, one code period per dump and no `CH_START_SAMPLE`); bit 16 = measurement latch, bit 17 = `CH_START_SAMPLE`, bit 18 = SCK-clocked slave with a four-lane data phase, bit 19 = event stamp |
-| 0x02 | `CTRL` | RW | bit0 global enable, bit1 soft reset (self-clearing, resets everything but the RAM contents: playback samples and code chips; the other bits of the write that sets it are cleared with the rest, as is a write on the bus clock right after it, so write the mode again afterwards), bit2 source (0 pins, 1 playback), bit3 `SAMPLE_IQ` (0 real samples, 1 complex, see above; reset 0; write it while the channels are disabled: a change while one runs corrupts that dump) |
+| 0x02 | `CTRL` | RW | bit0 global enable, bit1 soft reset (self-clearing, resets everything but the RAM contents: playback samples and code chips; the other bits of the write that sets it are cleared with the rest, as is a write on the bus clock right after it, so write the mode again afterwards), bit2 source (0 pins, 1 playback), bit3 `SAMPLE_IQ` (0 real samples, 1 complex, see above; reset 0; write it while the channels are disabled: a change while one runs corrupts that dump, and since a disabled channel keeps its partial sums, discard each channel's first dump after a change) |
 | 0x03 | `STATUS` | R | bit0 pll_lock, bit1 playback running, bit2 playback done |
 | 0x04 | `SAMPLE_CNT_LO` | R | valid samples since reset, counted while `CTRL` bit 0 is set; live |
 | 0x05 | `SAMPLE_CNT_HI` | R | bits 47:32 of the same count, live: for a coherent 48-bit value use `MEAS_SAMPLE_LO/HI` after a `MEAS_TRIG`, or read `LO`, `HI`, `LO` and retry when `LO` wrapped |
@@ -203,7 +212,7 @@ Channel k at `0x1000 + k·0x100` (up to 16 channels):
 | 0x07 | `CODE_CHIP` | W | the code phase in quarter chips, 0 to 4·`CODE_LEN` − 1 (4091 for L1 C/A): the chip index of the prompt tap times four, plus the top two bits of the chip fraction; written only while disabled; a value past the end is ignored |
 | 0x08 | `SPACING_Q` | RW | early/late offset in quarter chips, 1 or 2 (reset 1; 0 and 3 act as 1 and read back as written) |
 | 0x09 | `CODE_WR_ADDR` | RW | code word address, 10 bits: bits 8:0 the word index in a code (0..31 for 1023 chips, 0..319 for 10,230), bit 9 (0x200) selects the data code's memory. Each `CODE_WR_DATA` write that is taken adds 1 to all ten bits: from 0x1FF the address goes on into the data code's memory, and from 0x3FF back to word 0, so write it before each code |
-| 0x0A | `CODE_WR_DATA` | W | 32 chips, bit i = chip 32·index+i, set = chip value −1; auto-increments `CODE_WR_ADDR`; burst it with a fixed address (command bit 6 = 0). Taken only while the channel is disabled: a write to an enabled channel changes nothing, the address included. A write to a word the build does not have (an index past the code's last word, or the data code in a build without one) is dropped, the address still advancing |
+| 0x0A | `CODE_WR_DATA` | W | 32 chips, bit i = chip 32·index+i, set = chip value −1 (chip 0 is the first chip of the code's period, the first one a signal definition lists: Galileo E5a-I code 1, listed as 3CEA9D… in hexadecimal, has 0xB9573C in bits 23:0 of word 0); auto-increments `CODE_WR_ADDR`; burst it with a fixed address (command bit 6 = 0). Taken only while the channel is disabled: a write to an enabled channel changes nothing, the address included. A write to a word the build does not have (an index past the code's last word, or the data code in a build without one) is dropped, the address still advancing |
 | 0x0B | `EPOCH` | R | dumps so far, counted when the dump lands two clocks after its last sample |
 | 0x0C | `DUMP_MISSED` | R | dumps that landed while the pending bit was still set (16 bits; wraps to 0, so compare two reads modulo 2^16) |
 | 0x0D | `CH_INTEG` | RW | epochs (code periods, with `CODE_EPOCHS` = 1) per dump, 1 to 20 (reset 1; a write of 0 stores 1, of more than 20 stores 20); takes effect at the next dump, or at once while disabled |
@@ -255,7 +264,11 @@ so the latched `MEAS_CARR_PHASE` is the phase loaded at enable plus f_IF × (acc
 / f_sample plus the Doppler integral, all modulo one cycle. The Doppler integral an observable
 needs is that value less the loaded phase less f_IF × (`MEAS_SAMPLE` − n0) / f_sample, modulo
 one cycle, with n0 the channel's first accepted sample, which `CH_START_SAMPLE` reports (0 for a
-channel enabled before the first valid sample). Referenced that way, every channel shares
+channel enabled before the first valid sample). That holds for a channel whose phase words
+were written before the enable: a disabled channel keeps its NCO phases, so one enabled again
+without them starts from where it stopped while `CH_START_SAMPLE` takes a new value, and the
+"phase loaded" of the formula is then not what the NCO started from. Write the three phase
+words before every enable. Referenced that way, every channel shares
 pyrx's origin, the IF phase at sample 0, with no per-channel start phase to load. `fpgamodel.channel.Channel.measurement`
 returns the first four of those numbers for the model; its `sample`, like `Dump.sample`, is the
 channel's own count of the samples it processed while enabled, which equals `MEAS_SAMPLE` only
@@ -456,7 +469,11 @@ are pyrx's own. C/N0, the loss rule and the three differences above (the DLL as 
 the step words one period late, C/N0 from the prompt's moments) are the L1 tracker's, and the
 phase-lock indicator is formed from the coherent sums as pyrx forms it for a pilot. The data
 component is not tracked: `PilotTracker.data_prompts` collects each dump's `IPD` + j·`QPD`,
-from which the symbols are summed as pyrx sums them from its data prompt.
+from which the symbols are summed as pyrx sums them from its data prompt. The signs are
+`pyrx.signalspec`'s: with the pilot's prompt, its secondary chip removed, turned to real and
+positive, a symbol 0 lies on `data_axis` of the data prompt (+j for GPS L5, −j for Galileo
+E5a), each dump is first multiplied by its chip of `data_secondary`, and a symbol is the sum
+of `symbol_epochs` dumps (10 and 20).
 
 The tracker has no pull-in and no search for the secondary code; it takes over a pyrx track
 at an epoch after the secondary code's sync. pyrx returns its Doppler but not its loop's
@@ -491,8 +508,9 @@ sums and the final Doppler to be equal. Early and late are the L1 channel's taps
 chip from prompt on the top two bits of the chip fraction: at 0.426 chips per sample the code
 still agrees with pyrx's to 0.002 chips, so no finer spacing was added.
 
-Not in the model: the pull-in, the secondary code's search, coasting through an outage and
-its flags, and symbol decoding; those are the firmware's.
+Not in the model: the pull-in, the secondary code's search, what pyrx's observations make of
+an outage the loop coasted through (the loop itself coasts on a sum without signal, as above,
+and `PilotTracker.coasting` says when), and symbol decoding; those are the firmware's.
 
 ## Quantization loss
 
@@ -501,7 +519,10 @@ cost against `pyrx`'s float correlator, measured by `fpgamodel.compare` as the r
 SNRs on the same samples (prompt power on the tracked PRN less the noise power, over the noise
 power: the mean prompt power on eight PRNs absent from the signal; 100 windows of one code
 period on L1 and 50 on the pilots, fixed NCO; pyrx's windows are sample-aligned 1 ms blocks and the model's are its dumps,
-the first of them partial for a nonzero code offset, a misalignment measured at 0.03 dB or less;
+the first of them partial for a nonzero code offset: with pyrx's windows started on the code
+periods instead, the two L1 rows below move by 0.01 dB or less, and on three more PRNs of the
+recording the figure moves by 0.06 to 0.25 dB, the scatter of an estimate from 100 windows
+and no cost of the misalignment;
 for a pilot, whose secondary code can change sign at every code period, pyrx's windows start
 with the code periods as the dumps do):
 
@@ -517,5 +538,6 @@ with the code periods as the dumps do):
 The bench bounds are 1.5 dB total on synthetic L1 signal and 0.8 dB on the L1 recording; each
 pilot row is held to ±0.3 dB (`fpga/model/tests/test_compare.py`). A pilot row's 50 ms estimate
 moves by a few tenths of a dB from one noise realization to the next, so the rows do not show a
-difference between the two signals; what they show is that 1-bit samples cost about 2 dB
-against float samples and about 1.5 dB against the recording's 2-bit ones.
+difference between the two signals; what they show is that 1-bit samples and the 3-level LO
+together cost about 2 dB against float samples, and about 1.5 dB against the recording's 2-bit
+ones.
