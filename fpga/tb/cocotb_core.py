@@ -113,10 +113,17 @@ async def id_version_and_constants(dut):
 @cocotb.test()
 async def unmapped_reads_zero_writes_ignored(dut):
     bus = await start(dut)
-    for addr in (0x0FFF, 0x13, 0x102, 0x205, R.ch(N_CHANNELS, 0), R.ch(0, 0xFF), R.ch(0, 0x36), 0x2000, 0xFFFF):
+    held = {R.MEAS_PERIOD: 0x1357_9BDF, R.ch(0, R.CH_INTEG): 7, R.ch(1, R.CH_INTEG): 9}
+    for addr, value in held.items():
+        await bus.write(addr, value)
+    unmapped = (0x0FFF, 0x13, 0x102, 0x205, R.ch(N_CHANNELS, 0), R.ch(N_CHANNELS, R.CH_INTEG),
+                R.ch(0, 0xFF), R.ch(0, 0x36), 0x2000, 0xFFFF)
+    for addr in unmapped:
         await bus.write(addr, 0xDEADBEEF)
         assert await bus.read(addr) == 0, hex(addr)
     assert await bus.read(R.ID) == R.ID_VALUE  # nothing hung
+    for addr, value in held.items():  # and no write went to a register that exists
+        assert await bus.read(addr) == value, hex(addr)
 
 
 @cocotb.test()
@@ -333,9 +340,10 @@ async def code_write_while_enabled_is_ignored(dut):
     codes = to_sign_mag(signal(PRN, 1000.0, 0, 4))
     await set_up_channel(bus, 0, PRN, 1000.0)
     assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == 32  # where the code's 32 words left it
+    await bus.write(R.ch(0, R.CODE_WR_ADDR), 0)  # a word the code has: the enable keeps it out
     for _ in range(2):
         await bus.write(R.ch(0, R.CODE_WR_DATA), 0xFFFF_FFFF)
-    assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == 32
+    assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == 0
     dumps = await run_playback(bus, codes)
     assert_dumps_equal(dumps[0], model(PRN, 1000.0).run(codes), ignore_sample=True)
 
@@ -598,8 +606,17 @@ async def code_write_past_the_code_is_dropped(dut):
     assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == 0
     await ClockCycles(dut.clk, 3)
     assert int(ch.code_mem[0].value) == 0xAAAA_0000
-    # only the words that exist reached the channel: two and the last one of each memory
-    assert passed_on[0] == (6 if n_sums == 8 else 3)
+    # the word index carries into the memory select: a burst begun at the code memory's last
+    # address (a word no code has) runs on into the data code's first word
+    await write_code_words(bus, 0, 0x1FF, [0x5555_0000, 0x5555_0001])
+    assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == R.CODE_WR_DATA_CODE + 1
+    await ClockCycles(dut.clk, 3)
+    assert int(ch.code_mem[0].value) == 0xAAAA_0000
+    if n_sums == 8:
+        assert [int(data_mem[i].value) for i in (0, 1)] == [0x5555_0001, 0xDDDD_0001]
+    # only the words that exist reached the channel: two and the last one of each memory,
+    # and the one the carry put into the data code
+    assert passed_on[0] == (7 if n_sums == 8 else 3)
 
 
 # ---- map 0x0300: integration length, dump burst, first-sample latch, wide code step ------
@@ -680,17 +697,143 @@ async def meas_epoch_counts_dumps_at_integ_20(dut):
 
 @cocotb.test()
 async def sums_at_integ_20_are_sign_extended_from_25_bits(dut):
-    # all chips +1, every sample +3 and the LO held at cos = -2: 20 periods of 6000 samples
-    # sum to -720 000, past the 20 bits one period needs
+    # all chips +1, every sample +3 and the LO held at cos = -2: 20 periods of 70 000
+    # samples sum to -8 400 000, which needs the sums' 25th bit (24 bits end at -8 388 608).
+    # More samples than the playback RAM holds, so they come in on the pins
     bus = await start(dut)
     words = np.zeros(32, dtype=np.uint64)
-    step = round(1023 / 6000 * 2**34)
-    codes = np.full(20 * 6000 + 50, 0b01, dtype=np.uint8)
+    step = round(1023 / 70_000 * 2**34)
+    codes = np.full(20 * 70_000 + 50, 0b01, dtype=np.uint8)
     await set_up_fast_channel(bus, 0, words, step, integ=20, carr_step=0, carr_phase=3 << 29)
-    dumps = (await run_playback(bus, codes))[0]
+    await bus.write(R.CTRL, R.CTRL_ENABLE)
+    dut.pin_sample.value = 0b01
+    dut.pin_valid.value = 1
+    await ClockCycles(dut.clk, len(codes))
+    dut.pin_valid.value = 0
+    await ClockCycles(dut.clk, 8)
+    assert await bus.read(R.SAMPLE_CNT_LO) == len(codes)
     expected = fast_model(words, step, integ=20, carr_step=0, carr_phase=3 << 29).run(codes)
-    assert len(expected) == 1 and expected[0].ip == -6 * expected[0].sample < -(2**19)
+    assert len(expected) == 1 and expected[0].ip == -6 * expected[0].sample < -(2**23)
+    assert_dumps_equal([(await read_dump(bus, 0))[0]], expected, ignore_sample=True)
+
+
+@cocotb.test()
+async def steps_written_inside_a_long_dump_apply_at_the_next_code_period(dut):
+    # a dump of four code periods, and both steps written in its second: the third and
+    # fourth run at the new steps and the dump comes when four periods are done, as the
+    # model's shadow steps say
+    bus = await start(dut)
+    words, codes = random_words(4), random_samples(12 * PERIOD, seed=4)
+    slow_step, new_carr = round(1023 / 2500 * 2**34), round(0.2 * 2**32)
+    await set_up_fast_channel(bus, 0, words, integ=4)
+    await load_playback(bus, codes)
+    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK)
+    await start_playback(bus, len(codes))
+    await until_sample(dut, PERIOD + PERIOD // 2)
+    await bus.write(R.ch(0, R.CARR_STEP), new_carr)
+    await bus.write(R.ch(0, R.CODE_STEP_HI), slow_step >> 32)
+    await bus.write(R.ch(0, R.CODE_STEP), slow_step & 0xFFFF_FFFF)
+    assert int(dut.sample_cnt.value) < 2 * PERIOD - 100  # written well inside the period
+    dumps = (await collect_dumps(bus, N_CHANNELS))[0]
+    m = fast_model(words, integ=4)
+    expected = m.run(codes[: PERIOD + PERIOD // 2])
+    m.set_steps(new_carr, slow_step)
+    expected += m.run(codes[PERIOD + PERIOD // 2 :])
+    # two periods of 2000 samples and two of 2500, then four of 2500
+    assert [d.sample // 100 for d in expected] == [90, 190]
     assert_dumps_equal(dumps, expected, ignore_sample=True)
+
+
+async def until_sample(dut, n: int) -> None:
+    """Wait for the clock edge that has taken sample n in."""
+    while int(dut.sample_cnt.value) < n:
+        await RisingEdge(dut.clk)
+
+
+async def feed_pins(dut, codes) -> None:
+    """One sample of `codes` on the pins at every clock."""
+    for c in codes:
+        dut.pin_sample.value = int(c)
+        dut.pin_valid.value = 1
+        await RisingEdge(dut.clk)
+    dut.pin_valid.value = 0
+
+
+@cocotb.test()
+async def reads_stay_whole_when_a_dump_a_strobe_or_an_event_lands_in_them(dut):
+    # the three reads that a count brackets, each begun at every clock around the moment its
+    # registers change: a dump burst that straddles a dump is discarded and read again, the
+    # latch words and the event stamp are read again when their count moved, and what comes
+    # back is one dump, one strobe or one event, never a mix of two
+    bus = await start(dut)
+    words = random_words(5)
+    offsets = range(-40, 12)
+    n_periods = 2 * len(offsets) + 8
+    codes = random_samples(n_periods * PERIOD, seed=5)
+    m = fast_model(words)
+    dumps, latches = {}, {}
+    for k in range(n_periods):
+        for d in m.run(codes[k * PERIOD : (k + 1) * PERIOD]):
+            dumps[d.epoch] = d
+        latches[(k + 1) * PERIOD] = m.measurement()
+
+    count_reads = [0]  # reads of a bracketing count: more than two in one read is a retry
+    plain_read = bus.read
+
+    async def counted_read(addr: int) -> int:
+        count_reads[0] += addr in (R.MEAS_SEQ, R.EVT_SEQ)
+        return await plain_read(addr)
+
+    bus.read = counted_read
+    await set_up_fast_channel(bus, 0, words)
+    await bus.write(R.MEAS_PERIOD, PERIOD)
+    await bus.write(R.EVT_CTRL, R.EVT_ENABLE)
+    await bus.write(R.CTRL, R.CTRL_ENABLE)
+    feeder = cocotb.start_soon(feed_pins(dut, codes))
+
+    torn = whole = 0
+    for i, offset in enumerate(offsets):
+        await until_sample(dut, (i + 2) * PERIOD + offset)
+        dump, _ = await read_dump(bus, 0)
+        if dump is None:
+            torn += 1
+            dump, _ = await read_dump(bus, 0)
+        else:
+            whole += 1
+        assert dump is not None, offset
+        assert_dumps_equal([dump], [dumps[dump.epoch]], ignore_sample=True)
+    assert torn >= 3 and whole >= 3, (torn, whole)
+
+    first = (len(offsets) + 3) * PERIOD
+    retried = 0
+    for i, offset in enumerate(offsets):
+        await until_sample(dut, first + i * PERIOD + offset)
+        before = count_reads[0]
+        got = await read_measurement(bus, 0)
+        retried += count_reads[0] - before > 2
+        assert got == latches[got.sample], (offset, got)
+    assert 3 <= retried <= len(offsets) - 3, retried
+
+    events, stamp = await read_event(bus)
+    assert events == 0
+    old = new = retried = 0
+    for lead in range(12):  # the read begins `lead` clocks before the pin changes
+        before = count_reads[0]
+        reading = cocotb.start_soon(read_event(bus))
+        for _ in range(lead):
+            await RisingEdge(dut.clk)
+        n = await set_evt(dut, 1)
+        got = await reading
+        retried += count_reads[0] - before > 2
+        assert got in ((events, stamp), (events + 1, n + SYNC_CLOCKS)), (lead, got)
+        old += got[0] == events
+        new += got[0] == events + 1
+        await set_evt(dut, 0)
+        await ClockCycles(dut.clk, 30)
+        events, stamp = events + 1, n + SYNC_CLOCKS
+        assert await read_event(bus) == (events, stamp)
+    assert old and new and retried, (old, new, retried)
+    assert not feeder.done()  # samples flowed to the end
 
 
 async def start_sample(bus, k) -> int:
@@ -1065,12 +1208,13 @@ async def measurement_block_at_0x30(dut):
     bus = await start(dut)
     m, period = await set_up_random_channel(bus, dut, seed=22)
     codes = random_samples(2 * period + 600)
-    strobe_at = period + 345
+    strobe_at = period + 3 * period // 4 + 45  # late in a period: the chip index's high bits
     await bus.write(R.MEAS_PERIOD, strobe_at)  # one strobe: the second would come after the end
     await play(bus, codes)
     m.run(codes[:strobe_at])
     expected = m.measurement()
     assert expected.epoch == 1 and expected.sample == strobe_at
+    assert expected.chip_q > 3 * build_of(dut)[0]  # of four quarter chips per chip
     assert await read_measurement(bus, 0) == expected
     words = await bus.read_words(R.ch(0, 0x30), 6)
     assert words == [expected.code_frac, expected.chip_q, expected.carr_phase, 1, strobe_at, 0]
