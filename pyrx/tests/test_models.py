@@ -75,6 +75,28 @@ def test_saastamoinen_zenith_and_mapping():
     assert saastamoinen(pi / 4, 20000.0, pi / 2) == 0.0 and saastamoinen(pi / 4, 0.0, 0.0) == 0.0
 
 
+def _niell(el, a, b, c):
+    s = sin(el)
+    return (1 + a / (1 + b / (1 + c))) / (s + a / (s + b / (s + c)))
+
+
+def test_nmf_dry_follows_the_season():
+    # Niell (1996), table 3, at 45 degrees of latitude: the averages of the three hydrostatic
+    # coefficients and their seasonal amplitudes. The year's phase starts on day 28, in the
+    # northern winter; the southern year runs half a year, 182.625 days, behind
+    avg = (1.2465397e-3, 2.9288445e-3, 63.721774e-3)
+    amp = (2.6523662e-5, 3.0160779e-5, 4.3497037e-5)
+    el = radians(15.0)
+    winter = _niell(el, *(m - d for m, d in zip(avg, amp, strict=True)))
+    summer = _niell(el, *(m + d for m, d in zip(avg, amp, strict=True)))
+    assert winter - summer == pytest.approx(2.6e-3, abs=1e-4)  # the season, at 15 degrees
+    assert nmf_dry(pi / 4, 0.0, el, 28.0) == pytest.approx(winter, abs=1e-12)
+    assert nmf_dry(pi / 4, 0.0, el, 28.0 + 182.625) == pytest.approx(summer, abs=1e-12)
+    assert nmf_dry(pi / 4, 0.0, el, 28.0 + 91.3125) == pytest.approx(_niell(el, *avg), abs=1e-12)
+    assert nmf_dry(-pi / 4, 0.0, el, 28.0) == pytest.approx(summer, abs=1e-12)
+    assert nmf_dry(-pi / 4, 0.0, el, 28.0 + 182.625) == pytest.approx(winter, abs=1e-12)
+
+
 def test_station_arp_and_back():
     st = Station(USUD, np.array([0.0, 0.0, 1.053]))
     arp = station_arp(st)
