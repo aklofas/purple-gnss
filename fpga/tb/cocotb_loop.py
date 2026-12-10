@@ -127,7 +127,9 @@ async def closed_loop_rtl(dut):
     ref = track_l1ca(SampleFile(path, FS, iq=False), F_IF, best.prn, best.code_offset, best.doppler,
                      best.cn0, duration=DURATION)
     assert ref.locked
-    dopp_rms, code_max = compare_with_pyrx(history, ref, FS, t_from=2.0)  # pull-ins differ by design
+    # from 2 s: the pull-ins differ by design; the last dump ends the samples, where pyrx has
+    # no window
+    dopp_rms, code_max = compare_with_pyrx(history[:-1], ref, FS, t_from=2.0)
     dut._log.info(f"PRN {best.prn}: Doppler RMS {dopp_rms:.3f} Hz, code max {code_max:.4f} chips")
     assert dopp_rms < 0.1  # the same window and bounds as the model loop test
     assert code_max < 0.001

@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from conftest import capture_file
@@ -10,7 +12,7 @@ from pyrx.tracking import PLI_LOCKED, T_CN0, T_FLL_PULLIN, track_l1ca
 
 from fpgamodel.channel import Channel, Dump
 from fpgamodel.compare import start_phase
-from fpgamodel.loop import Tracker, compare_with_pyrx, track_model
+from fpgamodel.loop import Epoch, Tracker, compare_with_pyrx, track_model
 from fpgamodel.quantize import code_bits, to_sign_mag
 
 FS, F_IF = 24e6, 6.0e6
@@ -299,7 +301,8 @@ def test_model_loop_tracks_like_pyrx(captures):
     # the 1 ms two-stage one) and the two loops enter the FLL-to-PLL handover at 1 s from
     # different carrier phases (pyrx starts its NCO at the IF phase of its first window, the
     # channel's ran from sample 0), so the first second after it is a transient
-    dopp_rms, code_max_chips = compare_with_pyrx(history, ref, FS, t_from=2.0)
+    # the last dump ends the samples: pyrx has no window that starts there
+    dopp_rms, code_max_chips = compare_with_pyrx(history[:-1], ref, FS, t_from=2.0)
     print(f"PRN {best.prn}: Doppler RMS {dopp_rms:.3f} Hz, code max {code_max_chips:.4f} chips")
     # measured 0.072 Hz and 0.0005 chips with the third-order loop (0.067 Hz and 0.0006 chips
     # with the second-order one); a PLL gain of x2 gives 0.20 Hz, of x0.5 0.10 Hz,
@@ -307,6 +310,22 @@ def test_model_loop_tracks_like_pyrx(captures):
     assert dopp_rms < 0.1
     assert code_max_chips < 0.001
     assert abs(tracker.cn0 - ref.cn0[-1]) < 2.0
+
+
+def test_comparison_with_pyrx_needs_a_window_for_every_dump():
+    # 50 windows of 1 ms and a dump at each window's start: all are compared. A dump past
+    # the reference's last window, one before its second, or two at one window would leave
+    # part of the run out of the figures, and is an error instead
+    t = np.arange(50) * CA_PERIOD
+    ref = SimpleNamespace(t=t, code_offset=np.zeros(50), doppler=np.zeros(50))
+    per_window = round(CA_PERIOD * FS)
+    history = [Epoch(k * per_window, 0.0, 0.0) for k in range(1, 50)]
+    for t_from in (0.0, 0.020):
+        dopp_rms, code_max_chips = compare_with_pyrx(history, ref, FS, t_from)
+        assert dopp_rms == 0.0 and code_max_chips < 1e-9
+    for extra in (Epoch(50 * per_window, 0.0, 0.0), Epoch(0, 0.0, 0.0), history[20]):
+        with pytest.raises(ValueError, match="no pyrx window of its own"):
+            compare_with_pyrx([*history, extra], ref, FS, t_from=0.0)
 
 
 def test_track_model_does_not_depend_on_block_size():
