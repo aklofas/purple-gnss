@@ -597,7 +597,7 @@ def test_both_galileo_bands_give_the_cold_start_more_fixes_both_directions_agree
     # both bands (two more are not at the base), four GPS satellites on L1 and L5 and three
     # on L1. No truth for it, and the gain is thin: forward it follows from one ambiguity
     # that is kept at 182 s, after which thirteen epochs pass the ratio test at 3.0 to 3.5
-    # where they fail it at 2.9 to 3.0. Left out one satellite at a time, 79 to 148 epochs
+    # where they fail it at 2.9 to 3.0. Left out one satellite at a time, 79 to 147 epochs
     # stay together and none to five stand apart, and single forward fixes lie up to a
     # meter from where they lay with every satellite.
     data = _car_with_galileo(captures, COLD_START, BOTH_BANDS, E1_E5A_FILE)
@@ -640,9 +640,11 @@ def test_both_galileo_bands_on_the_drive_and_the_parked_car(captures):
 
 def test_rtklib_reads_the_galileo_and_l5_observations_of_the_parked_car(captures, tmp_path):
     # RTKLIB 2.4.3 on the file pyrx-rinex wrote with both Galileo bands, GPS and Galileo on
-    # its frequency slots 1 and 3 (L1 C/A and E1C, L5Q and E5Q): its status file lists
-    # valid phases of both systems on both slots. Whether RTKLIB reads these columns at
-    # all is what is checked; its slip rules are its own and no position is compared
+    # its frequency slots 1 and 3 (L1 C/A and E1C, L5Q and E5Q): its status file marks
+    # satellites of both systems valid on both slots, each at more than a thousand
+    # satellite-epochs. That RTKLIB reads these columns and takes their phases into its
+    # relative processing is what is checked. The bit does not say a phase had a row in
+    # every update; RTKLIB's slip rules are its own and no position is compared
     rover = capture_file(captures, f"{STATIC}/pyrx_e1e5a.obs")
     base = capture_file(captures, CAR_BASE_GALILEO)
     hb = read_rinex_header(base)
