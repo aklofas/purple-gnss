@@ -66,13 +66,15 @@ def test_fix_matches_rtklib_and_the_marker_on_usud(captures, tmp_path):
     for s, r in common:
         bound = 1.0 if r["ns"] == len(s.prns) else 5.0
         assert np.linalg.norm(s.position - r["xyz"]) < bound, (s.tow, s.position - r["xyz"])
-    # same models number for number: the two solvers differ by 0.08 mm at the 99th percentile
-    # (a model applied differently shifts every epoch by more) and by 0.9 mm in the mean,
-    # which a handful of epochs up to 0.5 m apart set
+    # same models number for number: the two solvers differ by 0.05 mm in the mean, 0.07 mm
+    # at the 99th percentile and 0.08 mm at worst (a model applied differently shifts every
+    # epoch by more, and another record at an epoch midway between two moves that epoch by
+    # decimeters)
     d = np.array(
         [np.linalg.norm(s.position - r["xyz"]) for s, r in common if r["ns"] == len(s.prns)]
     )
     assert d.mean() < 2e-3 and np.percentile(d, 99) < 1e-3, (d.mean(), np.percentile(d, 99))
+    assert d.max() < 1e-3, d.max()
     assert all(s.velocity is None for s in ours)
     mean = np.mean([s.position for s in ours], axis=0)
     assert np.linalg.norm(mean - USUD_XYZ) < 5.0, mean - USUD_XYZ
@@ -80,7 +82,7 @@ def test_fix_matches_rtklib_and_the_marker_on_usud(captures, tmp_path):
 
 def test_fix_without_ionosphere_coefficients_matches_rtklib_on_usud(captures, tmp_path):
     # the worldwide GPS-only broadcast file has no GPSA/GPSB: both solvers fall back to the
-    # same default Klobuchar coefficients (1.0 mm mean and 0.12 m worst measured over the
+    # same default Klobuchar coefficients (0.05 mm mean and 0.08 mm worst measured over the
     # hour; 5.4 m mean without the defaults)
     obs = capture_file(captures, USUD_OBS)
     nav = capture_file(captures, "brdc/BRDC00WRD_R_20213600000_01D_GN.rnx")
@@ -95,7 +97,7 @@ def test_fix_without_ionosphere_coefficients_matches_rtklib_on_usud(captures, tm
     common = [(s, ref[_key(s)]) for s in ours if _key(s) in ref]
     assert len(common) == 121 and all(r["ns"] == len(s.prns) for s, r in common)
     d = np.array([np.linalg.norm(s.position - r["xyz"]) for s, r in common])
-    assert d.mean() < 2e-3 and np.percentile(d, 99) < 1e-3 and d.max() < 1.0, (
+    assert d.mean() < 2e-3 and np.percentile(d, 99) < 1e-3 and d.max() < 1e-3, (
         d.mean(),
         np.percentile(d, 99),
         d.max(),
