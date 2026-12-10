@@ -7,7 +7,7 @@ from dataclasses import replace
 import cocotb
 import numpy as np
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, Timer
+from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, Timer, with_timeout
 from pyrx.acquisition import acquire_l1ca
 from pyrx.codes import gps_ca
 from pyrx.samples import read_samples
@@ -405,7 +405,7 @@ async def glitch_cs(dut, active: list, widths_ns) -> int:
 
 async def pulse_cs_after_fall(dut, at_ps: int, width_ps: int) -> None:
     """One high pulse on chip select, starting at_ps after its next falling edge."""
-    await FallingEdge(dut.spi_cs_n)
+    await with_timeout(FallingEdge(dut.spi_cs_n), 1, "ms")  # the bench's own frame start
     await Timer(at_ps, unit="ps")
     dut.spi_cs_n.value = 1
     await Timer(width_ps, unit="ps")

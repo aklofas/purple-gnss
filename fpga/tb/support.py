@@ -9,7 +9,16 @@ from typing import Protocol
 import cocotb
 import numpy as np
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, ReadOnly, RisingEdge, Timer, ValueChange
+from cocotb.triggers import (
+    ClockCycles,
+    ReadOnly,
+    RisingEdge,
+    SimTimeoutError,
+    Timer,
+    ValueChange,
+    with_timeout,
+)
+from cocotb.utils import get_sim_time
 from pyrx.codes import CA_CHIP_RATE
 from pyrx.signals import L1_FREQ
 
@@ -141,14 +150,28 @@ class ChannelBench:
     def stream(self, on: bool = True) -> None:
         self.dut.stream_en.value = int(on)
 
+    async def _reach(self, flag, what: str) -> None:
+        """Wait for a flag of the stream to rise, no longer than the samples still to come
+        can take: a stream that stands still fails the case."""
+        dut = self.dut
+        left = int(dut.n_samples.value) - int(dut.consumed.value)
+        clocks = (left + 2) * (int(dut.gap.value) + 1) + 100
+        try:
+            await with_timeout(RisingEdge(flag), clocks * CLK_NS, "ns")
+        except SimTimeoutError:
+            at = f"sample {int(dut.consumed.value)} of {int(dut.n_samples.value)}"
+            msg = f"{what}: the stream stands at {at} after {clocks} clocks"
+            raise AssertionError(msg) from None
+
     async def pause_at(self, k: int) -> None:
         """Hold the stream before sample k is presented (consumed == k)."""
         dut = self.dut
         assert int(dut.consumed.value) <= k, "pause point already passed"
+        assert k <= int(dut.n_samples.value), "pause point past the end of the stream"
         dut.pause_at.value = k
         dut.pause_en.value = 1
         if int(dut.consumed.value) != k:
-            await RisingEdge(dut.paused)
+            await self._reach(dut.paused, f"no pause at sample {k}")
         await RisingEdge(dut.clk)
 
     def resume(self) -> None:
@@ -157,7 +180,7 @@ class ChannelBench:
     async def finish(self) -> None:
         dut = self.dut
         if not int(dut.done.value):
-            await RisingEdge(dut.done)
+            await self._reach(dut.done, "the stream did not end")
         await ClockCycles(dut.clk, 8)  # drain the pipeline
 
     async def strobe(self) -> None:
@@ -309,26 +332,52 @@ async def read_dump(bus: RegAccess, k: int, n_sums: int = 6) -> tuple[Dump | Non
     return dump, await bus.read(R.ch(k, R.EPOCH)) != epoch
 
 
+# Bounds on the bench's waits, each far beyond what a working design needs: a wait that
+# reaches its bound fails the case and says what it was waiting for, where it used to hang
+# the run.
+SEQ_READS = 100  # reads in a row that found their sequence word changed
+TORN_READS = 100  # dump reads in a row with the dump replaced under them
+DUMP_READS = 10_000  # reads of one channel's dumps in one go: more than a playback RAM holds
+COLLECT_CLOCKS = 1_000_000  # fabric clocks for a playback run and the service of its dumps
+
+
+async def read_bracketed(bus: RegAccess, seq_addr: int, addrs: list[int]) -> tuple[int, list[int]]:
+    """(sequence word, the registers at `addrs`), read again while the sequence word at
+    `seq_addr` changed across them: the words then belong to one strobe or event."""
+    for _ in range(SEQ_READS):
+        seq = await bus.read(seq_addr)
+        words = [await bus.read(addr) for addr in addrs]
+        after = await bus.read(seq_addr)
+        if after == seq:
+            return seq, words
+    raise AssertionError(
+        f"the sequence word at {seq_addr:#x} changed across {SEQ_READS} reads in a row "
+        f"(last {seq} then {after})"
+    )
+
+
 async def read_event(bus: RegAccess) -> tuple[int, int]:
     """(events stamped so far, sample count at the latest one), read again if an event
     landed during the read."""
-    while True:
-        seq = await bus.read(R.EVT_SEQ)
-        lo = await bus.read(R.EVT_SAMPLE_LO)
-        hi = await bus.read(R.EVT_SAMPLE_HI)
-        if await bus.read(R.EVT_SEQ) == seq:
-            return seq, (hi << 32) | lo
+    seq, (lo, hi) = await read_bracketed(bus, R.EVT_SEQ, [R.EVT_SAMPLE_LO, R.EVT_SAMPLE_HI])
+    return seq, (hi << 32) | lo
 
 
 async def read_dumps_now(bus: RegAccess, k: int, n_sums: int = 6) -> list[Dump]:
     """Every dump channel k holds right now: `read_dump` again while it asks for it."""
     dumps: list[Dump] = []
-    again = True
-    while again:
+    torn = 0
+    for _ in range(DUMP_READS):
         dump, again = await read_dump(bus, k, n_sums)
         if dump is not None:
             dumps.append(dump)
-    return dumps
+        if not again:
+            return dumps
+        torn = torn + 1 if dump is None else 0
+        assert torn < TORN_READS, (
+            f"channel {k}: EPOCH differs at the two ends of {torn} dump reads in a row"
+        )
+    raise AssertionError(f"channel {k} asks for another read after {DUMP_READS} dump reads")
 
 
 async def collect_dumps(
@@ -336,6 +385,7 @@ async def collect_dumps(
 ) -> list[list[Dump]]:
     """Read every dump of every channel until playback is done and nothing is pending."""
     dumps: list[list[Dump]] = [[] for _ in range(n_channels)]
+    deadline = get_sim_time("ns") + COLLECT_CLOCKS * CLK_NS
     while True:
         pending = await bus.read(R.DUMP_PENDING)
         for k in range(n_channels):
@@ -348,6 +398,10 @@ async def collect_dumps(
                 return dumps
         else:
             await ClockCycles(bus.dut.clk, poll_cycles)
+        assert get_sim_time("ns") < deadline, (
+            f"playback not done and served after {COLLECT_CLOCKS} clocks: STATUS {status:#x}, "
+            f"DUMP_PENDING {pending:#x}, {[len(d) for d in dumps]} dumps read"
+        )
 
 
 class SpiMaster:

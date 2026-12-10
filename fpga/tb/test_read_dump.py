@@ -1,10 +1,13 @@
 """The dump read protocol: a dump that lands during or around the read is never lost unseen."""
 
 import asyncio
+import itertools
+
+import pytest
 
 from fpgamodel import regmap as R
 from fpgamodel.channel import Dump
-from tb.support import read_dump, read_dumps_now
+from tb.support import DUMP_READS, SEQ_READS, TORN_READS, read_dump, read_dumps_now, read_event
 
 K = 1
 SUMS = {R.IE: 1, R.QE: -2, R.IP: 3, R.QP: -4, R.IL: 5, R.QL: -6}
@@ -97,3 +100,35 @@ def test_a_torn_read_of_ten_words_is_discarded_and_not_cleared():
     assert bus.log == PILOT_BURST
     bus = FakeBus([7, 8, 8, 8, 8], PILOT_SUMS)
     assert asyncio.run(read_dumps_now(bus, K, n_sums=8)) == [pilot_dump(8)]
+
+
+def test_a_dump_block_that_never_reads_whole_fails_the_read():
+    # a broken dump tail: EPOCH differs at the two ends of every burst
+    bus = FakeBus(list(range(2 * TORN_READS)))
+    with pytest.raises(AssertionError, match=f"{TORN_READS} dump reads in a row"):
+        asyncio.run(read_dumps_now(bus, K))
+    assert bus.log == TORN * TORN_READS and not bus.epochs
+
+
+def test_a_channel_that_always_asks_for_another_read_fails_the_read():
+    # EPOCH moves around every clear without end: every read is whole and asks for the next
+    bus = FakeBus([e for n in range(DUMP_READS) for e in (n, n, n + 1)])
+    with pytest.raises(AssertionError, match=f"after {DUMP_READS} dump reads"):
+        asyncio.run(read_dumps_now(bus, K))
+
+
+class CountingBus:
+    """Every read returns one more than the read before it."""
+
+    def __init__(self):
+        self.count = itertools.count()
+
+    async def read(self, addr: int) -> int:
+        return next(self.count)
+
+
+def test_a_sequence_word_that_changes_under_every_read_fails_the_read():
+    bus = CountingBus()
+    with pytest.raises(AssertionError, match=f"across {SEQ_READS} reads in a row"):
+        asyncio.run(read_event(bus))
+    assert next(bus.count) == 4 * SEQ_READS
