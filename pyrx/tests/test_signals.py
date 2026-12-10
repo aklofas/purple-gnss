@@ -378,7 +378,10 @@ def test_reader_rejects_a_scale_factor_given_inside_the_file(tmp_path):
     # the header records an event may carry are checked as the header's own are: values
     # after a factor of 10 would be read ten times too large
     glonass = "R   10  1 L1C".ljust(60) + "SYS / SCALE FACTOR\n"  # not a system that is read
-    for record, refused in ((SCALE_FACTOR, True), (glonass, False)):
+    galileo = SCALE_FACTOR.replace("G   10", "E  100")
+    one = SCALE_FACTOR.replace("G   10", "E    1")  # says what the reader assumes
+    cases = ((SCALE_FACTOR, True), (galileo, True), (glonass, False), (one, False))
+    for record, refused in cases:
         event = ">                              4  1\n" + record
         (tmp_path / "e.obs").write_text(HEADER + event + RINEX[len(HEADER) :])
         if refused:

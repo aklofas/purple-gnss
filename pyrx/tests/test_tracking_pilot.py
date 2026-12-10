@@ -285,9 +285,10 @@ def test_coherence_at_the_threshold_is_good():
     assert err == 0.0 and not loop.coasting
 
 
-def test_first_good_sum_after_a_coast_moves_the_phase_only():
+def test_first_good_sum_after_a_coast_adds_its_phase_term_to_the_carried_rate():
     # the integrated terms take a sum's error only when the sum before it was good too, so
-    # a lone noise sum over the threshold leaves nothing behind
+    # a lone noise sum over the threshold leaves nothing behind: the frequency moves by the
+    # sum's phase term and the rate the loop carried through the coast, and no more
     dt = T_PILOT_COH
     loop = CarrierLoop(err_phase_prev=0.1, phase_acc=2.0)
     loop.update_coherent(*_sum(0.3, 0.05), dt)
@@ -335,7 +336,7 @@ def test_bad_first_sum_after_the_sync_takes_the_proportional_term_back():
 @pytest.mark.parametrize(
     ("depth_db", "sec_index", "on_close", "expected"),
     [
-        (None, 5, False, {"full", "coasted", "phase only"}),
+        (None, 5, False, {"full", "coasted", "phase term"}),
         (10.0, 5, False, {"full", "integrator held"}),
         (4.0, 0, True, {"full", "integrator held"}),
     ],
@@ -375,7 +376,7 @@ def test_coherent_loop_is_rebuilt_from_the_prompts(depth_db, sec_index, on_close
                     e = atan2(total.imag, total.real) / (2.0 * pi)
                     if coasted:
                         fd += 2.4 * W * (e - prev) + acc * dt
-                        kinds.add("phase only")
+                        kinds.add("phase term")
                     else:
                         if not loop.fading:
                             acc += W * W * W * e * dt

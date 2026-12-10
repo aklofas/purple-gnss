@@ -146,6 +146,23 @@ def test_a_move_to_a_side_peak_in_the_last_window_of_the_data_is_not_seen():
     assert r.locked and not r.side_peak and len(r.t) == 4000
 
 
+@pytest.mark.parametrize(("tail", "judged"), [(30, False), (60, True)])
+def test_the_part_of_a_window_is_judged_from_the_energy_of_a_whole_one_at_the_loss_rule(
+    tail, judged
+):
+    # where the floor of the last, partial window lies: the code jumped half a chip 3.4 s
+    # in, and the data end `tail` epochs into the window from 4 s, every one of them on the
+    # side peak, where the prompt reads 39 dB-Hz. Such a part holds the signal energy of a
+    # whole window at the loss rule's 25 dB-Hz from 40 epochs on: 30 are not judged and the
+    # track ends as a good one, 60 are and show the side peak
+    x = _signal(6.2, 45.0, seed=8)
+    jump = int(3.4 * FS)
+    x[jump:] = _signal(6.2, 45.0, code_offset=700 + round(0.5 * CHIP), seed=8)[jump:]
+    r = _track(x, duration=4.0 + 700 / FS + tail * 1e-3 + 0.0005)
+    assert r.side_peak is judged and r.locked is not judged
+    assert len(r.t) == (3000 if judged else 4000 + tail)
+
+
 @pytest.mark.parametrize("epochs", [2001, 3002])
 def test_a_few_epochs_at_the_end_of_the_data_do_not_trip_the_guard(epochs):
     # the data end one or two epochs into a window. On so few epochs the reading of a signal
