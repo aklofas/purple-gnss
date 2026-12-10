@@ -295,7 +295,8 @@ four lanes, 0x96 and 0xD6 the writes, 0xB6 and 0xF6 the four-lane writes
 (`fpgamodel.regmap.CMD_*`). A frame whose command byte lacks the signature is ignored up to
 its CS rise and counted in `LINK_STATUS`; a frame shifted by a stray clock fails the signature
 31 times in 32. Words keep coming for as long as CS is held low, the address advancing by one
-per word in auto-increment mode. Raising CS ends the frame and drops a partial word.
+per word in auto-increment mode. Raising CS ends the frame and drops a partial word, once CS
+has been high over three fabric clock edges with SCK idle (the rules are below).
 
 The slave drives lane 1, or all four in a four-lane read, only while it sends read data; at
 every other time, and whenever CS is high, all four lanes are high impedance, so a top level
@@ -316,19 +317,47 @@ The frame logic is clocked by SCK itself and crosses to the fabric clock through
 FIFOs, so SCK is not tied to the fabric clock by a ratio. What bounds it is the first word of
 a read: it has the eight dummy clocks to arrive, of which the way there and back takes up to
 five fabric clocks and two SCK clocks, so six SCK periods must exceed five fabric clock
-periods. The rated SCK is 25 MHz, well inside that at any fabric clock a board has (34.9 MHz at
-the slowest on the EVN); in simulation the first word is in time at every phase for SCK up to
+periods plus the routing and setup of the two crossings (about 3 ns in the EVN builds). The
+rated SCK is 25 MHz, well inside that at any fabric clock a board has (34.9 MHz at the slowest
+on the EVN: 240 ns against 143 ns); in simulation the first word is in time at every phase for SCK up to
 1.1 times the fabric clock, and at 40 MHz against 34.9 MHz every word of a long burst was
 right. A read that outruns its data returns zeros from the missing word on and is counted in
 `LINK_STATUS`. Later words have a whole word time to arrive. Writes are taken at one word per
 fabric clock, far faster than a link can send them; if the fabric clock stalls and a word finds
-no room, that word and the rest of its frame are dropped and the frame is counted. CS must
-stay high for at least five fabric clocks between frames (143 ns at the slowest fabric clock),
-with SCK idle: after a shorter gap the frame before is not over, the next frame's bytes
-continue it, and nothing counts that. For the same reason no frame ends while the fabric
-clock is stopped: whatever is sent then continues the first frame of the stall. A read fetches ahead of
-what it sends, up to three words past its last one (the same address again in fixed mode),
-which is why no register reacts to a read.
+no room, that word and the rest of its frame are dropped and the frame is counted. A read
+fetches ahead of what it sends, up to three words past its last one (the same address again in
+fixed mode), which is why no register reacts to a read.
+
+CS must stay high for at least five fabric clocks between frames (143 ns at the slowest fabric
+clock), with SCK idle, and it must fall at least one SCK period before the first rising edge
+of SCK. What a shorter gap does is undefined, and nothing counts it. With the logic as it is:
+
+- A gap that at most two fabric clock edges fall into leaves the frame open. The next frame's
+  clocks are more of its data: a write goes on writing at the old address, and a read drives
+  its lanes again as soon as CS is low, all four after a four-lane read, while the master
+  sends its next command on them.
+- From three edges on, the next frame is a frame of its own as long as the fabric clock runs.
+  If the fabric clock stops between the third edge and the fourth, a read that was cut short
+  before its first word leaves that word behind, and the next read returns it.
+- No frame ends while the fabric clock is stopped: whatever is sent then continues the first
+  frame of the stall.
+
+A frame is over only at that third edge, and SCK still clocks it until then: a write cut short
+inside a word stays unwritten only if SCK is idle after CS rises.
+
+The tolerance for pulses on CS covers the framing alone. CS itself releases the lanes, so read
+data sampled under a pulse is not the slave's but whatever pulls the lane, and nothing counts
+that: a link that shows such pulses needs a better ground return, and the filter only keeps it
+from losing the frame as well.
+
+The slave gives no sign of being ready. During a hard reset (a board's power-on reset or reset
+input, see the target README) it ignores frames without counting them, and a frame under way
+when the reset ends is parsed from wherever it stands, so a hard reset must not come while a
+frame is in flight. A master that may be running when the FPGA is configured or reset reads
+`ID` and `VERSION` until both are right, giving up after a timeout, and then writes a soft
+reset, which zeroes `LINK_STATUS`, before its first other write. Those reads are safe to
+repeat blindly: whichever part of one the slave sees is the whole read or a frame it rejects
+and counts.
 
 On the EVN, wired to a NUCLEO-H723ZG's OCTOSPI with 20 cm jumper wires, the board sequence
 returned the model's dumps on one lane and on four at 4.27, 16 and 21.3 MHz, and at 32 MHz
@@ -340,7 +369,8 @@ plus its own setup time: above about 20 MHz, sample half a clock late (the OCTOS
 The shape (command, address, dummy cycles, data, burst) is the STM32 OCTOSPI's indirect mode:
 instruction 8 bits on one line, address 16 bits on one line, 8 dummy cycles on reads and 0 on
 writes, data on one line or four, DLR = 4n − 1 for n words, CKMODE 0, DLYBYP 1, SSHIFT as
-above, CSHT long enough for the gap between frames, DEVSIZE large enough never to bind. Words go high byte first, so a little-endian MCU swaps the bytes of each
+above, CSHT long enough for the gap between frames (NCS stays high for CSHT + 1 clock cycles:
+CSHT of at least 5 · f_SCK / f_fabric, rounded up, minus 1, which is 3 at 25 MHz against 34.9 MHz), DEVSIZE large enough never to bind. Words go high byte first, so a little-endian MCU swaps the bytes of each
 word.
 
 ## Closed-loop tracking
