@@ -153,13 +153,14 @@ def test_rtk_multi_gnss_matches_rtklib(captures, tmp_path):
     fixed = [f for f in fixes if f.status == "fix"]
     ref_fixed = {k: v for k, v in ref.items() if v["q"] == 1}
     assert np.mean([f.ns for f in fixed]) >= 10  # GPS and Galileo both in the solution
-    # within 1 % of RTKLIB's count either way; an epoch only one of the two fixes is in
-    # neither comparison below but counts here
-    assert abs(len(fixed) - len(ref_fixed)) <= 0.01 * len(rover), (len(fixed), len(ref_fixed))
     err = np.array([np.linalg.norm(f.position - rover_xyz) for f in fixed])
     assert err.mean() <= 0.01 and np.percentile(err, 95) <= 0.02 and err.max() <= 0.02
+    # the two sets of fixed epochs agree within a tolerance, not epoch for epoch: each
+    # solver fixes all but 1 % of the rover's epochs (7 of 721) of what the other fixes,
+    # which bounds the two counts as closely. The positions are compared where both fix
     common = [(f, ref_fixed[_key(f)]) for f in fixed if _key(f) in ref_fixed]
-    assert len(common) >= max(len(fixed), len(ref_fixed)) - 0.01 * len(rover)
+    counts = (len(fixed), len(ref_fixed), len(common))
+    assert len(common) >= max(len(fixed), len(ref_fixed)) - 0.01 * len(rover), counts
     # against RTKLIB's fixed positions: 1.1 mm at the 95th percentile and 7.0 mm worst
     # measured (its Galileo models and reference choice differ from ours in detail)
     d = np.array([np.linalg.norm(f.position - r["xyz"]) for f, r in common])
