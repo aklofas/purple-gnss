@@ -157,7 +157,8 @@ it exactly.
    component's symbols are formed outside from the 1 ms `IPD`/`QPD` sums. The count of
    periods toward a dump survives a disable, as the sums do. To start a long integration on
    a chosen code period (a data-bit edge after a reacquisition, say), write `CH_INTEG` = 1
-   while the channel is disabled, enable it, and write the long length after the enable:
+   while the channel is disabled, enable it, and write the long length after the enable (on
+   the direct bus, at least eight clocks after it; any SPI write is later than that):
    the first dump comes at the end of the code period then running and holds what was left over,
    so discard it, and every later dump follows it by the length written.
 
@@ -227,7 +228,7 @@ Channel k at `0x1000 + k·0x100` (up to 16 channels):
 | 0x0A | `CODE_WR_DATA` | W | 32 chips, bit i = chip 32·index+i, set = chip value −1 (chip 0 is the first chip of the code's period, the first one a signal definition lists: Galileo E5a-I code 1, listed as 3CEA9D… in hexadecimal, has 0xB9573C in bits 23:0 of word 0); auto-increments `CODE_WR_ADDR`; burst it with a fixed address (command bit 6 = 0). Taken only while the channel is disabled: a write to an enabled channel changes nothing, the address included. A write to a word the build does not have (an index past the code's last word, or the data code in a build without one) is dropped, the address still advancing |
 | 0x0B | `EPOCH` | R | dumps so far, counted when the dump lands two clocks after its last sample |
 | 0x0C | `DUMP_MISSED` | R | dumps that landed while the pending bit was still set (16 bits; wraps to 0, so compare two reads modulo 2^16) |
-| 0x0D | `CH_INTEG` | RW | epochs (code periods, with `CODE_EPOCHS` = 1) per dump, 1 to 20 (reset 1; a write of 0 stores 1, of more than 20 stores 20); takes effect at the next dump, or at once while disabled |
+| 0x0D | `CH_INTEG` | RW | epochs (code periods, with `CODE_EPOCHS` = 1) per dump, 1 to 20 (reset 1; a write of 0 stores 1, of more than 20 stores 20); takes effect at the next dump, or at once while disabled and in the seven clocks after the enable is written |
 | 0x0E | `CODE_STEP_HI` | W | bits 33:32 of the code NCO step (reset 0): 0 for any code below a quarter chip per sample, L1 C/A included; 1 for a 10.23 Mchip/s code at 38.4 MHz. Staged like `CARR_STEP` until `CODE_STEP` is written |
 | 0x0F | `EPOCH` again | R | the same word as 0x0B |
 | 0x10..0x15 | `IE, QE, IP, QP, IL, QL` | R | the last dump, sign-extended 25-bit sums |

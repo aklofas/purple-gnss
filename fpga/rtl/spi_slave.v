@@ -55,7 +55,8 @@
 // domain when clr comes counts after it. rst resets
 // both clock domains and must not come while a frame is in flight: frames during it are
 // ignored without a count, and one under way when it ends is parsed from where it stands.
-// The slave has no ready signal; a master reads ID until it is right, then soft-resets.
+// The slave has no ready signal; a master reads ID and VERSION until both are right, then
+// soft-resets.
 module spi_slave (
     input  wire        clk,
     input  wire        rst,
