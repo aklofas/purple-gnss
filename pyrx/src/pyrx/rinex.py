@@ -260,8 +260,10 @@ def signal_strength_unit(path) -> str:
 
 def _scaled(line: str) -> bool:
     """A header record that gives GPS or Galileo observations a scale factor other than 1."""
-    label = line[60:].strip()
-    return label == "SYS / SCALE FACTOR" and line[0] in "GE" and line[2:6].strip() not in ("", "1")
+    if line[60:].strip() != "SYS / SCALE FACTOR" or line[0] not in "GE":
+        return False
+    factor = line[2:6].strip()  # an I4 field: 0001 is the number 1
+    return factor != "" and not (factor.isdigit() and int(factor) == 1)
 
 
 def _check_observation_header(lines: list[str], signals: tuple[str, ...]) -> None:
@@ -271,6 +273,8 @@ def _check_observation_header(lines: list[str], signals: tuple[str, ...]) -> Non
     system time (GST is steered to GPST), store observations unscaled, and return
     GPS and Galileo signals only.
     """
+    if not lines or lines[-1][60:].strip() != "END OF HEADER":
+        raise ValueError("no END OF HEADER record")
     version = None
     for line in lines:
         label = line[60:].strip()
@@ -284,7 +288,7 @@ def _check_observation_header(lines: list[str], signals: tuple[str, ...]) -> Non
                 raise ValueError(f"time system {tsys} not supported (GPS or GAL)")
         elif _scaled(line):
             raise ValueError("a scale factor other than 1 (SYS / SCALE FACTOR) is not supported")
-    if version is None or version < 3:
+    if version is None or not 3 <= version < 5:  # nan and inf fail the comparison too
         raise ValueError("a RINEX 3 observation file is required")
     for sig in signals:
         if sig[0] not in "GE":
@@ -314,9 +318,12 @@ def read_rinex_observations(
     A satellite is kept at an epoch when it has a pseudorange or carrier phase on
     any requested signal; epochs without satellites are dropped. Epochs come out
     in time order; a repeated epoch or satellite keeps its first record and an
-    epoch the file ends inside is dropped, as RTKLIB does; an epoch damaged inside the
-    file (its count runs into the next epoch, or a record is cut with another after it)
-    raises ValueError. An epoch with flag 1 (a power failure since the previous epoch) is
+    epoch the file ends inside is dropped, as RTKLIB does (blank lines at the end of
+    the file are not part of it); an epoch damaged inside the file raises ValueError
+    with the line named: a count that runs into the next epoch, a record cut inside a
+    field or inside its satellite with another line after it, a record its epoch does
+    not count (RTKLIB skips that one) and an event whose count runs into the next
+    epoch. An epoch with flag 1 (a power failure since the previous epoch) is
     read as an ordinary one, as RTKLIB reads it: the receiver's own indicators on the
     phases it took up again are what says they slipped. Files outside the
     implemented profile raise ValueError (see `_check_observation_header`); so
@@ -326,6 +333,8 @@ def read_rinex_observations(
 
     text = hatanaka.decompress(Path(path))
     lines = (text.decode() if isinstance(text, bytes) else text).splitlines()
+    while lines and not lines[-1].strip():
+        lines.pop()
     types: dict[str, list[str]] = {}
     system = ""
     i = 0
@@ -350,26 +359,30 @@ def read_rinex_observations(
         i += 1
         line = lines[i]
         if not line.startswith(">"):
+            if line.strip():  # left behind by an epoch or event count that is too small
+                raise ValueError(f"line {i + 1}: a record outside an epoch")
             continue
         t, flag, count = _parse_epoch_line(line)
-        records = lines[i + 1 : i + 1 + max(count, 0)]
+        first = i + 1
+        records = lines[first : first + max(count, 0)]
         i += len(records)
         if flag > 1:  # event records: header lines or comments follow
+            for n, r in enumerate(records, first + 1):
+                if r.startswith(">") and not r[60:].strip():  # no header label: an epoch line
+                    raise ValueError(f"line {n}: an event's count runs into the next epoch")
             if any(r[60:].strip() == "SYS / # / OBS TYPES" for r in records):
                 raise ValueError(f"line {i + 1}: observation types change inside the file")
             if any(_scaled(r) for r in records):
                 raise ValueError(f"line {i + 1}: a scale factor other than 1 inside the file")
             continue
-        short = sum(r[:1].isalpha() for r in records) < count
-        cut = [n for n, r in enumerate(records) if _cut_short(r)]
-        if short or cut:
+        cut = [n for n, r in enumerate(records) if not _whole(r)]
+        if cut or len(records) < count:
             # the file may end inside its last epoch, on a missing or a cut record. A count
-            # that runs into the next epoch's line, or a cut record with another after it,
-            # is damage inside the file
-            inside = any(r.startswith(">") for r in records)
-            inside = inside or any(n != len(records) - 1 for n in cut)
-            if i < len(lines) - 1 or inside:
-                raise ValueError(f"line {i + 1}: truncated observation record")
+            # that runs into the next epoch's line, or a cut record with a line after it, is
+            # damage inside the file
+            inside = i < len(lines) - 1 or any(r.startswith(">") for r in records)
+            if cut and (inside or cut[0] != len(records) - 1):
+                raise ValueError(f"line {first + cut[0] + 1}: truncated observation record")
             break  # the file ends inside this epoch
         if tlim is not None and not (tlim[0] <= t <= tlim[1]):
             continue
@@ -420,10 +433,16 @@ def read_rinex_observations(
     return epochs
 
 
-def _cut_short(rec: str) -> bool:
-    """The record line ends inside an observation field: the file was truncated there."""
+def _whole(rec: str) -> bool:
+    """An observation record with its satellite, not ending inside an observation field.
+
+    A record that ends at a field boundary reads as whole: its last fields may be blank and
+    a writer may leave trailing blanks out.
+    """
+    if not (rec[:1].isalpha() and rec[1:3].strip().isdigit() and len(rec) >= 3):
+        return False
     n = len(rec) - 3
-    return n % 16 < 14 and rec[3 + 16 * (n // 16) :].strip() != ""
+    return n % 16 >= 14 or rec[3 + 16 * (n // 16) :].strip() == ""
 
 
 def read_rinex_obs(path, tlim: tuple[datetime, datetime] | None = None) -> list[Epoch]:
