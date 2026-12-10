@@ -311,6 +311,64 @@ def test_read_rinex_nav_leaves_the_header_alone(tmp_path):
     assert (e.wn, e.health, e.ura, e.tgd2) == (2190 % 1024, 0, 1, 6.984919309616e-10)
 
 
+GPSA = "GPSA   1.1176D-08 -7.4506D-09 -5.9605D-08  1.1921D-07       IONOSPHERIC CORR\n"
+GPSB = "GPSB   1.1469D+05 -1.6384D+05 -1.9661D+05  9.1750D+05       IONOSPHERIC CORR\n"
+ALPHA = (1.1176e-08, -7.4506e-09, -5.9605e-08, 1.1921e-07)
+BETA = (1.1469e05, -1.6384e05, -1.9661e05, 9.1750e05)
+ZEROS = (0.0, 0.0, 0.0, 0.0)
+END_COMMENT = "the header ends at END OF HEADER below".ljust(60) + "COMMENT\n"
+TIME_CORR = "GPUT -9.3132257462D-10-1.776356839D-15 319488 2190".ljust(60) + "TIME SYSTEM CORR\n"
+
+
+@pytest.mark.parametrize(
+    "records, alpha, beta",
+    [
+        (GPSA + GPSB, ALPHA, BETA),
+        (END_COMMENT + GPSA + GPSB, ALPHA, BETA),  # the label is in columns 61 to 80
+        (GPSA.replace("-7.4506D-09", " " * 11) + GPSB, (ALPHA[0], 0.0, *ALPHA[2:]), BETA),
+        (GPSA, ALPHA, ZEROS),
+        (GPSB, ZEROS, BETA),
+        (GPSA.replace("1.1176", "9.9999") + GPSB + GPSA, ALPHA, BETA),  # the last of a type
+        ((GPSA + GPSB).replace("D", "d"), ALPHA, BETA),
+        ((GPSA + GPSB + TIME_CORR).replace("D", "d"), ALPHA, BETA),
+        # numbers that fill their twelve columns touch
+        ("GPSA -1.11760D-08-7.45060D-09-5.96050D-08-1.19210D-07".ljust(60) + "IONOSPHERIC CORR\n",
+         (-1.1176e-08, -7.4506e-09, -5.9605e-08, -1.1921e-07), ZEROS),
+        (TIME_CORR, None, None),
+    ],
+    ids=["both", "comment", "blank", "alpha", "beta", "last", "d", "d-time", "touch", "none"],
+)  # fmt: skip
+def test_read_rinex_nav_reads_the_klobuchar_records_by_column(tmp_path, records, alpha, beta):
+    # as RTKLIB reads them: four fields of twelve columns, a blank one zero, a group that is
+    # not there zeros, the last record of a type
+    first, rest = GAL_NAV.split("\n", 1)
+    (tmp_path / "k.nav").write_text(first + "\n" + records + rest)
+    ephs, iono = read_rinex_nav(tmp_path / "k.nav")
+    assert sorted(sat_id(e) for e in ephs) == ["E01", "G04"]
+    if alpha is None:
+        assert iono is None
+    else:
+        assert (iono.alpha, iono.beta) == (alpha, beta)
+
+
+def test_read_rinex_nav_refuses_a_klobuchar_field_that_is_no_number(tmp_path):
+    first, rest = GAL_NAV.split("\n", 1)
+    (tmp_path / "k.nav").write_text(first + "\n" + GPSA.replace("1.1176D-08", "1.1176X-08") + rest)
+    with pytest.raises(ValueError, match="line 2: malformed IONOSPHERIC CORR record"):
+        read_rinex_nav(tmp_path / "k.nav")
+
+
+def test_read_rinex_nav_takes_a_lowercase_d_exponent(tmp_path):
+    # RINEX 3.05 6.8 allows E, e, D and d
+    (tmp_path / "m.nav").write_text(GAL_NAV)
+    ephs, _ = read_rinex_nav(tmp_path / "m.nav")
+    header, body = GAL_NAV.split("END OF HEADER\n")
+    (tmp_path / "d.nav").write_text(header + "END OF HEADER\n" + body.replace("e", "d"))
+    assert "5.170000000000d+02" in (tmp_path / "d.nav").read_text()
+    lower, _ = read_rinex_nav(tmp_path / "d.nav")
+    assert lower == ephs and len(ephs) == 2
+
+
 def test_read_rinex_nav_skips_fnav_records(tmp_path):
     # the satellite's F/NAV record alone (data sources 258): no Galileo record is read
     head, body = GAL_NAV.split("END OF HEADER\n")
