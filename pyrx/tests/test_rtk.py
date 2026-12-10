@@ -135,9 +135,27 @@ def test_rtk_static_mode_carries_the_position():
     fixes = [rtk.step(*_pair(rng, ephs, TOW + 30.0 * k, signals=("G1C",))) for k in range(6)]
     assert fixes[-1].status == "fix"
     np.testing.assert_allclose(fixes[-1].position, ROVER, atol=0.01, rtol=0)
-    # the float position improves while it is carried; in kinematic mode each epoch starts afresh
-    errors = [np.linalg.norm(f.position - ROVER) for f in fixes]
-    assert errors[-1] < 0.01 and errors[-1] <= errors[0]
+    # the float position improves from epoch to epoch (as it does in kinematic mode, where
+    # the ambiguities carry what the epochs before learned)
+    errors = [np.linalg.norm(f.float_position - ROVER) for f in fixes]
+    assert errors[-1] < 0.5 * errors[0]
+
+
+@pytest.mark.parametrize(("mode", "follows"), [("static", False), ("kinematic", True)])
+def test_static_mode_holds_the_position_that_kinematic_mode_takes_from_each_seed(mode, follows):
+    # what tells the two modes apart is a rover that moves: 2 m up before the seventh epoch.
+    # Kinematic mode begins at the epoch's seed and fixes at the new place; static mode
+    # holds the place it has against phases that say otherwise, and has no fix
+    rng = np.random.default_rng(12)
+    ephs = constellation()
+    moved = ROVER + 2.0 * _up(ROVER)
+    rtk = _rtk(ephs, mode=mode)
+    for k in range(7):
+        at = moved if k == 6 else ROVER
+        fix = rtk.step(*_pair(rng, ephs, TOW + 30.0 * k, signals=("G1C",), rover=at))
+    assert (fix.status == "fix") is follows
+    assert bool(np.linalg.norm(fix.position - moved) < 0.01) is follows
+    assert bool(np.linalg.norm(fix.float_position - moved) < 1.0) is follows
 
 
 def test_rtk_reinitialises_after_a_slip():
@@ -889,9 +907,16 @@ def test_a_flag_is_read_while_the_satellite_is_under_the_mask_at_the_rover_alone
     assert rtk.biases[key].lock == 3 and fixes[-1].status == "fix"
 
 
-def test_the_change_fit_takes_no_phase_under_the_mask_at_the_rover():
+def test_the_change_fit_takes_no_phase_under_the_mask_at_the_rover(monkeypatch):
     # the flags of such a satellite are read, but the fit of the changes is of the phases
-    # the update can use: a phase the mask keeps out of the solution does not judge others
+    # the update can use: a phase the mask keeps out of the solution does not judge others.
+    # What the fit is handed shows it: both phases of six satellites, and of five once the
+    # rover is where G02 stands under the mask
+    import pyrx.rtk as engine
+
+    handed = []
+    judge = engine._moved
+    monkeypatch.setattr(engine, "_moved", lambda *a: handed.append(len(a[0])) or judge(*a))
     ephs = constellation()
     mask = 24.0
     far = _where_g02_is_low(ephs, mask)
@@ -899,9 +924,10 @@ def test_the_change_fit_takes_no_phase_under_the_mask_at_the_rover():
     rtk = _six(ephs, mask_deg=mask, slips="check", change_limit=0.03)
     for k in range(6):
         away = k >= 3
-        rtk.step(*_pair(rng, ephs, TOW + 1.0 * k, signals=("G1C",), rover=far if away else ROVER))
+        rtk.step(*_pair(rng, ephs, TOW + 1.0 * k, rover=far if away else ROVER))
         assert {sat for sat, _ in rtk.residuals} >= {"G01", "G03"}
         assert (("G02", "G1C") in rtk.residuals) is not away
+    assert handed == [12, 12, 10, 10, 10]
 
 
 def _without_code(obs, sat):
@@ -2049,6 +2075,7 @@ def test_a_frequency_is_judged_on_three_satellites_not_three_phases(satellites, 
     clean[-1] = False
     change[-1] += 0.5  # a flagged phase of the second frequency, half a meter off
     verdict = _moved(change, los, band, sat, clean, 0.03)
+    assert verdict is not None  # a verdict either way: the phase is judged or it is not
     assert _which(verdict) == ([len(rows) - 1] if judged else [])
 
 
@@ -2524,20 +2551,28 @@ def test_a_flag_of_an_epoch_that_ended_early_keeps_its_phase_out_of_the_solution
     # indicator is clear again, but its change since 4 s holds the slip
     import pyrx.rtk as rtk_module
 
-    calls = []
+    clean = []  # per verdict asked for: whether each phase is one the solution is fitted to
     judge = rtk_module._moved
-    monkeypatch.setattr(rtk_module, "_moved", lambda *a: calls.append(a) or judge(*a))
+
+    def spy(*a):
+        clean.append(dict(zip(rtk.residuals, a[4], strict=True)))
+        return judge(*a)
+
+    monkeypatch.setattr(rtk_module, "_moved", spy)
     ephs = _two_systems()
     slipped = ("G05", "G1C")
     pairs = _l1_run(
-        np.random.default_rng(99), ephs, 7, amb_at=_offset(slipped, 7.0, 5),
+        np.random.default_rng(99), ephs, 9, amb_at=_offset(slipped, 7.0, 5),
         lli_at=lambda k: {slipped: 1} if k == 5 else None, signals=BOTH,
     )  # fmt: skip
     rtk = _rtk(ephs, slips="check", change_limit=0.03)
     for k, (rover, base) in enumerate(pairs):
         rtk.step(rover, None if k == 5 else base)
-    clean = dict(zip(rtk.residuals, calls[-1][4], strict=True))
-    assert not clean[slipped] and sum(clean.values()) == 23
+    assert not clean[-3][slipped] and sum(clean[-3].values()) == 23
+    # the held flag is the phase's indicator at 6 s, and a flag at either end of an interval
+    # keeps a phase out: so also from 6 s to 7 s, and from 7 s on it is one of the others
+    assert not clean[-2][slipped] and sum(clean[-2].values()) == 23
+    assert clean[-1][slipped] and sum(clean[-1].values()) == 24
 
 
 def test_an_epoch_without_a_verdict_is_still_the_one_the_next_is_compared_with(monkeypatch):
