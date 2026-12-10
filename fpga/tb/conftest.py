@@ -43,6 +43,7 @@ def pytest_runtest_setup(item):
         pytest.skip(reason)
 
 _built: dict[Path, Runner] = {}
+BUILT_FROM = "built-from"  # in a build directory: the digest of the sources it was built from
 
 
 def build_dir_for(toplevel: str, sources: list[Path], parameters: dict) -> Path:
@@ -57,11 +58,36 @@ def waves() -> bool:
     return bool(os.environ.get("WAVES"))
 
 
+def sources_digest(sources: list[Path]) -> str:
+    """A digest of the sources' contents: what a build was made from."""
+    digest = hashlib.sha1()
+    for source in sources:
+        digest.update(Path(source).read_bytes())
+    return digest.hexdigest()
+
+
+def refuse_parallel_build(build_dir: Path, digest: str) -> None:
+    """Fail in a pytest-xdist worker that would have to build: the workers of a run share
+    one build directory per bench, and several building it at once leave it broken. A
+    directory built from the current sources by an earlier run is only read."""
+    marker = build_dir / BUILT_FROM
+    if not os.environ.get("PYTEST_XDIST_WORKER"):
+        return
+    if not (marker.is_file() and marker.read_text() == digest):
+        pytest.fail(
+            f"{build_dir.name} is not built from the current sources, and the workers of a "
+            "parallel run would all build it at once: run the bench without -n first",
+            pytrace=False,
+        )
+
+
 def build(toplevel: str, sources: list[Path], parameters: dict | None = None) -> Runner:
     """Build `toplevel` from `sources`; returns the runner that built it (cached per session)."""
     parameters = parameters or {}
     build_dir = build_dir_for(toplevel, sources, parameters)
     if build_dir not in _built:
+        digest = sources_digest(sources)
+        refuse_parallel_build(build_dir, digest)
         runner = get_runner(SIM)
         runner.build(
             sources=list(sources),
@@ -71,6 +97,8 @@ def build(toplevel: str, sources: list[Path], parameters: dict | None = None) ->
             timescale=("1ns", "1ps"),
             waves=waves(),
         )
+        if not os.environ.get("PYTEST_XDIST_WORKER"):
+            (build_dir / BUILT_FROM).write_text(digest)
         _built[build_dir] = runner
     return _built[build_dir]
 

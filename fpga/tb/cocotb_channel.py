@@ -11,7 +11,6 @@ from pyrx.signalspec import E5A, L5
 
 from fpgamodel.channel import (
     Channel,
-    Dump,
     Measurement,
     code_step,
     nco_step,
@@ -212,7 +211,7 @@ async def started_flags_the_first_accepted_sample_of_each_enable(dut):
     m.enabled = True
     expected += m.run(codes[40_008:])
     shifted = [
-        Dump(d.epoch, d.ie, d.qe, d.ip, d.qp, d.il, d.ql, d.sample + (5008 if d.sample <= 24_992 else 15_016))
+        replace(d, sample=d.sample + (5008 if d.sample <= 24_992 else 15_016))
         for d in expected
     ]
     assert_dumps_equal(bench.dumps, shifted)
@@ -350,7 +349,7 @@ async def enable_right_after_phase_load(dut):
     k0 = bench.dumps[0].sample - s1
     assert k0 == 5009, k0  # the eight-clock guard, then the first sample it accepts
     expected = model(doppler=doppler, phase=(0, 0, chip_q0)).run(codes[k0:])
-    shifted = [Dump(d.epoch, d.ie, d.qe, d.ip, d.qp, d.il, d.ql, d.sample + k0) for d in expected]
+    shifted = [replace(d, sample=d.sample + k0) for d in expected]
     assert_dumps_equal(bench.dumps, shifted)
 
 
@@ -537,7 +536,7 @@ async def enable_right_after_phase_load_at_high_code_rates(dut):
         assert k0 == 5009, k0  # the eight-clock guard, then the first sample it accepts
         expected = _random_code_model(dut, step, 2, phase).run(codes[k0:])
         assert len(expected) >= 3
-        shifted = [Dump(d.epoch, d.ie, d.qe, d.ip, d.qp, d.il, d.ql, d.sample + k0) for d in expected]
+        shifted = [replace(d, sample=d.sample + k0) for d in expected]
         assert_dumps_equal(bench.dumps, shifted)
 
 

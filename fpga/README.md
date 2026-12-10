@@ -60,7 +60,9 @@ Tests on the two recordings (`L1_20211226_082401_24MHz_I.bin` and
 `pyrx` suite does; without it they skip (the SPI board sequence still runs on synthetic
 samples). With `PYRX_REQUIRE_CAPTURES=1` as well, the tests on the recording fail without
 it, so a gate run, `PYRX_CAPTURES=… PYRX_REQUIRE_CAPTURES=1 .venv/bin/pytest fpga`, cannot
-pass by skipping them. The closed-loop RTL runs are skipped unless `FPGA_SLOW=1` is set as well; run them with
+pass by skipping them. That check comes first: with it set and a recording missing, the
+closed-loop runs fail too, whether or not `FPGA_SLOW` asks for them.
+The closed-loop RTL runs are skipped unless `FPGA_SLOW=1` is set as well; run them with
 `PYRX_CAPTURES=… FPGA_SLOW=1 SIM=verilator .venv/bin/pytest fpga/tb/test_loop.py` (two and a
 half minutes for L1 C/A, one for the L5 pilot). Lint: `verilator --lint-only -Wall fpga/rtl/*.v --top-module rx_spi` is clean,
 and so is the build for the pilot signals (add `-GCODE_LEN=10230 -GDATA_CODE=1`); the
@@ -70,7 +72,13 @@ The cocotb benches build the RTL with Icarus by default (`SIM=verilator` selects
 `WAVES=1` records traces) under `fpga/tb/sim_build/`. The channel and closed-loop benches
 stream their samples from a hex file through a small Verilog wrapper, so simulation time is
 spent in the simulator, not in Python; the core and SPI benches load the playback RAM through
-register writes. The whole `fpga` run takes about fourteen minutes; the two channel cases on
+register writes. Run the benches serially: the cases of a bench share its build directory,
+and the workers of a `pytest -n` run would all build it at once, so a worker that finds a
+build missing or older than its sources fails its cases and says so. A case that draws random
+numbers logs its seed, and `COCOTB_RANDOM_SEED=N` with the same case repeats the run (cocotb
+derives each case's numbers from the seed and the case's name, so another case, or a copy of
+the bench under another module name, draws other numbers).
+The whole `fpga` run takes about fourteen minutes; the two channel cases on
 200 ms of the L1 recording are 90 s each, the two on 100 ms of the L5 band recording 45 s each.
 
 ## Sample encoding and channel arithmetic

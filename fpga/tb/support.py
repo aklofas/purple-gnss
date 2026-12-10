@@ -457,9 +457,6 @@ class SpiMaster:
         dut.spi_sck.value = 0
         return inp
 
-    async def _bit(self, bit: int) -> None:
-        await self._clock(bit)
-
     async def _byte(self, out: int) -> None:
         for i in range(8):
             await self._clock((out >> (7 - i)) & 1)
