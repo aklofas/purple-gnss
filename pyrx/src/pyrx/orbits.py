@@ -11,7 +11,7 @@ into [-302400, 302400) with `wrap_week`; callers never wrap their own time.
 """
 
 from dataclasses import dataclass
-from math import atan2, cos, inf, isfinite, sin, sqrt
+from math import atan2, cos, inf, isfinite, sin, sqrt, trunc
 
 import numpy as np
 
@@ -71,8 +71,10 @@ def select_ephemeris(
     As RTKLIB selects it: the record with `toe` nearest to `t` within the age limit; of
     Galileo only a record with `toe` before `t` (its data is in force from then on, and a
     receiver has no later one); of several at the same distance the last in RTKLIB's
-    order of records, which is by transmission time, a record without one after those
-    that have one, then by `toe`, then as listed.
+    order of records, which is by the whole second of the transmission time (its
+    fraction cut off), a record without one after those that have one, then by `toe`.
+    Records equal in both stand as listed, the last one taken: RTKLIB's sort leaves
+    their order open.
 
     Not as RTKLIB: an issue broadcast more than once (the same `toe` and issue of data;
     the health and group delays of a Galileo record may change between repeats) is taken
@@ -100,7 +102,7 @@ def select_ephemeris(
         return None
 
     def order(e):  # RTKLIB's sort of the records
-        return (inf if e.ttr is None else wrap_week(e.ttr - t), wrap_week(e.toe - t))
+        return (inf if e.ttr is None else wrap_week(trunc(e.ttr) - t), wrap_week(e.toe - t))
 
     def sent(e):  # s after `t`: negative for a record on the air by then
         return -inf if e.ttr is None else wrap_week(e.ttr - t)
