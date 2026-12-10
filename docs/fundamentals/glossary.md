@@ -76,7 +76,7 @@
 
 **Correlation.** Multiplying received samples by a replica code and summing. The operation that lifts the signal out of the noise and measures its timing. [The signal](02-the-signal.md).
 
-**Correlator.** The part of a tracking channel that multiplies the samples by the replica and sums them over a code period, giving the in-phase and quadrature outputs $I$ and $Q$. [Staying locked](05-tracking.md).
+**Correlator.** The part of a tracking channel that multiplies the samples by the replica and sums them over an integration interval, a code period or part of one, giving the in-phase and quadrature outputs $I$ and $Q$. [Staying locked](05-tracking.md).
 
 **Costas loop.** A carrier phase-locked loop insensitive to data-bit sign flips. [Staying locked](05-tracking.md).
 
@@ -108,7 +108,7 @@
 
 **Doppler.** The frequency shift from the satellite's and receiver's relative motion, up to about 5 kHz; as an observable, the range rate, from which the receiver's velocity is solved. [Finding a satellite](04-acquisition.md), [The measurements](07-measurements.md).
 
-**Doppler bin.** One trial frequency of the acquisition search; bins are spaced 500 Hz apart so that no satellite is more than 250 Hz from one. [Finding a satellite](04-acquisition.md).
+**Doppler bin.** One trial frequency of the acquisition search; for a 1 ms sum bins are spaced 500 Hz apart so that no satellite is more than 250 Hz from one, and a longer sum takes proportionally closer bins. [Finding a satellite](04-acquisition.md).
 
 **Double difference.** The difference of two receivers' measurements of two satellites, which cancels both receivers' and both satellites' clock errors. [RTK](09-rtk.md).
 
