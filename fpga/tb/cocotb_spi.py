@@ -7,6 +7,7 @@ from dataclasses import replace
 import cocotb
 import numpy as np
 from cocotb.clock import Clock
+from cocotb.handle import Force, Release
 from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, Timer, with_timeout
 from pyrx.acquisition import acquire_l1ca
 from pyrx.codes import gps_ca
@@ -99,15 +100,6 @@ async def fixed_address_mode(dut):
     assert await spi.read(R.MEAS_PERIOD) == 3
     assert await spi.read(R.PLAYBACK_LEN) == 0
     assert await spi.read_words(R.ID, 3, increment=False) == [R.ID_VALUE] * 3
-
-
-@cocotb.test()
-async def aborted_word_is_not_written(dut):
-    spi = await start(dut)
-    await spi.write(R.MEAS_PERIOD, 0x12345678)
-    await spi.abort_mid_word(R.MEAS_PERIOD, 0xFFFFFFFF)
-    assert await spi.read(R.MEAS_PERIOD) == 0x12345678
-    assert await spi.read(R.ID) == R.ID_VALUE
 
 
 async def link_status(spi) -> tuple[int, int, int]:
@@ -222,11 +214,17 @@ async def sck_headroom_at_40_mhz(dut):
     # a measurement, not a requirement: 40 MHz against the slowest fabric clock. Whatever
     # the outcome, a wrong word must come with a counted underrun or overrun
     spi = await start(dut)
-    results = {quad: await long_bursts(dut, HEADROOM_NS, quad) for quad in (False, True)}
-    bad, overruns, underruns = await link_status(spi)
-    dut._log.info(f"40 MHz against 34.9 MHz: words right {results}, overruns {overruns}, underruns {underruns}")
-    assert bad == 0
-    assert all(results.values()) or overruns + underruns > 0
+    counted = 0
+    for quad in (False, True):
+        right = await long_bursts(dut, HEADROOM_NS, quad)
+        bad, overruns, underruns = await link_status(spi)
+        dut._log.info(
+            f"40 MHz against 34.9 MHz, quad {quad}: words right {right}, overruns {overruns}, "
+            f"underruns {underruns}"
+        )
+        assert bad == 0
+        assert right or overruns + underruns > counted, quad  # each lane mode by itself
+        counted = overruns + underruns
 
 
 @cocotb.test()
@@ -235,6 +233,7 @@ async def cs_rise_mid_word_drops_it_and_clears(dut):
     await spi.write(R.MEAS_PERIOD, 0x12345678)
     await spi.abort_mid_word(R.MEAS_PERIOD, 0xFFFFFFFF)
     assert await spi.read(R.MEAS_PERIOD) == 0x12345678
+    assert await spi.read(R.ID) == R.ID_VALUE
     # in a quad burst from DUMP_CLEAR: two whole words, then five nibbles of a third, which
     # would be MEAS_PERIOD's
     quad = SpiMaster(dut, quad=True)
@@ -322,8 +321,37 @@ async def write_overrun_drops_the_rest_of_the_frame(dut):
 
 @cocotb.test()
 async def frame_whose_header_finds_the_queue_full_is_dropped_whole(dut):
-    # with the fabric clock stalled, one frame fills the queue and the next one's command and
-    # address are refused: its words must not be written at the first frame's address
+    # the queue has no room when a frame's command and address arrive: the frame is dropped
+    # whole and counted once, also when room comes back during its words, which would
+    # otherwise go to the address of the frame before. No frame sequence gets the slave
+    # here (a frame end takes fabric clock edges, and the same edges empty the queue), so
+    # the bench holds the queue's full flag itself over the header
+    spi = await start(dut)
+    writes: list = []
+    cocotb.start_soon(watch_bus_writes(dut, writes))
+    await spi.write_words(0x4000, [0x11])
+    await ClockCycles(dut.clk, 20)
+    dut.spi.req_full.value = Force(1)
+    await spi._begin(R.CMD_WRITE | R.CMD_INCR, 0x5000)
+    dut.spi.req_full.value = Release()
+    for word in (0x44, 0x55):
+        await spi._word_out(word, False)
+    await spi._end()
+    await ClockCycles(dut.clk, 20)
+    assert writes == [(0x4000, 0x11)]
+    assert await link_status(spi) == (0, 1, 0)
+    writes.clear()
+    await spi.write_words(0x5000, [0x44, 0x55])
+    await ClockCycles(dut.clk, 20)
+    assert writes == [(0x5000, 0x44), (0x5001, 0x55)]
+
+
+@cocotb.test()
+async def second_frame_in_a_fabric_stall_is_refused_as_words_of_the_first(dut):
+    # with the fabric clock stalled no frame end is seen: one frame fills the queue, and the
+    # next one's command, address and first data byte arrive as a word of the first frame.
+    # That word finds the queue full, so it and the rest are dropped and counted once, and
+    # nothing is written at the first frame's address beyond its own words
     spi = await start(dut)
     writes: list = []
     cocotb.start_soon(watch_bus_writes(dut, writes))
@@ -361,6 +389,25 @@ async def frames_during_a_fabric_stall_run_together(dut):
 
 
 @cocotb.test()
+async def valid_write_in_a_fabric_stall_becomes_a_word_of_the_frame_before(dut):
+    # the same with room in the queue: two valid one-word writes while the fabric clock
+    # stands. The second frame's command, address and first data byte are written as a
+    # second word at the first frame's address, its own register is not written, and
+    # nothing is counted
+    spi = await start(dut)
+    await spi.write(R.PLAYBACK_LEN, 0)
+    await ClockCycles(dut.clk, 4)
+    spi.clock.cancel()
+    await spi.write_words(R.MEAS_PERIOD, [0xCAFEF00D], increment=False)
+    await spi.write_words(R.PLAYBACK_LEN, [0x01020304], increment=False)
+    spi.clock = fabric_clock(dut)
+    await ClockCycles(dut.clk, 20)
+    assert await spi.read(R.MEAS_PERIOD) == (R.CMD_WRITE << 24) | (R.PLAYBACK_LEN << 8) | 0x01
+    assert await spi.read(R.PLAYBACK_LEN) == 0
+    assert await link_status(spi) == (0, 0, 0)
+
+
+@cocotb.test()
 async def read_underrun_is_counted_and_realigns(dut):
     # a clock so fast that the first word cannot be there after eight dummy clocks: the
     # frame returns zeros from the missing word on and is counted once; the next frame is
@@ -383,9 +430,26 @@ async def read_cut_short_after_the_header_leaves_the_next_read_clean(dut):
     await spi.write(R.MEAS_PERIOD, 0x0BADF00D)
     for i in range(24):
         cut = SpiMaster(dut, (RATED_NS, 4 * CLK_NS, 82.6)[i % 3], quad=bool(i & 1))
-        await cut.read_header_only(R.MEAS_PERIOD)
+        await cut.read_header_only(R.MEAS_PERIOD, quad=cut.quad)
         assert await cut.read(R.ID) == R.ID_VALUE, i
     assert await link_status(spi) == (0, 0, 0)
+
+
+async def word_in(master: SpiMaster, quad: bool) -> tuple[int, bool]:
+    """A read word as the pins carry it, and whether the slave drove the lanes at every
+    sample of it: under a pulse on chip select it lets go, and the word is not read data."""
+    before = master.released_samples
+    word = await master._word_in(quad)
+    return word, master.released_samples == before
+
+
+def check_read_under_pulses(got: list[tuple[int, bool]], expected: int, at_least: int) -> None:
+    """Every word read with the slave driving throughout is `expected`, and there are
+    `at_least` of them; a word sampled under a pulse has only lost bits to the pull-downs."""
+    clear = [word for word, driven in got if driven]
+    assert len(clear) >= at_least, f"{len(clear)} of {len(got)} words read clear of a pulse"
+    assert set(clear) == {expected}, [hex(w) for w in clear if w != expected]
+    assert all(word | expected == expected for word, _ in got)
 
 
 async def glitch_cs(dut, active: list, widths_ns) -> int:
@@ -461,7 +525,9 @@ async def cs_glitches_on_consecutive_fabric_edges_do_not_end_a_frame(dut):
     # pulses shorter than a fabric clock that fall on two, three and six fabric clock edges
     # in a row: each edge samples chip select high, but it was low in between, so neither
     # the frame logic nor the fabric side may take them for a frame end. In a write burst
-    # and in a read burst, on one lane and on four
+    # and in a read burst, on one lane and on four. The slave releases the lanes for a
+    # pulse's length, so a read word sampled under one is not read data; every other word,
+    # the ones after a pulse included, must be right
     spi = await start(dut)
     words = [int(w) for w in np.random.default_rng(6).integers(0, 2**32, size=40)]
     for quad in (False, True):
@@ -487,10 +553,10 @@ async def cs_glitches_on_consecutive_fabric_edges_do_not_end_a_frame(dut):
                 for i in range(40):
                     if i % 8 == 4:
                         pulses = cocotb.start_soon(pulse_cs_on_fabric_edges(dut, n_edges, 6000))
-                    got.append(await fast._word_in(quad))
+                    got.append(await word_in(fast, quad))
                 await pulses
                 await fast._end()
-                assert got == [0x0BADF00D] * 40, where
+                check_read_under_pulses(got, 0x0BADF00D, 30)
     assert await link_status(spi) == (0, 0, 0)
 
 
@@ -498,7 +564,8 @@ async def cs_glitches_on_consecutive_fabric_edges_do_not_end_a_frame(dut):
 async def cs_glitches_inside_a_frame_do_not_end_it(dut):
     # chip select pulsing high for less than a fabric clock inside a frame: a frame ends only
     # when chip select has stayed high over three fabric clock edges, so every word of a long
-    # write burst lands and a read burst returns its words, on one lane and on four
+    # write burst lands and a read burst returns its words, on one lane and on four (but
+    # for the read words sampled under a pulse, when the slave has let the lanes go)
     spi = await start(dut)
     words = [int(w) for w in np.random.default_rng(5).integers(0, 2**32, size=200)]
     for quad in (False, True):
@@ -523,12 +590,13 @@ async def cs_glitches_inside_a_frame_do_not_end_it(dut):
             await fast._begin(fast._command(False, False, quad)[0], R.MEAS_PERIOD)
             for _ in range(8):
                 await fast._clock()
-            got = [await fast._word_in(quad) for _ in range(60)]
+            got = [await word_in(fast, quad) for _ in range(60)]
             active[0] = False
             await glitcher
             await Timer(20, unit="ns")
             await fast._end()
-            assert got == [0x0BADF00D] * 60, (quad, period)
+            # on one lane a word takes 32 clocks and about half the words meet a pulse
+            check_read_under_pulses(got, 0x0BADF00D, 20)
     assert await link_status(spi) == (0, 0, 0)
 
 
@@ -551,6 +619,28 @@ async def five_fabric_clocks_of_cs_high_separate_frames(dut):
 
 
 @cocotb.test()
+async def clocks_after_a_read_s_last_word_change_nothing(dut):
+    # a master may run its clock on for a few cycles after the last word it wants (an
+    # STM32's OCTOSPI does when its FIFO stalls): up to six more clocks, on one lane and on
+    # four, start no new word, and the next frame reads its own
+    spi = await start(dut)
+    await spi.write(R.MEAS_PERIOD, 0x0BADF00D)
+    for quad in (False, True):
+        for trailing in range(7):
+            tight = SpiMaster(dut, RATED_NS, quad, cs_high_ns=5 * CLK_NS)
+            await tight._begin(tight._command(False, True, quad)[0], R.ID)
+            for _ in range(8):
+                await tight._clock()
+            got = [await tight._word_in(quad) for _ in range(2)]
+            for _ in range(trailing):
+                await tight._clock(driven=0b1111 if quad else 0b0010)
+            await tight._end()
+            assert got == [R.ID_VALUE, R.VERSION_ALL], (quad, trailing)
+            assert await tight.read(R.MEAS_PERIOD) == 0x0BADF00D, (quad, trailing)
+    assert await link_status(spi) == (0, 0, 0)
+
+
+@cocotb.test()
 async def reads_fetch_ahead_without_side_effects(dut):
     # a read burst fetches past its last word (here into DUMP_CLEAR and MEAS_TRIG): nothing
     # is cleared and nothing is triggered
@@ -558,17 +648,40 @@ async def reads_fetch_ahead_without_side_effects(dut):
     codes = synthetic_codes(7, FS, F_IF, 1000.0, 0, round(FS * 2e-3), 45.0)
     await board_sequence_setup(spi, 7, 1000.0, 0.0, codes)
     await ClockCycles(dut.clk, len(codes) + 50)
+    fetched: list = []
+
+    async def watch_bus_reads():
+        while True:
+            await RisingEdge(dut.clk)
+            if int(dut.bus_re.value):
+                fetched.append(int(dut.bus_addr.value))
+
+    watcher = cocotb.start_soon(watch_bus_reads())
     for quad in (False, True):
+        fetched.clear()
         assert await spi.read_words(R.SAMPLE_CNT_HI, 2, quad=quad) == [0, 1]  # then DUMP_PENDING
+        # the fetches did run on, past the burst's last word and no further than three words
+        assert R.DUMP_CLEAR in fetched and max(fetched) <= R.DUMP_PENDING + 3, (quad, fetched)
         assert await spi.read(R.DUMP_PENDING) == 1
-        assert await spi.read(R.MEAS_SEQ) == 0
+    watcher.cancel()
+    # samples flow again: a trigger the fetches had left pending would strobe on the first
+    dut.pin_valid.value = 1
+    await spi.write(R.CTRL, R.CTRL_ENABLE)
+    count = await spi.read(R.SAMPLE_CNT_LO)
+    assert await spi.read(R.SAMPLE_CNT_LO) > count
+    assert await spi.read(R.MEAS_SEQ) == 0
 
 
 @cocotb.test()
 async def soft_reset_clears_link_status(dut):
     spi = await start(dut)
-    await spi.raw_frame(bytes([0x80, 0x00, R.MEAS_PERIOD, 0, 0, 0, 1]))
-    assert await link_status(spi) == (1, 0, 0)
+    await spi.raw_frame(bytes([0x80, 0x00, R.MEAS_PERIOD, 0, 0, 0, 1]))  # rejected
+    await SpiMaster(dut, 2.0).read_words(R.MEAS_PERIOD, 1, increment=False)  # an underrun
+    spi.clock.cancel()
+    await spi.write_words(R.PB_DATA, range(6), increment=False)  # more than the queue holds
+    spi.clock = fabric_clock(dut)
+    await ClockCycles(dut.clk, 20)
+    assert await link_status(spi) == (1, 1, 1)
     await spi.write(R.CTRL, R.CTRL_RESET)  # the frame that carries the reset ends normally
     assert await link_status(spi) == (0, 0, 0)
     await spi.write(R.MEAS_PERIOD, 5)
@@ -745,6 +858,10 @@ async def quad_read_of_a_pilot_dump(dut):
     for quad in (True, False):
         words = await spi.read_words(R.ch(0, R.DUMP_BURST), R.dump_burst_words(8), quad=quad)
         assert words == burst, quad
+    # the ten-word burst back to back at the shortest gap between frames
+    tight = SpiMaster(dut, RATED_NS, quad=True, cs_high_ns=5 * CLK_NS)
+    for _ in range(20):
+        assert await tight.read_words(R.ch(0, R.DUMP_BURST), R.dump_burst_words(8)) == burst
     assert await read_dump(spi, 0, n_sums=8) == (replace(last, sample=-1), False)
     assert await spi.read(R.DUMP_PENDING) == 0
     assert await link_status(spi) == (0, 0, 0)
