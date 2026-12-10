@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta
 from math import nan
 
 import numpy as np
@@ -241,6 +242,36 @@ def test_reader_refuses_a_new_site_and_skips_the_other_events(tmp_path):
         )
         assert [e.tow for e in epochs] == [0.0, 30.0]
         np.testing.assert_array_equal(epochs[1].lli, [[0]])
+
+
+def test_a_lost_lock_before_the_window_is_carried_onto_the_first_phase_inside(tmp_path):
+    # RTKLIB hands a loss-of-lock bit 0 of the epochs a time window screens out to the
+    # satellite's next epoch read (saveslips, restslips); here it waits for the first phase
+    # of that satellite and signal inside the window. The half-cycle bit is not carried
+    def epoch(sec, *records):
+        return f"> 2021 12 26 00 00 {sec:2d}.0000000  0{len(records):3d}\n" + "".join(records)
+
+    body = (
+        epoch(0, _rec("G04", 2.2e7, (1.1e8, 3), 1.0, 40.0, 2.2e7, (9.0e7, 2), 1.0, 30.0))
+        + epoch(10, _rec("G04", 2.2e7, 1.1e8, 1.0, 40.0, 2.2e7, (9.0e7, 1), 1.0, 30.0))
+        + epoch(10, _rec("G16", 2.0e7, (1.0e8, 1), 1.0, 40.0))
+        + epoch(20, _rec("G04", 2.2e7, None, 1.0, 40.0, 2.2e7, 9.0e7, 1.0, 30.0))
+        + epoch(30, _rec("G04", 2.2e7, 1.1e8, 1.0, 40.0), _rec("G16", 2.0e7, 1.0e8, 1.0, 40.0))
+        + epoch(40, _rec("G04", 2.2e7, 1.1e8, 1.0, 40.0), _rec("G16", 2.0e7, 1.0e8, 1.0, 40.0))
+    )
+    path = _with_body(tmp_path, body)
+    t0 = datetime(2021, 12, 26, 0, 0, 20)
+    inside = read_rinex_observations(path, ("G1C", "G2W"), (t0, t0 + timedelta(seconds=20)))
+    assert [e.tow for e in inside] == [20.0, 30.0, 40.0]
+    assert inside[0].sats == ("G04",) and inside[0].lli.tolist() == [[0, 1]]  # L2 at once
+    assert inside[1].sats == ("G04", "G16")
+    assert inside[1].lli.tolist() == [[1, 0], [1, 0]]  # L1 at its first phase, 10 s later
+    assert inside[2].lli.tolist() == [[0, 0], [0, 0]]
+    whole = read_rinex_observations(path, ("G1C", "G2W"))
+    assert [e.lli.tolist() for e in whole[2:]] == [[[0, 0]], [[0, 0], [0, 0]], [[0, 0], [0, 0]]]
+    # the bounds are exact and include both ends
+    ends = read_rinex_observations(path, ("G1C",), (t0, t0 + timedelta(seconds=10)))
+    assert [e.tow for e in ends] == [20.0, 30.0]
 
 
 END_OF_HEADER = "".ljust(60) + "END OF HEADER\n"

@@ -367,7 +367,11 @@ change against the other satellites from one epoch to the next before that is no
 taken and the flagged phase is tested against the rest of the epoch instead.
 `--slips restart --min-lock 0 --fix-sats 0` is RTKLIB's behavior, which is also what the
 library's `RtkOptions` default to (see RTK below). `--backward` runs the filter from the
-last epoch to the first; the output stays in time order. The
+last epoch to the first; the output stays in time order. `--ts` and `--te` bound the
+epochs in GPS time, both ends included exactly (RTKLIB also takes an epoch up to 25 ms
+outside them); a phase a receiver flagged as having lost lock before `--ts` passes the flag
+to its first phase inside the bounds, as in RTKLIB, so its ambiguity waits `--min-lock`
+updates there as well. The
 command prints the numbers of fixed and float epochs, the mean fixed baseline in
 the base's east-north-up frame and the median ratio, then the run time; `-v`
 prints one line per solved epoch; `-o` writes those lines with the header
