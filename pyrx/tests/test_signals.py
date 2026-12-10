@@ -274,6 +274,38 @@ def test_a_lost_lock_before_the_window_is_carried_onto_the_first_phase_inside(tm
     assert [e.tow for e in ends] == [20.0, 30.0]
 
 
+def _single_point_cases():
+    body = RINEX[len(HEADER) :]
+    second = body.rindex(">")
+    first, rest = HEADER.split("\n", 1)
+    event = _event(4, "antenna checked".ljust(60) + "COMMENT\n")
+    comment = "the header ends at END OF HEADER below".ljust(60) + "COMMENT\n"
+    return {
+        "blank-time event": HEADER + body[:second] + event + body[second:],
+        "header comment": first + "\n" + comment + rest + body,
+        "RINEX 4": RINEX.replace("     3.04", "     4.02", 1),
+        "out of order": HEADER + body[second:] + body[:second],
+        "cut in its last record": RINEX + "> 2021 12 26 00 01  0.0000000  0  1\nG04  2223",
+    }
+
+
+@pytest.mark.parametrize("case", list(_single_point_cases()))
+def test_the_single_point_reader_is_the_observation_reader(tmp_path, case):
+    # the parser it once used stopped at an event with a blank time, raised KeyError on a
+    # header comment that mentions END OF HEADER and IndexError on a file cut in its last
+    # record, refused RINEX 4 and kept the file's order
+    (tmp_path / "t.obs").write_text(_single_point_cases()[case])
+    epochs = read_rinex_obs(tmp_path / "t.obs")
+    assert [(e.tow, [o.prn for o in e.obs]) for e in epochs] == [(0.0, [4, 16]), (30.0, [4])]
+    assert epochs[0].obs[0].lli == 1 and epochs[0].obs[1].lli == 0
+
+
+def test_the_single_point_reader_refuses_what_the_observation_reader_refuses(tmp_path):
+    (tmp_path / "t.obs").write_text(RINEX.replace("0.0000000  0  3", "0.0000000  0  2", 1))
+    with pytest.raises(ValueError, match="line 14: a record outside an epoch"):
+        read_rinex_obs(tmp_path / "t.obs")
+
+
 END_OF_HEADER = "".ljust(60) + "END OF HEADER\n"
 SCALE_FACTOR = "G   10  1 L1C".ljust(60) + "SYS / SCALE FACTOR\n"
 

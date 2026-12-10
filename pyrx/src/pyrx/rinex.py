@@ -5,9 +5,9 @@ label in columns 61-80, observation records with one 14.3 field per observable
 followed by the two indicator columns, navigation records in seven lines of four
 19.12 values. Times are GPS time; the GPS epoch is 1980-01-06. The readers take
 our own files and public RINEX 3 files (plain, gzip or Hatanaka compressed):
-navigation files and the single-signal observation reader go through georinex;
-the multi-signal observation reader parses the text itself, because georinex
-drops the loss-of-lock indicators of some columns.
+navigation files go through georinex; the observation readers parse the text
+themselves, because georinex drops the loss-of-lock indicators of some columns
+and stops at an event record without a time.
 """
 
 import gzip
@@ -23,9 +23,8 @@ import numpy as np
 
 from pyrx.ephemeris import Ephemeris, Ionosphere, ura_index, ura_metres
 from pyrx.gpstime import GPS_EPOCH, WEEK_S, full_week, gps_datetime, week_tow
-from pyrx.observations import Epoch, Observation, Observations, from_epoch
+from pyrx.observations import Epoch, Observations, from_epoch, to_epoch
 
-OBS_TYPES = ("C1C", "L1C", "D1C", "S1C")
 # georinex navigation variable -> Ephemeris field
 _NAV_NAMES = {
     "SVclockBias": "af0",
@@ -483,30 +482,14 @@ def _whole(rec: str) -> bool:
 def read_rinex_obs(path, tlim: tuple[datetime, datetime] | None = None) -> list[Epoch]:
     """GPS L1 C/A observations (C1C L1C D1C S1C) of a RINEX 3 observation file.
 
-    A blank or 0.0 field is a missing value. A satellite without a pseudorange at
-    an epoch is skipped and an epoch without satellites dropped; a missing carrier
-    phase, Doppler or C/N0 is `nan`. `tlim` bounds the epochs in GPS time. Files
-    outside the implemented profile raise ValueError (see `_check_observation_header`).
+    The epochs of `read_rinex_observations`, with its input profile, its refusals and
+    its time order, as the single-point solver takes them. A blank or 0.0 field is a
+    missing value. A satellite without a pseudorange at an epoch is skipped and an
+    epoch without satellites dropped; a missing carrier phase, Doppler or C/N0 is
+    `nan`. `tlim` bounds the epochs in GPS time.
     """
-    _check_observation_header(_header_lines(path), ())
-    ds = _load(path, meas=list(OBS_TYPES), tlim=tlim)
-    svs = [int(sv[1:]) for sv in ds.sv.values]
-    order = np.argsort(svs)
-    empty = np.full((len(ds.time), len(svs)), nan)
-    c1, l1, d1, s1 = (
-        np.where(ds[k].values == 0.0, nan, ds[k].values) if k in ds else empty for k in OBS_TYPES
-    )  # 0.0 is a missing value, as a blank
-    epochs = []
-    for i, t in enumerate(ds.time.values):
-        obs = [
-            Observation(svs[j], float(c1[i, j]), float(l1[i, j]), float(d1[i, j]), float(s1[i, j]))
-            for j in order
-            if not isnan(c1[i, j])
-        ]
-        if obs:
-            week, tow = week_tow(t)
-            epochs.append(Epoch(week, tow, obs))
-    return epochs
+    epochs = [to_epoch(obs) for obs in read_rinex_observations(path, ("G1C",), tlim)]
+    return [e for e in epochs if e.obs]
 
 
 def _read_iono(path) -> Ionosphere | None:
