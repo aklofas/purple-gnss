@@ -13,7 +13,10 @@ do not change the default-configuration comparisons: the phase-minus-code offset
 that aligns existing ambiguity states to the current clock is averaged per signal
 (RTKLIB: per frequency index across systems); the geometry-free slip test runs
 against the first signal for every other signal present (RTKLIB stops at the
-first missing one); of two reference candidates at exactly the same
+first missing one); a phase whose code is missing at either receiver keeps the row
+of the ambiguity it has (RTKLIB, reading RINEX, takes a signal's identity from its
+pseudorange field and forms no residual for a phase without one); of two reference
+candidates at exactly the same
 elevation the first by satellite id is taken (RTKLIB the last); and a slip the
 base reports in an epoch that pairs with no rover epoch (a base faster than the
 rover, or a gap in the rover's epochs) is applied at the next paired base epoch (RTKLIB
@@ -67,7 +70,7 @@ does not count), since a search over a few double differences passes the ratio t
 without pinning the position; `backward` runs the filter from the last epoch to the
 first, reading the indicators as RTKLIB does backward, over the pairs of the forward
 pass (RTKLIB pairs a rover epoch with the next base epoch when it runs backward; the
-same epoch at equal rates).
+same epoch where every rover epoch has a base epoch at its own time).
 """
 
 from dataclasses import dataclass, replace
@@ -278,8 +281,9 @@ def pair_epochs(
     rover: list[Observations], base: list[Observations], max_age: float
 ) -> list[tuple[Observations, Observations | None]]:
     """Each rover epoch with the latest base epoch not later than it, None beyond `max_age`.
-    A rover epoch before the first base epoch is paired with that one when it is within
-    `max_age` ahead, as RTKLIB pairs it forward; the age is then negative.
+    A base epoch up to DTTOL after the rover's counts as not later: time tags that close
+    are one epoch. A rover epoch before the first base epoch is paired with that one when
+    it is within `max_age` ahead, as RTKLIB pairs it forward; the age is then negative.
 
     A base epoch that pairs with no rover epoch still reports its slips: an event
     there (the lost-lock bit set, or the half-cycle bit changed from the base's
@@ -719,8 +723,8 @@ class Rtk:
                     restarted.append(sig)
                 if asked:
                     self.asked.add(key)
-                # a phase without its code keeps the row of the state it has (RTKLIB's
-                # validobs asks a phase row for the phases alone); none begins without
+                # a phase without its code keeps the row of the state it has (not as RTKLIB
+                # on RINEX input, which forms no residual for it); none begins without
                 if phase is not None and (code is not None or key in self.biases):
                     sd[key] = (phase, code)
                     if key in self.biases:
