@@ -14,7 +14,8 @@ SCK = "rx.spi.sck$glb_clk"  # the SPI slave's frame logic, clocked by SCK
 def problems(report: dict, log: str, pdc: str) -> list[str]:
     """What of evn.pdc the run did not apply. nextpnr only warns when `create_clock` names no
     net and then times SCK against its 12 MHz default; the pins it constrained are compared
-    with the sites the file names."""
+    with the sites the file names, as two lists of sites: a site dropped or moved shows, two
+    ports that exchanged their sites would not."""
     found = []
     asked = sorted(re.findall(r"^ldc_set_location -site \{(\w+)\}", pdc, re.MULTILINE))
     placed = sorted(re.findall(r"^Info: Constraining .* to pin (\w+)", log, re.MULTILINE))
