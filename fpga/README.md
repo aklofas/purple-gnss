@@ -233,6 +233,8 @@ Channel k at `0x1000 + k·0x100` (up to 16 channels):
 | the rest of 0x10..0x2F | `EPOCH` again | R | every offset of the dump block that holds no sum in this build reads the same word as 0x0B: an auto-increment read of `N_SUMS` + 2 words from 0x0F is `EPOCH`, the build's sums, `EPOCH` |
 | 0x30..0x35 | `MEAS_CODE_PHASE_FRAC, MEAS_CODE_CHIP, MEAS_CARR_PHASE, MEAS_EPOCH, MEAS_SAMPLE_LO, MEAS_SAMPLE_HI` | R | the measurement latch: the channel's code phase (low 32 fraction bits, and the quarter-chip index as in `CODE_CHIP`), carrier NCO phase and dump count as they stood before the strobed sample (the count includes a dump completed the sample before, which `EPOCH` shows two clocks later), and that sample's count (48 bits, the same in every channel) |
 
+### Phase words
+
 A write to any of `CARR_PHASE`, `CODE_PHASE_FRAC` or `CODE_CHIP` on a disabled channel loads all
 three into the NCOs, so write all three. The code phase in chips is `CODE_CHIP` / 4 +
 `CODE_PHASE_FRAC` / 2^34; `fpgamodel.compare.start_phase` gives the two words for a code
@@ -241,6 +243,8 @@ zero): the live phase is read through the measurement latch, and reading written
 would cost a third of each channel's readback mux. A phase load leaves the running sums alone, so on a channel
 that has run before, the first dump after it carries the earlier partial period: discard that
 dump.
+
+### Dump service
 
 A dump that lands while the previous one is being read replaces the holding registers at once,
 so a read can mix two dumps, and a `DUMP_CLEAR` after it would acknowledge the new dump
@@ -263,6 +267,8 @@ gone, and `DUMP_MISSED` may not have counted it. The record of a lost dump is `E
 counts every dump: a step of more than one between two dumps read is the number lost.
 Servicing a dump within one dump period keeps that from happening.
 
+### Measurement reads
+
 The measurement latch is what pseudoranges are built from: one strobe, by `MEAS_TRIG` or
 every `MEAS_PERIOD` samples, captures every channel's state on the same sample, so the code
 phases of different channels are comparable to the sample. A periodic strobe can land while
@@ -284,6 +290,8 @@ returns the first four of those numbers for the model; its `sample`, like `Dump.
 channel's own count of the samples it processed while enabled, which equals `MEAS_SAMPLE` only
 for a channel whose enable was in effect before the first valid sample and never dropped since.
 
+### Event stamp
+
 The event stamp ties an outside edge to the sample count: an IMU's data-ready line, a pulse
 per second, on the bench a timer output of the MCU. The `evt_in` pin passes a two-flop
 synchronizer, and the chosen edge latches the sample count as it stands two to three clocks
@@ -299,6 +307,8 @@ The stamp goes to the first edge the pin shows, with no debouncing and no check 
 holds. A glitch ahead of the real edge therefore takes the stamp, and the real edge shows only
 as a count in `EVT_MISSED` (within 16 samples of the glitch) or as a second stamp. A source
 that can glitch needs conditioning ahead of the pin.
+
+### Enable timing and playback start
 
 Three things to know when driving the bus. A channel's enable takes effect eight clocks after
 it is written (the channel spends them re-reading the chips around its code phase, so a phase
@@ -341,11 +351,14 @@ stray clock just before the byte's last bit fails it half the time, longer slips
 (three stray clocks ahead of 0xB6 always do), and a slip after the command byte is not seen.
 Words keep coming for as long as CS is held low, the address advancing by one
 per word in auto-increment mode. Raising CS ends the frame and drops a partial word, once CS
-has been high over three fabric clock edges with SCK idle (the rules are below).
+has been high over three fabric clock edges with SCK idle ([Frame end](#frame-end),
+[Frame spacing](#frame-spacing)).
 
 The slave drives lane 1, or all four in a four-lane read, only while it sends read data; at
 every other time, and whenever CS is high, all four lanes are high impedance, so a top level
 or a board pulls them to a level. Its outputs change on the falling edge of SCK.
+
+### Frame end
 
 A frame ends when CS has stayed high over three fabric clock edges in a row, not on the CS edge
 itself, so a high pulse on CS shorter than a fabric clock period inside a frame does not end
@@ -354,6 +367,8 @@ such pulses. CS falling clears that count of edges at once, without the fabric c
 clock domains take the frame end from it, so the rule holds for a pulse in a frame's first
 fabric clocks and for pulses that fall on one fabric clock edge after another as well. SCK
 has no such protection, being the clock.
+
+### SCK rate
 
 The frame logic is clocked by SCK itself and crosses to the fabric clock through two small
 FIFOs, so SCK is not tied to the fabric clock by a ratio. What bounds it is the first word of
@@ -369,6 +384,8 @@ fabric clock, far faster than a link can send them; if the fabric clock stalls a
 no room, that word and the rest of its frame are dropped and the frame is counted. A read
 fetches ahead of what it sends, up to three words past its last one (the same address again in
 fixed mode), which is why no register reacts to a read.
+
+### Frame spacing
 
 CS must stay high for at least five fabric clocks between frames (143 ns at the slowest fabric
 clock), with SCK idle, and it must fall at least one SCK period before the first rising edge
@@ -392,6 +409,8 @@ data sampled under a pulse is not the slave's but whatever pulls the lane, and n
 that: a link that shows such pulses needs a better ground return, and the filter only keeps it
 from losing the frame as well.
 
+### Readiness
+
 The slave gives no sign of being ready. During a hard reset (a board's power-on reset or reset
 input, see the target README) it ignores frames without counting them, and a frame under way
 when the reset ends is parsed from wherever it stands, so a hard reset must not come while a
@@ -400,6 +419,8 @@ frame is in flight. A master that may be running when the FPGA is configured or 
 reset, which zeroes `LINK_STATUS`, before its first other write. Those reads are safe to
 repeat blindly: whichever part of one the slave sees is the whole read or a frame it rejects
 and counts.
+
+### Master timing and settings
 
 On the EVN, wired to a NUCLEO-H723ZG's OCTOSPI with 20 cm jumper wires, the board sequence
 returned the model's dumps on four lanes at 4.27, 16 and 21.3 MHz and at 32 MHz with the

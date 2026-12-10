@@ -157,7 +157,7 @@ only while the link is idle: a frame under way when a reset begins or ends is no
 After configuration the design holds itself in reset for 65,536 fabric clocks (1.9 ms at the
 slowest), and frames sent in that time are ignored. A master that is already running, as the
 Nucleo is whenever the bitstream is loaded again, reads `ID` until it is right before anything
-else ([SPI transaction](../../README.md#spi-transaction)).
+else ([Readiness](../../README.md#readiness)).
 
 ## First test on the board
 
@@ -185,7 +185,7 @@ wires and no supply wire between the boards.
    dumps (`DUMP_MISSED` counts up when it no longer fits). The OCTOSPI holds NCS high for at
    least a CLK cycle between commands; the slave wants five fabric clocks, 143 ns at the
    slowest, so from 7 MHz up set CSHT for it
-   ([SPI transaction](../../README.md#spi-transaction)). Words go out high byte first, so
+   ([Frame spacing](../../README.md#frame-spacing)). Words go out high byte first, so
    byte-swap each 32-bit word of a little-endian buffer. The command bytes are 0x16 read and
    0x96 write, plus 0x40 to auto-increment the address and 0x20 for data on four lanes. Read
    `ID` (0x0000) and expect `0x50474E53`, `VERSION` (0x0001) = `0x000F0400` (register map
