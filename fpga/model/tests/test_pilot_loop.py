@@ -182,7 +182,7 @@ class _Watched:
 
     def __init__(self, tracker, sync):
         self.tracker, self.sync = tracker, sync
-        self.magnitude, self.power, self.held, self.coasted = [], [], [], []
+        self.magnitude, self.power, self.fading_by_epoch, self.coasted = [], [], [], []
 
     def __getattr__(self, name):
         return getattr(self.tracker, name)
@@ -191,7 +191,7 @@ class _Watched:
         steps = self.tracker.update(dump)
         self.magnitude.append(abs(complex(dump.ip, dump.qp)))
         self.power.append(float(dump.ip) ** 2 + float(dump.qp) ** 2)
-        self.held.append(self.tracker.fading)
+        self.fading_by_epoch.append(self.tracker.fading)
         if (self.tracker.epoch - 1 - self.sync) % N_COH == 0:
             self.coasted.append(self.tracker.coasting)
         return steps
@@ -229,7 +229,7 @@ def test_pilot_loop_on_the_channel_tracks_like_pyrx(captures, spec, prn):
     gain = np.mean(watched.magnitude) / np.mean(np.abs(ref.corr[k0 : k0 + n, 0]))
     print(f"{spec.name} PRN {prn}: channel prompt over pyrx's {gain:.3f}")
     assert 0.85 < gain < 1.15
-    assert not any(watched.held) and not ref.held[k0 : k0 + n].any()
+    assert not any(watched.fading_by_epoch) and not ref.held[k0 : k0 + n].any()
     assert abs(tracker.cn0 - ref.cn0[k0 + n - 1]) < 3.0
 
     in_recording = [replace(e, sample=e.sample + first) for e in history]
