@@ -744,8 +744,12 @@ async def steps_written_inside_a_long_dump_apply_at_the_next_code_period(dut):
 
 
 async def until_sample(dut, n: int) -> None:
-    """Wait for the clock edge that has taken sample n in."""
-    while int(dut.sample_cnt.value) < n:
+    """Wait for the clock edge that has taken sample n in, for no more than four clocks a
+    sample still to come: a count that stands still fails the case."""
+    budget = 4 * (n - int(dut.sample_cnt.value)) + 1000
+    while (now := int(dut.sample_cnt.value)) < n:
+        assert budget > 0, f"waiting for sample {n}, the count stands at {now}"
+        budget -= 1
         await RisingEdge(dut.clk)
 
 
