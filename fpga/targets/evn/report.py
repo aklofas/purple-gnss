@@ -32,11 +32,13 @@ def problems(report: dict, log: str, pdc: str) -> list[str]:
 
 def line(report: dict, n_channels: str, kind: str) -> str:
     used = {k: v.get("used", 0) for k, v in report["utilization"].items()}
+    of = {k: v.get("available", 0) for k, v in report["utilization"].items()}
     dsp = sum(used.get(k, 0) for k in ("MULT18_CORE", "MULT18X36_CORE", "MULT36_CORE"))
     clk, sck = report["fmax"][CLK], report["fmax"][SCK]
     return (
-        f"N_CHANNELS={n_channels}{kind}: LUT4 {used.get('OXIDE_COMB', 0)}  "
-        f"FF {used.get('OXIDE_FF', 0)}  EBR {used.get('OXIDE_EBR', 0)}  DSP {dsp}  "
+        f"N_CHANNELS={n_channels}{kind}: LUT4 {used.get('OXIDE_COMB', 0)} of "
+        f"{of.get('OXIDE_COMB', 0)}  FF {used.get('OXIDE_FF', 0)}  "
+        f"EBR {used.get('OXIDE_EBR', 0)} of {of.get('OXIDE_EBR', 0)}  DSP {dsp}  "
         f"fmax {clk['achieved']:.1f} MHz on clk (constraint {clk['constraint']:.1f} MHz), "
         f"{sck['achieved']:.1f} MHz on spi_sck (constraint {sck['constraint']:.1f} MHz)"
     )

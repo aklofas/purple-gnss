@@ -57,10 +57,10 @@ J17 pins 1 and 2 (D10, D9) are the GPLL0 dedicated inputs and are left free.
 
 ### PLL settings
 
-With the open toolchain's defaults for the `PLL` primitive the GPLL did not lock on the board:
-LED0 stayed off and LED4 dark, so CLKOP was not running at all. With the settings below it
-locks: LED0 on and LED4 blinking at 1.6 to 1.8 Hz (34.9 to 40.1 MHz × 3 / 2^26); LED1 blinks
-either way, since the fabric runs from the oscillator.
+The open toolchain's defaults for the `PLL` primitive leave the GPLL powered down: LED0 off
+and LED4 dark, CLKOP not running. With the settings below it locks: LED0 on and LED4 blinking
+at 1.6 to 1.8 Hz (34.9 to 40.1 MHz × 3 / 2^26); LED1 blinks either way, since the fabric runs
+from the oscillator.
 
 | Setting | Default | `top.v` | Why |
 |---|---|---|---|
@@ -108,7 +108,8 @@ Join the grounds with two wires, not one (JP5 pins 25 and 20 to CN10 pins 17 and
 not join the two boards' 3.3 V supplies. On jumper wires, four lanes switching together put
 nanosecond pulses on chip select at the FPGA, more with a single ground wire and with the MCU's
 pins at their fastest drive setting; the slave ignores pulses shorter than a fabric clock, and
-with it the sequence below ran clean at every rate tried. A moderate drive setting on the MCU's
+with it the sequence below ran clean at every rate tried (4.27 to 21.3 MHz, and 32 MHz
+sampled late, with the build of register map 0x0300). A moderate drive setting on the MCU's
 data pins is still the better choice for this link. The slave releases every lane
 when it is not sending read data, so a read with the FPGA not loaded, or with a wire off,
 returns whatever the line floats to (zeros with the FPGA's pull-downs in place), never a

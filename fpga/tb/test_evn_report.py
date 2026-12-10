@@ -25,14 +25,15 @@ def run(sites=SITES, sck_mhz=25.0):
         f"Info: Constraining LVCMOS33 IO 'io_{i}' to pin {site} (bel X0/Y{i}/PIOA)\n"
         for i, site in enumerate(sites)
     )
-    return {"fmax": fmax, "utilization": {"OXIDE_COMB": {"used": 3270}}}, log
+    return {"fmax": fmax, "utilization": {"OXIDE_COMB": {"used": 3270, "available": 32256}}}, log
 
 
 def test_a_run_with_the_files_pins_and_clock_passes():
     assert len(SITES) == 16
     report, log = run()
     assert evn_report.problems(report, log, PDC) == []
-    assert evn_report.line(report, "1", "").startswith("N_CHANNELS=1: LUT4 3270  FF 0")
+    # the device's size beside the count: a percentage needs no figure from elsewhere
+    assert evn_report.line(report, "1", "").startswith("N_CHANNELS=1: LUT4 3270 of 32256  FF 0")
 
 
 def test_a_clock_constraint_that_did_not_bind_is_refused():

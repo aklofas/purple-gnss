@@ -11,14 +11,18 @@ fpga/
   targets/    one directory per board: top level, pin file, build script
 ```
 
+To run the benches, start at [Running the bench](#running-the-bench); to write firmware
+against the core, at [Register map](#register-map) and [SPI transaction](#spi-transaction);
+to build for a board, at its target's README.
+
 ## Boards
 
 | Target | Board | Notes |
 |---|---|---|
 | [`targets/evn`](targets/evn/README.md) | Lattice LIFCL-40-EVN | SPI (one or four data lanes) and the event input on the Raspberry Pi header, sample pins on a PMOD header, fabric clock from the internal oscillator, GPLL as a lock check |
 
-Synthesis of the `evn` target with Yosys, nextpnr-nexus and prjoxide (LIFCL-40, 31,680 LUT4,
-84 EBR):
+Synthesis of the `evn` target with Yosys, nextpnr-nexus and prjoxide (LIFCL-40: 32,256 logic
+cells as nextpnr counts them, each a LUT4 site, and 84 EBR):
 
 | Channels | LUT4 | FF | EBR | fmax, fabric clock | fmax, SCK | Bitstream (compressed) |
 |---|---|---|---|---|---|---|
@@ -27,7 +31,12 @@ Synthesis of the `evn` target with Yosys, nextpnr-nexus and prjoxide (LIFCL-40, 
 | 1, L5 / E5a (`build.sh 1 l5`) | 3,557 | 2,108 | 20 | 146.8 MHz | 274.9 MHz | 269 KB |
 | 8, L5 / E5a (`build.sh 8 l5`) | 14,696 | 9,395 | 34 | 113.0 MHz | 149.6 MHz | 517 KB |
 
-The playback RAM takes 18 EBR of that: a 32-bit word only fits the block's 512 × 36 geometry,
+The LUT4 column is nextpnr's count of logic cells in use, carry and wide-function cells
+included, the unit of the device's 32,256. The SCK column is its figure for the paths inside
+the SCK domain: it says nothing about the pads, the clock's way in from its pin or the timing
+at the master. LUT4 counts move by a few percent from one version of the tools to the next
+and with an unrelated small change (each build's `report.txt` names the versions); the
+flip-flop and EBR counts do not. The playback RAM takes 18 EBR of that: a 32-bit word only fits the block's 512 × 36 geometry,
 so 9,216 words need 18 blocks (packing 18 samples into 36-bit words would hold 165,888 samples
 in the same 18 blocks; 16 blocks hold 131,072 samples as 32-bit words). Each L1 C/A channel adds about 1,340 LUT4, 925
 flip-flops and one EBR (its code), several times the correlator alone: the per-channel control and measurement
@@ -63,8 +72,8 @@ it, so a gate run, `PYRX_CAPTURES=… PYRX_REQUIRE_CAPTURES=1 .venv/bin/pytest f
 pass by skipping them. That check comes first: with it set and a recording missing, the
 closed-loop runs fail too, whether or not `FPGA_SLOW` asks for them.
 The closed-loop RTL runs are skipped unless `FPGA_SLOW=1` is set as well; run them with
-`PYRX_CAPTURES=… FPGA_SLOW=1 SIM=verilator .venv/bin/pytest fpga/tb/test_loop.py` (two and a
-half minutes for L1 C/A, one for the L5 pilot). Lint: `verilator --lint-only -Wall fpga/rtl/*.v --top-module rx_spi` is clean,
+`PYRX_CAPTURES=… FPGA_SLOW=1 SIM=verilator .venv/bin/pytest fpga/tb/test_loop.py` (about two
+and a half minutes for L1 C/A and one for the L5 pilot). Lint: `verilator --lint-only -Wall fpga/rtl/*.v --top-module rx_spi` is clean,
 and so is the build for the pilot signals (add `-GCODE_LEN=10230 -GDATA_CODE=1`); the
 board top adds the Lattice primitives, see the target README.
 
@@ -78,7 +87,7 @@ build missing or older than its sources fails its cases and says so. A case that
 numbers logs its seed, and `COCOTB_RANDOM_SEED=N` with the same case repeats the run (cocotb
 derives each case's numbers from the seed and the case's name, so another case, or a copy of
 the bench under another module name, draws other numbers).
-The whole `fpga` run takes about fourteen minutes; the two channel cases on
+The whole `fpga` run takes about fifteen minutes; the two channel cases on
 200 ms of the L1 recording are 90 s each, the two on 100 ms of the L5 band recording 45 s each.
 
 ## Sample encoding and channel arithmetic
@@ -117,7 +126,7 @@ in integers; the model's `step` method is the definition and the cocotb benches 
 it exactly.
 
 1. The top three bits of the 32-bit carrier NCO select one of eight local-oscillator phases.
-   The oscillator is 3-level in each component: (cos, sin) runs through (2, 1), (1, 2),
+   Each component of the oscillator takes the values ±1 and ±2: (cos, sin) runs through (2, 1), (1, 2),
    (−1, 2), (−2, 1), (−2, −1), (−1, −2), (1, −2), (2, −1). The product of a ±1/±3 sample and
    a ±1/±2 oscillator value is one of ±1, ±2, ±3, ±6: a lookup, no multiplier. The in-phase
    mix is sample × cos, the quadrature mix is −sample × sin, the replica being exp(−j·phase)
@@ -150,7 +159,8 @@ it exactly.
    the first dump comes at the end of the code period then running and holds what was left over,
    so discard it, and every later dump follows it by the length written.
 
-The carrier step word is `round(f / f_sample × 2^32)` with `f` the IF plus Doppler
+The carrier step word is `round(f / f_sample × 2^32)` modulo 2^32 (a negative frequency is its
+two's complement) with `f` the IF plus Doppler
 (`fpgamodel.channel.nco_step`). The code step word is `round(chip rate / f_sample × 2^34)`,
 chips per sample with 34 fraction bits (`fpgamodel.channel.code_step`), so the chip index
 advances at most once per sample and the sample rate only has to exceed the chip rate: L1 C/A
@@ -211,7 +221,7 @@ Channel k at `0x1000 + k·0x100` (up to 16 channels):
 | 0x06 | `CODE_PHASE_FRAC` | W | bits 31:0 of the code phase's 34-bit chip fraction; written only while disabled |
 | 0x07 | `CODE_CHIP` | W | the code phase in quarter chips, 0 to 4·`CODE_LEN` − 1 (4091 for L1 C/A): the chip index of the prompt tap times four, plus the top two bits of the chip fraction; written only while disabled; a value past the end is ignored |
 | 0x08 | `SPACING_Q` | RW | early/late offset in quarter chips, 1 or 2 (reset 1; 0 and 3 act as 1 and read back as written) |
-| 0x09 | `CODE_WR_ADDR` | RW | code word address, 10 bits: bits 8:0 the word index in a code (0..31 for 1023 chips, 0..319 for 10,230), bit 9 (0x200) selects the data code's memory. Each `CODE_WR_DATA` write that is taken adds 1 to all ten bits: from 0x1FF the address goes on into the data code's memory, and from 0x3FF back to word 0, so write it before each code |
+| 0x09 | `CODE_WR_ADDR` | RW | code word address, 10 bits: bits 8:0 the word index in a code (0..31 for 1023 chips, 0..319 for 10,230), bit 9 (0x200, `fpgamodel.regmap.CODE_WR_DATA_CODE`) selects the data code's memory. Each `CODE_WR_DATA` write that is taken adds 1 to all ten bits: from 0x1FF the address goes on into the data code's memory, and from 0x3FF back to word 0, so write it before each code |
 | 0x0A | `CODE_WR_DATA` | W | 32 chips, bit i = chip 32·index+i, set = chip value −1 (chip 0 is the first chip of the code's period, the first one a signal definition lists: Galileo E5a-I code 1, listed as 3CEA9D… in hexadecimal, has 0xB9573C in bits 23:0 of word 0); auto-increments `CODE_WR_ADDR`; burst it with a fixed address (command bit 6 = 0). Taken only while the channel is disabled: a write to an enabled channel changes nothing, the address included. A write to a word the build does not have (an index past the code's last word, or the data code in a build without one) is dropped, the address still advancing |
 | 0x0B | `EPOCH` | R | dumps so far, counted when the dump lands two clocks after its last sample |
 | 0x0C | `DUMP_MISSED` | R | dumps that landed while the pending bit was still set (16 bits; wraps to 0, so compare two reads modulo 2^16) |
@@ -339,13 +349,10 @@ or a board pulls them to a level. Its outputs change on the falling edge of SCK.
 
 A frame ends when CS has stayed high over three fabric clock edges in a row, not on the CS edge
 itself, so a high pulse on CS shorter than a fabric clock period inside a frame does not end
-it. That matters on real wiring: with four lanes switching at once over a poor ground return,
-CS at the slave's pin shows such pulses, and a slave that ended the frame on each of them lost
-most of every long burst on a jumper-wire bench. CS falling clears that count of edges at
-once, without the fabric clock, and both clock domains take the frame end from it. Two cases
-depend on that: a pulse in a frame's first fabric clocks, which a reset still armed from the
-frame before would take for that frame's end, and pulses that fall on one fabric clock edge
-after another, which a slave that only samples CS on those edges takes for CS held high. SCK
+it: with four lanes switching at once over a poor ground return, CS at the slave's pin shows
+such pulses. CS falling clears that count of edges at once, without the fabric clock, and both
+clock domains take the frame end from it, so the rule holds for a pulse in a frame's first
+fabric clocks and for pulses that fall on one fabric clock edge after another as well. SCK
 has no such protection, being the clock.
 
 The frame logic is clocked by SCK itself and crosses to the fabric clock through two small
@@ -354,8 +361,8 @@ a read: it has the eight dummy clocks to arrive, of which the way there and back
 five fabric clocks and two SCK clocks, so six SCK periods must exceed five fabric clock
 periods plus the routing and setup of the two crossings (about 3 ns in the EVN builds). The
 rated SCK is 25 MHz, well inside that at any fabric clock a board has (34.9 MHz at the slowest
-on the EVN: 240 ns against 143 ns); in simulation the first word is in time at every phase for SCK up to
-1.1 times the fabric clock, and at 40 MHz against 34.9 MHz every word of a long burst was
+on the EVN: 240 ns against 143 ns); in simulation the first word was in time at each of 150 random phases for
+SCK up to 1.1 times the fabric clock, and at 40 MHz against 34.9 MHz every word of a long burst was
 right. A read that outruns its data returns zeros from the missing word on and is counted in
 `LINK_STATUS`. Later words have a whole word time to arrive. Writes are taken at one word per
 fabric clock, far faster than a link can send them; if the fabric clock stalls and a word finds
@@ -395,9 +402,10 @@ repeat blindly: whichever part of one the slave sees is the whole read or a fram
 and counts.
 
 On the EVN, wired to a NUCLEO-H723ZG's OCTOSPI with 20 cm jumper wires, the board sequence
-returned the model's dumps on one lane and on four at 4.27, 16 and 21.3 MHz, and at 32 MHz
-with the master sampling half a clock late, on one channel and on the first and last of
-twelve. Read data changed 14 to 18 ns after the falling edge of SCK, measured at the master's
+returned the model's dumps on four lanes at 4.27, 16 and 21.3 MHz and at 32 MHz with the
+master sampling half a clock late, on one lane at 4.27 and 21.3 MHz, and on the first and
+last channel of a twelve-channel build at 21.3 MHz on four lanes. Those runs were of the
+build with register map 0x0300. Read data changed 14 to 18 ns after the falling edge of SCK, measured at the master's
 end of the wires, so a master that samples on the next rising edge needs SCK low for that long
 plus its own setup time: above about 20 MHz, sample half a clock late (the OCTOSPI's SSHIFT).
 
@@ -447,7 +455,7 @@ second after it is a transient that says nothing about tracking.
 | Loop around | Doppler compared with pyrx's | Doppler, RMS difference | Code-period start, largest difference |
 |---|---|---|---|
 | the model (`fpga/model/tests/test_loop.py`) | the loop's own value, `Tracker.doppler` | 0.072 Hz | 0.0005 chips |
-| the RTL over SPI (`fpga/tb/test_loop.py`, `FPGA_SLOW=1 SIM=verilator`, 2 min) | the value the carrier step word written after each dump implies (one step is 0.0056 Hz at 24 Msps) | 0.072 Hz | 0.0005 chips |
+| the RTL over SPI (`fpga/tb/test_loop.py`, `FPGA_SLOW=1 SIM=verilator`, two and a half minutes) | the value the carrier step word written after each dump implies (one step is 0.0056 Hz at 24 Msps) | 0.072 Hz | 0.0005 chips |
 
 Both rows were measured with the integrator hold in the loop. Bounds: 0.1 Hz RMS and 0.001
 chips, set from measured failures (a PLL gain of twice or half
@@ -463,7 +471,8 @@ agree to the digit.
 E5a) in its steady state, on a channel that dumps every 1 ms code period. Per dump, in pyrx's
 order: the prompt goes into the hold's power window; the prompt with the epoch's secondary
 chip removed adds to a coherent sum of 20 ms, on which pyrx's carrier loop runs
-(`CarrierLoop.update_coherent`, which coasts on a sum that carries no signal); the early and
+(`CarrierLoop.update_coherent`, which coasts on a sum that carries no signal: one whose
+coherence is below `pyrx.tracking.COAST_COHERENCE`, 0.20); the early and
 late magnitudes move the code rate every 10 ms through pyrx's DLL discriminator. The calls
 are pyrx's own. C/N0, the loss rule and the three differences above (the DLL as a rate offset,
 the step words one period late, C/N0 from the prompt's moments) are the L1 tracker's, and the
