@@ -269,6 +269,10 @@ module spi_slave (
         ovr_s1 <= ovr_gray; ovr_s2 <= ovr_s1;
         und_s1 <= und_gray; und_s2 <= und_s1;
         if (rst) begin
+            // the counts on the SCK side are cleared now too: what is on its way here from
+            // before the reset would be taken for new events against a cleared `*_seen`
+            bad_s1 <= 8'd0; bad_s2 <= 8'd0; ovr_s1 <= 8'd0; ovr_s2 <= 8'd0;
+            und_s1 <= 8'd0; und_s2 <= 8'd0;
             bad_seen <= 8'd0; ovr_seen <= 8'd0; und_seen <= 8'd0;
             bad_frames <= 16'd0; overruns <= 8'd0; underruns <= 8'd0;
         end else begin

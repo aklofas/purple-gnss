@@ -576,6 +576,28 @@ async def soft_reset_clears_link_status(dut):
 
 
 @cocotb.test()
+async def hard_reset_of_one_fabric_clock_clears_link_status(dut):
+    # a reset that is high over a single fabric clock edge clears the counts as a long one
+    # does: the SCK side's event counts are cleared at once, and the value of them still on
+    # its way into the fabric domain must not be added to the cleared sums a second time
+    spi = await start(dut)
+    for edges in (1, 2):
+        await spi.raw_frame(bytes([0x80, 0x00, R.MEAS_PERIOD, 0, 0, 0, 1]))  # rejected
+        hasty = SpiMaster(dut, 2.0, False)
+        await hasty.read_words(R.MEAS_PERIOD, 1, increment=False)  # an underrun
+        assert await link_status(spi) == (1, 0, 1), edges
+        await RisingEdge(dut.clk)
+        await Timer(2, unit="ns")
+        dut.rst.value = 1
+        for _ in range(edges):
+            await RisingEdge(dut.clk)
+        await Timer(2, unit="ns")
+        dut.rst.value = 0
+        await ClockCycles(dut.clk, 10)
+        assert await link_status(spi) == (0, 0, 0), edges
+
+
+@cocotb.test()
 async def aborted_header_and_read_leave_no_trace(dut):
     spi = await start(dut)
     await spi.write_words(R.MEAS_PERIOD, [11, 22, 34, 44])
