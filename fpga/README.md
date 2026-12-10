@@ -22,22 +22,22 @@ Synthesis of the `evn` target with Yosys, nextpnr-nexus and prjoxide (LIFCL-40, 
 
 | Channels | LUT4 | FF | EBR | fmax, fabric clock | fmax, SCK | Bitstream (compressed) |
 |---|---|---|---|---|---|---|
-| 1, L1 C/A (`build.sh`) | 3,315 | 1,986 | 19 | 148.0 MHz | 241.3 MHz | 264 KB |
-| 12, L1 C/A (`build.sh 12`) | 18,446 | 12,161 | 30 | 88.3 MHz | 154.4 MHz | 572 KB |
-| 1, L5 / E5a (`build.sh 1 l5`) | 3,537 | 2,107 | 20 | 136.8 MHz | 249.2 MHz | 270 KB |
-| 8, L5 / E5a (`build.sh 8 l5`) | 14,688 | 9,394 | 34 | 108.2 MHz | 165.5 MHz | 517 KB |
+| 1, L1 C/A (`build.sh`) | 3,278 | 1,990 | 19 | 153.1 MHz | 250.3 MHz | 261 KB |
+| 12, L1 C/A (`build.sh 12`) | 18,385 | 12,165 | 30 | 100.3 MHz | 162.0 MHz | 571 KB |
+| 1, L5 / E5a (`build.sh 1 l5`) | 3,560 | 2,111 | 20 | 144.1 MHz | 241.0 MHz | 269 KB |
+| 8, L5 / E5a (`build.sh 8 l5`) | 14,417 | 9,398 | 34 | 105.8 MHz | 190.8 MHz | 516 KB |
 
 The playback RAM takes 18 EBR of that: a 32-bit word only fits the block's 512 × 36 geometry,
 so 9,216 words need 18 blocks (packing 18 samples into 36-bit words would hold 165,888 samples
-in the same 18 blocks; 16 blocks hold 131,072 samples as 32-bit words). Each L1 C/A channel adds about 1,380 LUT4, 925
+in the same 18 blocks; 16 blocks hold 131,072 samples as 32-bit words). Each L1 C/A channel adds about 1,370 LUT4, 925
 flip-flops and one EBR (its code), several times the correlator alone: the per-channel control and measurement
 registers (step, phase, latch and first-sample words) and the readback mux of the dump and
 latch words are most of it. Holding the phase words only in the channel's NCOs (the stored copies
 serve the three-way reload) is the remaining trim when channel count matters.
 A channel for GPS L5 or Galileo E5a, with 10,230-chip codes, the data code and its two sums,
-adds about 1,590 LUT4, 1,040 flip-flops and two EBR (one per code): a sixth more logic than
+adds about 1,550 LUT4, 1,040 flip-flops and two EBR (one per code): an eighth more logic than
 an L1 C/A channel ((8 channels − 1 channel) / 7 against (12 − 1) / 11). Eight of them take
-46 % of the device's LUT4 with the fabric clock at 108 MHz.
+46 % of the device's LUT4 with the fabric clock at 106 MHz.
 The fabric clock on the EVN is 37.5 MHz; the target design's is 38.4 MHz. The SPI slave's frame
 logic is a second clock domain, clocked by SCK and constrained at its rated 25 MHz.
 
