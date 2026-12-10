@@ -18,7 +18,7 @@ A receiver that starts cold knows nothing: which satellites are overhead, where 
 
 **Which satellite.** Each satellite has its own code, identified by its PRN number, so the receiver tries each code in turn. For GPS L1 there are 32 to try.
 
-**Code phase.** For L1 C/A, the received code is a pattern that repeats every 1 ms; Galileo E1's primary code repeats every 4 ms, so acquisition searches a longer period. Its code phase is where in that pattern the signal is at a given sample. The receiver's copy has to line up with it to within about half a chip, roughly 500 nanoseconds, for a match to stand out; one chip away the match fades to nothing. A period holds 1023 chips, so testing two positions per chip means about 2000 alignments.
+**Code phase.** For L1 C/A, the received code is a pattern that repeats every 1 ms; Galileo E1's primary code repeats every 4 ms, so acquisition searches a longer period. Its code phase is where in that pattern the signal is at a given sample. The receiver's copy has to line up with it to within about half a chip, roughly 500 nanoseconds, for a match to stand out; one chip away the match fades to nothing. An L1 C/A period holds 1023 chips, so testing two positions per chip means about 2000 alignments; E1's 4092 chips take four times as many.
 
 **Doppler.** The satellites move at nearly 4 km/s. The part of that motion along the line of sight shifts the received frequency by up to about 5 kHz for a user standing still, the Doppler shift, and the receiver's own oscillator error adds a few kHz more. The search has to get the frequency roughly right too, for a reason the next section makes clear.
 
@@ -34,11 +34,11 @@ $$
 
 The trial frequency is where the carrier sits in the samples, so on samples at an intermediate frequency it is that frequency plus the trial Doppler, $f = f_{\rm IF} + f_D$. The complex exponential strips the carrier off. Its result is a complex number because the receiver does not yet know the carrier's phase, so the search uses the power $\lvert R \rvert^2$, which does not depend on that phase. Adding samples up in phase like this over one period is called coherent integration, and 1 ms of it lifts a satellite that sits far below the noise in any single sample to a clear peak.
 
-The frequency matters because a mismatch makes the products rotate. With the trial frequency 1 kHz off, the phase of the products turns through a full cycle during the 1 ms sum and the sum cancels entirely; at 500 Hz off, about 4 dB is lost. The frequency range is therefore searched in steps of 500 Hz, the Doppler bins, so that no satellite is ever more than 250 Hz from a bin's center. Covering ±5 kHz plus the oscillator error takes 20 to 40 bins.
+The frequency matters because a mismatch makes the products rotate. With the trial frequency 1 kHz off, the phase of the products turns through a full cycle during the 1 ms sum and the sum cancels entirely; at 500 Hz off, about 4 dB is lost. The frequency range is therefore searched in steps of 500 Hz, the Doppler bins, so that no satellite is ever more than 250 Hz from a bin's center. Covering ±5 kHz plus the oscillator error takes 20 to 40 bins. A longer sum needs proportionally finer steps: 125 Hz for a 4 ms sum over E1's code.
 
 ## The search grid
 
-The search space for one satellite is a grid of roughly 2000 code phases by 30 Doppler bins, about 60,000 cells, each a full 1 ms correlation. Done one cell at a time on the hardware of the 1990s, that took minutes.
+The search space for one L1 C/A satellite is a grid of roughly 2000 code phases by 30 Doppler bins, about 60,000 cells, each a full 1 ms correlation. Done one cell at a time on the hardware of the 1990s, that took minutes.
 
 ```text
                  Doppler bins (Hz)
@@ -68,7 +68,7 @@ To reach weaker signals the receiver adds the powers of several consecutive 1 ms
 
 ## From cold to warm
 
-A cold start searches the whole grid for every satellite, and after the search it still waits 30 s or more for each satellite's ephemeris to arrive. A warm start uses what the receiver already has: a rough position, the time, and an almanac, a coarse orbit description for the whole constellation stored from the last run. From those it predicts which satellites are up and their Doppler to within a bin or two, and searches only there. The search then takes well under a second, though the first fix still waits for each satellite's own orbit description, its ephemeris, to arrive, as the [navigation message](06-navigation-message.md) page explains. A hot start also kept the ephemerides from a run within the last few hours, skips that wait as well, and is the one that fixes in a second. All three are bookkeeping on top of the same search; the time each takes to produce a position is the time to first fix, TTFF.
+A cold start searches the whole grid for every satellite, and after the search it still waits 18 to 36 s for each satellite's ephemeris to arrive. A warm start uses what the receiver already has: a rough position, the time, and an almanac, a coarse orbit description for the whole constellation stored from the last run. From those it predicts which satellites are up and their Doppler to within a bin or two, and searches only there. The search then takes well under a second, though the first fix still waits for each satellite's own orbit description, its ephemeris, to arrive, as the [navigation message](06-navigation-message.md) page explains. A hot start also kept the ephemerides from a run within the last few hours, skips that wait as well, and is the one that fixes in a second. All three are bookkeeping on top of the same search; the time each takes to produce a position is the time to first fix, TTFF.
 
 Once a satellite is acquired, its coarse code phase and Doppler are handed to a tracking channel, the subject of the next page. Acquisition moves on to the next PRN, and in a running receiver keeps cycling through the satellites that are not yet tracked, so that ones rising over the horizon are picked up.
 

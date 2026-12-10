@@ -1100,7 +1100,7 @@ the day's mean position at USUD within 5 m of the station's published coordinate
 
 ## Observables
 
-Every tracking epoch integrates one code period, so once a subframe has tagged one
+Every L1 C/A tracking epoch integrates one code period, so once a subframe has tagged one
 epoch with its GPS time, the code start of epoch k was transmitted at
 `tow + (k - epoch) * 1 ms` for every epoch of the channel. The receiver clock is
 set once per recording: sample 0 is given the GPS time of the latest transmit time
