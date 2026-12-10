@@ -3,11 +3,14 @@
 //
 // evt_in passes a two-flop synchronizer; the chosen edge (rising, or falling with `falling`
 // set) seen while `enable` is high latches sample_cnt as it stands on that clock, which is the
-// index of the sample then going in, and increments seq: the stamp is the sample two clocks
-// after the pin changed. An edge that arrives before 16 valid samples have gone in since the
-// last stamp is dropped and counted in `missed`, so the stamp holds still long enough to be
-// read as seq, stamp, seq. The pin is followed while disabled too, so enabling with the pin
-// already at its active level stamps nothing.
+// index of the sample then going in (of the next one to come, on a clock without a sample),
+// and increments seq: the stamp is the sample two to three clocks after the pin changed,
+// by where in a clock period it did. The first edge seen takes the stamp: nothing debounces
+// the pin. An edge that arrives before 16 valid samples have gone in since the last stamp is
+// dropped and counted in `missed`. That spacing is shorter than a read of the stamp, so a
+// reader brackets the stamp words with seq and reads again when it moved. The pin is
+// followed while disabled too, so enabling with the pin already at its active level stamps
+// nothing.
 module event_stamp (
     input  wire        clk,
     input  wire        rst,

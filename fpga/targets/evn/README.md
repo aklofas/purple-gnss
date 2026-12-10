@@ -174,17 +174,18 @@ else ([SPI transaction](../../README.md#spi-transaction)).
    `CODE_WR_DATA` (0x100A) as two bursts of 16, reading `CODE_WR_ADDR` between them (expect
    16); `PB_ADDR` (0x0100) = 0 and the 4,500 sample words (`fpgamodel.quantize.pack_words`) to
    `PB_DATA` (0x0101), then read `PB_ADDR` (expect 4500); both data bursts use a fixed address
-   (command bit 6 = 0), and the read-backs show the link delivered every word. Then
+   (command bit 6 = 0), and the read-backs show how many words the link delivered. Then
    `CARR_STEP`, `CODE_STEP`, `CARR_PHASE` = 0, `CODE_PHASE_FRAC`, `CODE_CHIP` (0x1003 to
    0x1007); `CH_CTRL` (0x1000) = 1; `CTRL` = 5 (enable, playback source); `PLAYBACK_LEN` =
    72000 (samples); and `PLAYBACK_CTRL` = 1 last, since playback runs from that write.
-4. Poll `DUMP_PENDING` or watch DUMP_IRQ; read eight words (`N_SUMS` + 2 of this L1 C/A build) from 0x100F in one auto-increment
+4. Poll `DUMP_PENDING` or watch DUMP_IRQ, and whenever bit 0 is set read eight words (`N_SUMS` + 2 of this L1 C/A build) from 0x100F in one auto-increment
    burst: `EPOCH`, the signed 32-bit sums `IE..QL` and `EPOCH` again. If the two `EPOCH`
    words differ, a dump landed during the read, so discard what was read and read again
    without clearing. Otherwise write `DUMP_CLEAR` = 1 and read `EPOCH` (0x100B): if that
    changed, keep the dump and read again at once. Playback runs one sample per fabric clock, so a dump arrives
-   about every 0.64 ms. When `STATUS` bit 2 (done) is set and nothing
-   is pending, `DUMP_MISSED` (0x100C) must read 0 and `SAMPLE_CNT_LO` 72000 (a new run does
+   about every 0.64 ms. When `STATUS` bit 2 (done) is set, read `DUMP_PENDING` once more
+   (the last dump lands a few clocks after the last sample); when that shows nothing
+   pending, `DUMP_MISSED` (0x100C) must read 0 and `SAMPLE_CNT_LO` 72000 (a new run does
    not clear the count: soft-reset first if anything ran before, a previous playback run or
    the pins source).
 5. Run `fpgamodel.channel.Channel` on the same code words and 2-bit samples with the same steps and phase

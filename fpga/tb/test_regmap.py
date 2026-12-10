@@ -85,13 +85,17 @@ def _readme_tables() -> list[dict[str, str]]:
     """The register tables of the README's map section in order: {offset cell: name cell}."""
     section = README.split("\n## Register map\n")[1].split("\n## ")[0]
     tables: list[dict[str, str]] = []
+    before = ""
     for line in section.splitlines():
         cells = [cell.strip() for cell in line.split("|")]
         if cells[1:3] == ["Offset", "Name"]:
             tables.append({})
-        elif len(cells) > 3 and tables and not set(cells[1]) <= set("-"):
+        elif line.startswith("|") and not set(cells[1]) <= set("-"):
+            # a row behind a blank line is outside the table and renders as plain text
+            assert before.startswith("|"), line[:40]
             assert cells[1] not in tables[-1], cells[1]
             tables[-1][cells[1]] = cells[2]
+        before = line
     return tables
 
 

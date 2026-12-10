@@ -40,7 +40,7 @@ module channel #(
     parameter CODE_LEN = 1023,
     parameter CODE_AW  = ($clog2(CODE_LEN) > 6) ? $clog2(CODE_LEN) : 6,  // chip index width, at least
                                                                          // one 32-chip word's worth
-    parameter ACC_W    = 25,                 // 20 code periods of full-scale input do not wrap
+    parameter ACC_W    = 25,                 // holds a dump of 2,796,202 full-scale samples
     parameter DATA_CODE = 0                  // 1: a second code with its prompt sums
 ) (
     input  wire        clk,
