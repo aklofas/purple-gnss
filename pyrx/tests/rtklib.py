@@ -9,7 +9,8 @@ import numpy as np
 from conftest import skip_or_fail
 
 # RTKLIB single-point mode with the models pyrx applies: GPS only, 15 deg mask, Klobuchar
-# from the navigation file, Saastamoinen; ECEF output with the time as week and seconds
+# from the navigation file, Saastamoinen; ECEF output with the time as week and seconds.
+# The status file with its residuals is asked for on the command line (`-y 2`)
 SINGLE_CONF = """\
 pos1-posmode=single
 pos1-elmask=15
@@ -21,7 +22,6 @@ out-solformat=xyz
 out-outhead=on
 out-timesys=gpst
 out-timeform=tow
-out-outstat=residual
 """
 
 
@@ -166,7 +166,6 @@ out-solformat=xyz
 out-outhead=on
 out-timesys=gpst
 out-timeform=tow
-out-outstat=residual
 ant1-antdelu={rover_up}
 ant2-postype=xyz
 ant2-pos1={base_x}
@@ -235,6 +234,36 @@ def _direction(soltype: str) -> str:
     return soltype
 
 
+_SYSTEMS = (1, 8, 9).__contains__  # GPS, Galileo, both
+
+
+def _mode(mode: str) -> str:
+    """`mode` if it is one the runners accept. RTKLIB keeps its default, single-point, on a
+    value it does not know, with exit status 0, and takes the beginning of a name for the
+    name (`s` is single)."""
+    if mode not in ("kinematic", "static"):
+        raise ValueError(f"pos1-posmode={mode}: the runners accept kinematic or static")
+    return mode
+
+
+def _whole(name: str, value, allowed) -> int:
+    """`value` if it is a whole number that `allowed` passes: RTKLIB reads these options
+    with atoi, which makes a number of anything, and a `pos1-navsys` of 0 runs GPS and
+    GLONASS."""
+    if type(value) is not int or not allowed(value):
+        raise ValueError(f"{name}={value}: not a value the runners accept")
+    return value
+
+
+def up_offset(delta_enu) -> float:
+    """The height of an antenna above its marker, for a station whose east and north
+    offsets are zero: the runners hand RTKLIB the up offset alone."""
+    east, north, up = delta_enu
+    if east != 0.0 or north != 0.0:
+        raise ValueError(f"antenna {east} m east, {north} m north: the runners take up alone")
+    return float(up)
+
+
 def rnx2rtkp_rtk(
     rover, base, nav, out_dir, base_xyz, base_up, rover_up, mode="kinematic", freq="l1+2",
     navsys=1, ts=None, te=None, soltype="forward", arlockcnt=0,
@@ -243,11 +272,13 @@ def rnx2rtkp_rtk(
 
     `soltype` forward or backward (the filter's direction), `arlockcnt` the updates a
     restarted ambiguity waits before the integer search. `freq` is `l1`, `l1+2` or `l1+2+3`
-    (RTKLIB's frequency slots: the second is L2 and E5b, the third L5 and E5a)."""
+    (RTKLIB's frequency slots: the second is L2 and E5b, the third L5 and E5a), `mode`
+    kinematic or static, `navsys` 1 (GPS), 8 (Galileo) or 9 (both)."""
     conf = RTK_CONF.format(
-        mode=mode, freq=_frequencies(freq), navsys=navsys, rover_up=rover_up, base_up=base_up,
+        mode=_mode(mode), freq=_frequencies(freq), navsys=_whole("pos1-navsys", navsys, _SYSTEMS),
+        rover_up=rover_up, base_up=base_up,
         base_x=base_xyz[0], base_y=base_xyz[1], base_z=base_xyz[2], soltype=_direction(soltype),
-        arlockcnt=arlockcnt,
+        arlockcnt=_whole("pos2-arlockcnt", arlockcnt, lambda n: n >= 0),
     )  # fmt: skip
     return _rtk_run(rover, base, nav, out_dir, conf, "fix", ts, te)
 
@@ -260,7 +291,8 @@ def rnx2rtkp_ttff(
     Each window runs from its start to `length_s` after it, both ends included.
     """
     conf = RTK_CONF.format(
-        mode=mode, freq=_frequencies(freq), navsys=navsys, rover_up=rover_up, base_up=base_up,
+        mode=_mode(mode), freq=_frequencies(freq), navsys=_whole("pos1-navsys", navsys, _SYSTEMS),
+        rover_up=rover_up, base_up=base_up,
         base_x=base_xyz[0], base_y=base_xyz[1], base_z=base_xyz[2], soltype="forward",
         arlockcnt=0,
     )  # fmt: skip

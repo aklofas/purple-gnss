@@ -7,7 +7,7 @@ from datetime import datetime
 import numpy as np
 import pytest
 from conftest import capture_file
-from rtklib import rnx2rtkp_rtk, rnx2rtkp_ttff
+from rtklib import rnx2rtkp_rtk, rnx2rtkp_ttff, up_offset
 
 from pyrx.gpstime import C_LIGHT
 from pyrx.models import Station, geometric_range
@@ -81,9 +81,10 @@ def test_rtk_matches_rtklib_and_the_marker(captures, tmp_path, pair, mode, signa
     rover, base, ephs, hb, hr = _load(captures, pair, signals)
     station = Station(np.array(base_xyz), hb.delta_enu)
     fixes = solve_rtk(rover, base, ephs, station, hr.delta_enu, RtkOptions(mode=mode))
+    ups = up_offset(hb.delta_enu), up_offset(hr.delta_enu)
     ref = rnx2rtkp_rtk(
         capture_file(captures, rover_name), capture_file(captures, base_name), capture_file(captures, NAV),
-        tmp_path / "rtk", base_xyz, hb.delta_enu[2], hr.delta_enu[2], mode, freq, 1, ts=TS, te=TE,
+        tmp_path / "rtk", base_xyz, *ups, mode, freq, 1, ts=TS, te=TE,
     )  # fmt: skip
     fixed = [f for f in fixes if f.status == "fix"]
     ref_fixed = {k: v for k, v in ref.items() if v["q"] == 1}
@@ -122,9 +123,10 @@ def test_time_to_first_fix(captures, tmp_path, pair, signals, freq):
         bas = [o for o in base if t0 - 30.0 <= o.tow < t0 + 1800.0]
         fixes = solve_rtk(rov, bas, ephs, station, hr.delta_enu)
         ours.append(next((f.tow for f in fixes if f.status == "fix"), None))
+    ups = up_offset(hb.delta_enu), up_offset(hr.delta_enu)
     theirs = rnx2rtkp_ttff(
         capture_file(captures, rover_name), capture_file(captures, base_name), capture_file(captures, NAV),
-        tmp_path / "ttff", base_xyz, hb.delta_enu[2], hr.delta_enu[2], "kinematic", freq, 1,
+        tmp_path / "ttff", base_xyz, *ups, "kinematic", freq, 1,
         [f"2021/12/26 {int(t0) // 3600:02d}:{int(t0) % 3600 // 60:02d}:00" for t0 in starts], 1770,
     )  # fmt: skip
     # time to first fix in elapsed epochs from the restart, the first epoch counting as 1;
@@ -143,9 +145,10 @@ def test_rtk_multi_gnss_matches_rtklib(captures, tmp_path):
     rover, base, ephs, hb, hr = _load(captures, "MATE", signals)
     assert any(e.system == "E" for e in ephs)
     fixes = solve_rtk(rover, base, ephs, Station(np.array(base_xyz), hb.delta_enu), hr.delta_enu)
+    ups = up_offset(hb.delta_enu), up_offset(hr.delta_enu)
     ref = rnx2rtkp_rtk(
         capture_file(captures, rover_name), capture_file(captures, base_name), capture_file(captures, NAV),
-        tmp_path / "rtk", base_xyz, hb.delta_enu[2], hr.delta_enu[2], "kinematic", "l1+2+3", 9, ts=TS, te=TE,
+        tmp_path / "rtk", base_xyz, *ups, "kinematic", "l1+2+3", 9, ts=TS, te=TE,
     )  # fmt: skip
     fixed = [f for f in fixes if f.status == "fix"]
     ref_fixed = {k: v for k, v in ref.items() if v["q"] == 1}
@@ -253,9 +256,10 @@ def test_lock_count_matches_rtklib_on_a_station_pair(captures, tmp_path, signals
     rover, base, ephs, hb, hr = _load(captures, "MATE", signals)
     station = Station(np.array(base_xyz), hb.delta_enu)
     fixes = solve_rtk(rover, base, ephs, station, hr.delta_enu, RtkOptions(min_lock=5))
+    ups = up_offset(hb.delta_enu), up_offset(hr.delta_enu)
     ref = rnx2rtkp_rtk(
         capture_file(captures, rover_name), capture_file(captures, base_name), capture_file(captures, NAV),
-        tmp_path / "rtk", base_xyz, hb.delta_enu[2], hr.delta_enu[2], "kinematic", freq, 1, ts=TS, te=TE,
+        tmp_path / "rtk", base_xyz, *ups, "kinematic", freq, 1, ts=TS, te=TE,
         arlockcnt=5,
     )  # fmt: skip
     assert _same_as_rtklib(fixes, ref) >= 700
@@ -643,7 +647,7 @@ def test_rtklib_reads_the_galileo_and_l5_observations_of_the_parked_car(captures
     hb = read_rinex_header(base)
     ref = rnx2rtkp_rtk(
         rover, base, capture_file(captures, PUBLIC_NAV), tmp_path / "rtk", hb.position,
-        hb.delta_enu[2], 0.0, "kinematic", "l1+2+3", 9,
+        up_offset(hb.delta_enu), 0.0, "kinematic", "l1+2+3", 9,
     )  # fmt: skip
     assert len(ref) > 280
     status = (tmp_path / "rtk" / "fix.pos.stat").read_text().splitlines()
@@ -679,3 +683,37 @@ def test_the_reference_runner_turns_away_a_direction_rtklib_would_ignore(tmp_pat
     args = ("r.obs", "b.obs", "n.nav", tmp_path, (0.0, 0.0, 0.0), 0.0, 0.0)
     with pytest.raises(ValueError, match="pos1-soltype=backwards"):
         rnx2rtkp_rtk(*args, soltype="backwards")
+
+
+@pytest.mark.parametrize("runner", [rnx2rtkp_rtk, rnx2rtkp_ttff])
+@pytest.mark.parametrize(
+    ("mode", "navsys", "said"),
+    [
+        ("kinematc", 1, "pos1-posmode=kinematc"),  # RTKLIB would run single-point
+        ("s", 1, "pos1-posmode=s"),  # the beginning of "single" and of "static"
+        ("kinematic", 0, "pos1-navsys=0"),  # GPS and GLONASS
+        ("kinematic", "1+8", "pos1-navsys=1[+]8"),  # atoi reads 1
+        ("static", 9.0, "pos1-navsys=9.0"),
+    ],
+)
+def test_reference_runners_turn_away_a_mode_or_systems_rtklib_would_misread(
+    runner, mode, navsys, said, tmp_path
+):
+    args = ("r.obs", "b.obs", "n.nav", tmp_path, (0.0, 0.0, 0.0), 0.0, 0.0, mode, "l1", navsys)
+    with pytest.raises(ValueError, match=said):
+        runner(*args, [], 0) if runner is rnx2rtkp_ttff else runner(*args)
+
+
+@pytest.mark.parametrize("count", [-1, "5", 2.5, True])
+def test_the_reference_runner_turns_away_a_lock_count_that_is_no_count(count, tmp_path):
+    args = ("r.obs", "b.obs", "n.nav", tmp_path, (0.0, 0.0, 0.0), 0.0, 0.0)
+    with pytest.raises(ValueError, match="pos2-arlockcnt"):
+        rnx2rtkp_rtk(*args, arlockcnt=count)
+
+
+def test_the_reference_runner_takes_an_antenna_offset_that_is_up_alone():
+    # RTKLIB is handed the up offset alone, so a station with another has no reference run
+    assert up_offset(np.array([0.0, 0.0, 1.053])) == 1.053
+    for delta in ([0.01, 0.0, 1.0], [0.0, -0.02, 1.0]):
+        with pytest.raises(ValueError, match="up alone"):
+            up_offset(np.array(delta))
