@@ -291,15 +291,16 @@ The slave drives lane 1, or all four in a four-lane read, only while it sends re
 every other time, and whenever CS is high, all four lanes are high impedance, so a top level
 or a board pulls them to a level. Its outputs change on the falling edge of SCK.
 
-A frame ends when CS has stayed high over four fabric clock edges in a row, not on the CS edge
+A frame ends when CS has stayed high over three fabric clock edges in a row, not on the CS edge
 itself, so a high pulse on CS shorter than a fabric clock period inside a frame does not end
 it. That matters on real wiring: with four lanes switching at once over a poor ground return,
 CS at the slave's pin shows such pulses, and a slave that ended the frame on each of them lost
 most of every long burst on a jumper-wire bench. CS falling clears that count of edges at
-once, without the fabric clock, so the rule holds from a frame's first SCK clock on: a reset
-that stayed armed until the fabric clock had seen CS low took a pulse in the first three
-fabric clocks of a frame for the end of the frame before, and the frame was rejected. SCK has
-no such protection, being the clock.
+once, without the fabric clock, and both clock domains take the frame end from it. Two cases
+depend on that: a pulse in a frame's first fabric clocks, which a reset still armed from the
+frame before would take for that frame's end, and pulses that fall on one fabric clock edge
+after another, which a slave that only samples CS on those edges takes for CS held high. SCK
+has no such protection, being the clock.
 
 The frame logic is clocked by SCK itself and crosses to the fabric clock through two small
 FIFOs, so SCK is not tied to the fabric clock by a ratio. What bounds it is the first word of

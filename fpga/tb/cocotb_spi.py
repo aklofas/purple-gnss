@@ -444,10 +444,60 @@ async def cs_glitch_right_after_the_frame_start_does_not_end_it(dut):
     assert await link_status(spi) == (0, 0, 0)
 
 
+async def pulse_cs_on_fabric_edges(dut, n_edges: int, width_ps: int) -> None:
+    """A high pulse on chip select across each of the next n_edges fabric clock edges, with
+    chip select low in between: every one of those edges samples it high."""
+    await RisingEdge(dut.clk)
+    await Timer(1000 * CLK_NS - width_ps // 2, unit="ps")
+    for _ in range(n_edges):
+        dut.spi_cs_n.value = 1
+        await Timer(width_ps, unit="ps")
+        dut.spi_cs_n.value = 0
+        await Timer(1000 * CLK_NS - width_ps, unit="ps")
+
+
+@cocotb.test()
+async def cs_glitches_on_consecutive_fabric_edges_do_not_end_a_frame(dut):
+    # pulses shorter than a fabric clock that fall on two, three and six fabric clock edges
+    # in a row: each edge samples chip select high, but it was low in between, so neither
+    # the frame logic nor the fabric side may take them for a frame end. In a write burst
+    # and in a read burst, on one lane and on four
+    spi = await start(dut)
+    words = [int(w) for w in np.random.default_rng(6).integers(0, 2**32, size=40)]
+    for quad in (False, True):
+        for period in (82.6, RATED_NS):
+            fast = SpiMaster(dut, period, quad)
+            for n_edges in (2, 3, 6):
+                where = (quad, period, n_edges)
+                await fast.write(R.PB_ADDR, 0)
+                await fast._begin(fast._command(True, False, quad)[0], R.PB_DATA)
+                for i, word in enumerate(words):
+                    if i % 8 == 4:
+                        pulses = cocotb.start_soon(pulse_cs_on_fabric_edges(dut, n_edges, 6000))
+                    await fast._word_out(word, quad)
+                await pulses
+                await fast._end()
+                assert await spi.read(R.PB_ADDR) == len(words), where
+                assert [int(dut.core.pb.mem[i].value) for i in range(len(words))] == words, where
+                await spi.write(R.MEAS_PERIOD, 0x0BADF00D)
+                await fast._begin(fast._command(False, False, quad)[0], R.MEAS_PERIOD)
+                for _ in range(8):
+                    await fast._clock()
+                got = []
+                for i in range(40):
+                    if i % 8 == 4:
+                        pulses = cocotb.start_soon(pulse_cs_on_fabric_edges(dut, n_edges, 6000))
+                    got.append(await fast._word_in(quad))
+                await pulses
+                await fast._end()
+                assert got == [0x0BADF00D] * 40, where
+    assert await link_status(spi) == (0, 0, 0)
+
+
 @cocotb.test()
 async def cs_glitches_inside_a_frame_do_not_end_it(dut):
     # chip select pulsing high for less than a fabric clock inside a frame: a frame ends only
-    # when chip select has stayed high over four fabric clock edges, so every word of a long
+    # when chip select has stayed high over three fabric clock edges, so every word of a long
     # write burst lands and a read burst returns its words, on one lane and on four
     spi = await start(dut)
     words = [int(w) for w in np.random.default_rng(5).integers(0, 2**32, size=200)]
