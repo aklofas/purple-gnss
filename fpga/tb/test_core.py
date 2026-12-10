@@ -19,6 +19,7 @@ CASES = [
     "code_chip_out_of_range_is_ignored",
     "code_write_while_enabled_is_ignored",
     "measurement_trigger_captures_all_channels_on_one_sample",
+    "measurement_trigger_on_a_periodic_strobe_gets_its_own_strobe",
     "measurement_periodic",
     "meas_period_written_mid_run_counts_from_the_write",
     "meas_seq_counts_strobes_and_guards_the_latch_read",
