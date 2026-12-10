@@ -160,8 +160,8 @@ Global block at `0x0000`:
 | 0x05 | `SAMPLE_CNT_HI` | R | bits 47:32 of the same count, live: for a coherent 48-bit value use `MEAS_SAMPLE_LO/HI` after a `MEAS_TRIG`, or read `LO`, `HI`, `LO` and retry when `LO` wrapped |
 | 0x06 | `DUMP_PENDING` | R | bit k = channel k has an unread dump |
 | 0x07 | `DUMP_CLEAR` | W | write bits to clear |
-| 0x08 | `MEAS_TRIG` | W | write 1: measurement strobe on the next valid sample |
-| 0x09 | `MEAS_PERIOD` | RW | valid samples between periodic strobes, counted from the write: the first strobe comes `MEAS_PERIOD` valid samples after it; 0 = off |
+| 0x08 | `MEAS_TRIG` | W | write 1: measurement strobe on the next valid sample after the write; a write on the clock of a periodic strobe gets its own strobe one valid sample later |
+| 0x09 | `MEAS_PERIOD` | RW | valid samples between periodic strobes, counted from the write: `MEAS_PERIOD` valid samples pass after it without a periodic strobe and the next one is latched (its `MEAS_SAMPLE` is the sample count after the write plus `MEAS_PERIOD`); 0 = off |
 | 0x0A | `N_CHANNELS` | R | |
 | 0x0B | `PLAYBACK_CTRL` | W | bit0 start, one-shot from sample 0 |
 | 0x0C | `PLAYBACK_LEN` | RW | samples; clamped to `PB_DEPTH`, 0 is done at once |

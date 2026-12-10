@@ -142,7 +142,7 @@ module rx_core #(
         .seq(evt_seq), .stamp(evt_stamp), .missed(evt_missed)
     );
 
-    // ---- measurement strobe: with the next valid sample after MEAS_TRIG, or every
+    // ---- measurement strobe: with the next valid sample after a MEAS_TRIG write, or every
     // MEAS_PERIOD valid samples counted from the MEAS_PERIOD write; all channels latch at once ----
     reg [31:0] period_cnt, meas_seq;  // meas_seq: strobes so far, read around the latch words
     reg [47:0] meas_sample;
@@ -152,7 +152,6 @@ module rx_core #(
         if (rst_i) begin
             trig_pending <= 1'b0; period_cnt <= 32'd0; meas_sample <= 48'd0; meas_seq <= 32'd0;
         end else begin
-            if (wr_g && (g_off == A_MEAS_TRIG) && bus_wdata[0]) trig_pending <= 1'b1;
             if ((wr_g && (g_off == A_MEAS_PERIOD)) || (meas_period == 32'd0)) period_cnt <= 32'd0;
             else if (src_valid) period_cnt <= periodic_hit ? 32'd1 : period_cnt + 32'd1;
             if (src_valid) begin
@@ -162,6 +161,9 @@ module rx_core #(
                     trig_pending <= 1'b0;
                 end
             end
+            // after the strobe's clear: a trigger written on the clock of a strobe asks for
+            // the next valid sample, not for the one being latched
+            if (wr_g && (g_off == A_MEAS_TRIG) && bus_wdata[0]) trig_pending <= 1'b1;
         end
     end
 

@@ -10,7 +10,7 @@ of build read what the build is from the design.
 import cocotb
 import numpy as np
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, ReadOnly, RisingEdge, Timer
+from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge, Timer
 from pyrx.codes import CA_CHIP_RATE, gps_ca
 from pyrx.signals import L1_FREQ
 from pyrx.signalspec import L5
@@ -497,6 +497,35 @@ async def measurement_trigger_captures_all_channels_on_one_sample(dut):
         mdl = model(prn, doppler, offset)
         mdl.run(codes[: m0.sample])
         assert (m0, m1)[k] == mdl.measurement()
+
+
+@cocotb.test()
+async def measurement_trigger_on_a_periodic_strobe_gets_its_own_strobe(dut):
+    # a MEAS_TRIG written on the clock of a periodic strobe asks for the next valid sample as
+    # any other does: two strobes, one sample apart. One written a clock earlier asks for the
+    # sample the periodic strobe latches anyway, and the two are one strobe
+    bus = await start(dut)
+    period = 200
+    dut.pin_valid.value = 1
+    await bus.write(R.CTRL, R.CTRL_ENABLE)
+    await bus.write(R.MEAS_PERIOD, period)
+    await ReadOnly()
+    at_write = int(dut.sample_cnt.value)
+    seq = 0
+    for n, (clocks_early, strobes) in enumerate(((0, 2), (1, 1)), start=1):
+        periodic = at_write + n * period  # the sample the n-th periodic strobe latches
+        while True:
+            await RisingEdge(dut.clk)
+            await ReadOnly()
+            if int(dut.sample_cnt.value) == periodic - clocks_early:
+                break
+        await FallingEdge(dut.clk)
+        await bus.write(R.MEAS_TRIG, 1)  # taken on the clock that accepts that sample
+        await ClockCycles(dut.clk, 5)
+        assert await bus.read(R.MEAS_SEQ) == seq + strobes, clocks_early
+        seq += strobes
+        latched = (await read_measurement(bus, 0)).sample
+        assert latched == periodic + strobes - 1, (clocks_early, latched, periodic)
 
 
 @cocotb.test()
