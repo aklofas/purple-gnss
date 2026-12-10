@@ -384,6 +384,48 @@ def test_a_base_slip_is_applied_while_the_rover_phase_is_missing():
     np.testing.assert_allclose(fixes[74.0].position, ROVER, atol=0.01, rtol=0)
 
 
+def _without_satellite(obs, sat):
+    keep = [i for i, s in enumerate(obs.sats) if s != sat]
+    arrays = ("pseudorange", "carrier_phase", "doppler", "cn0", "lli")
+    cut = {name: getattr(obs, name)[keep] for name in arrays}
+    return replace(obs, sats=tuple(obs.sats[i] for i in keep), **cut)
+
+
+def test_a_reused_base_epoch_keeps_its_slip_flag_for_a_satellite_the_rover_lacks_at_first():
+    # 1 Hz rover, 2 s base, L1 only. The base epoch at 2 s flags a slip of seven cycles on
+    # G03, and the rover has no G03 at 2 s and has it again at 3 s, paired with the same
+    # base epoch. RTKLIB marks every base phase as read at the first pairing and so loses
+    # this flag; here it waits for the first pairing that has the satellite
+    rng = np.random.default_rng(30)
+    ephs = constellation()
+    rtk = _six(ephs)
+    key = ("G03", "G1C")
+    amb_b = dict(AMB_B)
+
+    def edit(k, r, b):
+        if k == 2:
+            amb_b[key] += 7
+            r, b = synthetic_pair(ephs, USUD, ROVER, TOW + 1.0 * k, ("G1C",), AMB_R, amb_b, rng)
+            r, b = _without_satellite(r, "G03"), _flag(b, *key, 1)
+        return r, b
+
+    locks = {}
+    original = rtk.step
+
+    def step(r, b):
+        f = original(r, b)
+        locks[r.tow - TOW] = rtk.biases[key].lock
+        return f
+
+    rtk.step = step
+    fixes = _one_hz_run(rng, ephs, rtk, 2, 14, amb_b=amb_b, edit=edit)
+    assert [locks[k] for k in (1.0, 2.0, 3.0, 13.0)] == [2, 2, 1, 11]
+    assert fixes[2.0].ns == 5 and fixes[13.0].status == "fix"
+    for f in fixes.values():
+        if f.status == "fix":
+            np.testing.assert_allclose(f.position, ROVER, atol=0.01, rtol=0)
+
+
 def test_a_rover_slip_is_applied_while_the_base_phase_is_missing():
     # the mirror: both receivers at 1 Hz, the rover flags a slip on G03 at 60 s while the
     # base has no G03 phase at that epoch; the next epoch carries no flag, so the slip

@@ -495,7 +495,9 @@ compare number for number on the same files; the deliberate differences (existin
 ambiguities aligned to the current clock per signal rather than per frequency, the
 geometry-free slip test run past a missing band, the tie order of two reference
 candidates at the same elevation, a slip flagged in a base epoch that pairs with no
-rover epoch carried to the next paired one, a slip flagged in an epoch that gets no
+rover epoch carried to the next paired one, a slip flagged in a base epoch paired with
+several rover epochs applied at the first of them that has the satellite (RTKLIB loses it
+when the rover lacks the satellite at the first), a slip flagged in an epoch that gets no
 solution before the ambiguities are looked at applied at the next one that does, a base
 half-cycle bit that keeps its ambiguity out of the search at every rover epoch paired
 with that base epoch, and the satellite count taken on each system's first listed

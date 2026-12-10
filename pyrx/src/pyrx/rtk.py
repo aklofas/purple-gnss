@@ -17,7 +17,10 @@ first missing one); of two reference candidates at exactly the same
 elevation the first by satellite id is taken (RTKLIB the last); and a slip the
 base reports in an epoch that pairs with no rover epoch (a base faster than the
 rover, or a gap in the rover's epochs) is applied at the next paired base epoch (RTKLIB
-reads only the paired epochs, so that flag is lost); and a slip either receiver flags
+reads only the paired epochs, so that flag is lost); and a slip the base flags in an
+epoch paired with several rover epochs (a base slower than the rover) is applied at the
+first of them that has the satellite (RTKLIB marks every base phase as read at the first
+pairing, so the flag of a satellite the rover lacks there is lost); and a slip either receiver flags
 in an epoch that ends before the ambiguities are looked at (no base epoch in reach, the
 single-point seed rejected, no common satellite) is applied at the next epoch that gets
 there, whichever satellites are common in it (RTKLIB returns before it reads those
