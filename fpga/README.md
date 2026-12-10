@@ -26,27 +26,29 @@ cells as nextpnr counts them, each a LUT4 site, and 84 EBR):
 
 | Channels | LUT4 | FF | EBR | fmax, fabric clock | fmax, SCK | Bitstream (compressed) |
 |---|---|---|---|---|---|---|
-| 1, L1 C/A (`build.sh`) | 3,270 | 1,987 | 19 | 141.6 MHz | 228.5 MHz | 261 KB |
-| 12, L1 C/A (`build.sh 12`) | 17,976 | 12,162 | 30 | 101.7 MHz | 142.2 MHz | 561 KB |
-| 1, L5 / E5a (`build.sh 1 l5`) | 3,557 | 2,108 | 20 | 146.8 MHz | 274.9 MHz | 269 KB |
-| 8, L5 / E5a (`build.sh 8 l5`) | 14,696 | 9,395 | 34 | 113.0 MHz | 149.6 MHz | 517 KB |
+| 1, L1 C/A (`build.sh`) | 3,281 | 1,987 | 19 | 144.2 MHz | 290.6 MHz | 261 KB |
+| 12, L1 C/A (`build.sh 12`) | 18,235 | 12,162 | 30 | 99.3 MHz | 184.7 MHz | 569 KB |
+| 1, L5 / E5a (`build.sh 1 l5`) | 3,592 | 2,108 | 20 | 149.8 MHz | 251.8 MHz | 270 KB |
+| 8, L5 / E5a (`build.sh 8 l5`) | 14,282 | 9,395 | 34 | 104.8 MHz | 156.8 MHz | 518 KB |
 
 The LUT4 column is nextpnr's count of logic cells in use, carry and wide-function cells
 included, the unit of the device's 32,256. The SCK column is its figure for the paths inside
 the SCK domain: it says nothing about the pads, the clock's way in from its pin or the timing
 at the master. LUT4 counts move by a few percent from one version of the tools to the next
 and with an unrelated small change (each build's `report.txt` names the versions); the
-flip-flop and EBR counts do not. The playback RAM takes 18 EBR of that: a 32-bit word only fits the block's 512 × 36 geometry,
+flip-flop and EBR counts do not.
+
+The playback RAM takes 18 of each build's EBR: a 32-bit word only fits the block's 512 × 36 geometry,
 so 9,216 words need 18 blocks (packing 18 samples into 36-bit words would hold 165,888 samples
-in the same 18 blocks; 16 blocks hold 131,072 samples as 32-bit words). Each L1 C/A channel adds about 1,340 LUT4, 925
+in the same 18 blocks; 16 blocks hold 131,072 samples as 32-bit words). Each L1 C/A channel adds about 1,360 LUT4, 925
 flip-flops and one EBR (its code), several times the correlator alone: the per-channel control and measurement
 registers (step, phase, latch and first-sample words) and the readback mux of the dump and
 latch words are most of it. Holding the phase words only in the channel's NCOs (the stored copies
 serve the three-way reload) is the remaining trim when channel count matters.
 A channel for GPS L5 or Galileo E5a, with 10,230-chip codes, the data code and its two sums,
-adds about 1,590 LUT4, 1,040 flip-flops and two EBR (one per code): a fifth more logic than
+adds about 1,530 LUT4, 1,040 flip-flops and two EBR (one per code): an eighth more logic than
 an L1 C/A channel ((8 channels − 1 channel) / 7 against (12 − 1) / 11). Eight of them take
-46 % of the device's LUT4 with the fabric clock at 113 MHz.
+44 % of the device's LUT4 with the fabric clock at 105 MHz.
 The fabric clock on the EVN is 37.5 MHz; the target design's is 38.4 MHz. The SPI slave's frame
 logic is a second clock domain, clocked by SCK and constrained at its rated 25 MHz.
 
