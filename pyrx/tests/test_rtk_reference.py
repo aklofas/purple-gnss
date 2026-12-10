@@ -305,7 +305,7 @@ def test_a_drive_fixes_more_where_both_directions_agree(captures):
     assert len(data[0]) == 291
     fwd, bwd, together, apart = _both_ways(data, **COMMAND)
     _, _, stock_together, stock_apart = _both_ways(data)
-    assert 75 <= len(stock_together) <= 95 and len(stock_apart) <= 2
+    assert 75 <= len(stock_together) <= 95 and len(stock_apart) <= 1
     assert len(together) >= 130 and len(together) >= len(stock_together) + 40
     assert len(apart) <= 1
     fixed = [sum(f.status == "fix" for f in run.values()) for run in (fwd, bwd)]
@@ -461,7 +461,7 @@ def test_galileo_pilots_give_the_cold_start_fixes_both_directions_agree_on(captu
     assert together == []
     data = _car_with_galileo(captures, COLD_START)
     fwd, bwd, together, apart = _both_ways(data, **COMMAND)
-    assert len(together) >= 115 and len(apart) <= 1, (len(together), len(apart))
+    assert len(together) >= 115 and not apart, (len(together), len(apart))
     fixed = [sum(f.status == "fix" for f in run.values()) for run in (fwd, bwd)]
     assert fixed[0] >= 180 and fixed[1] >= 175, fixed
     assert min(fwd[k].ns for k in together) >= 12
@@ -624,7 +624,7 @@ def test_both_galileo_bands_on_the_drive_and_the_parked_car(captures):
     _, _, together, apart = _both_ways(data, **COMMAND)
     assert len(together) >= 213 and not apart, (len(together), len(apart))
     _, _, together, apart = _both_ways(data, **NO_LIMIT)
-    assert len(together) >= 208 and 2 <= len(apart) <= 4, (len(together), len(apart))
+    assert len(together) >= 208 and 2 <= len(apart) <= 3, (len(together), len(apart))
     data = _car_with_galileo(captures, STATIC, BOTH_BANDS, E1_E5A_FILE)
     fwd, _, together, apart = _both_ways(data, **COMMAND)
     assert len(together) >= 288 and not apart
