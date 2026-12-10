@@ -33,7 +33,7 @@ PROMPTS = {
     "alternating": lambda k: complex(1000 * chip(k) * (k % 2), 0),
     "silent": lambda k: 0j,
     # in phase, but each 20 ms sum cancels: power in the prompts and none in the sums
-    "cancelling": lambda k: complex(1000 * chip(k) * (1 if k % 20 < 10 else -1), 0),
+    "canceling": lambda k: complex(1000 * chip(k) * (1 if k % 20 < 10 else -1), 0),
 }
 
 
@@ -95,7 +95,7 @@ def test_a_window_of_good_cn0_clears_the_low_one_before_it():
     assert not tr.locked
 
 
-@pytest.mark.parametrize("pattern, fading", [("silent", True), ("cancelling", False)])
+@pytest.mark.parametrize("pattern, fading", [("silent", True), ("canceling", False)])
 def test_windows_without_power_in_their_sums_keep_lock(pattern, fading):
     # pyrx's convention, kept here so that the two agree: a window whose coherent sums hold no
     # power has no phase-lock indicator (0 / 0), and a comparison with it is false; without

@@ -982,7 +982,7 @@ def test_a_flag_is_read_while_the_satellite_is_unhealthy(field):
     # out. For three epochs G02's record is not one to use, and the rover flags a slip of
     # seven cycles there; afterwards the phase carries no flag
     ephs = constellation()
-    value = 1 if field == "health" else 8192.0
+    value = 1 if field == "health" else 15  # the URA index of a record without an accuracy
     bad = [replace(e, **{field: value}) if e.prn == 2 else e for e in ephs]
     key = ("G02", "G1C")
     rng = np.random.default_rng(29)
