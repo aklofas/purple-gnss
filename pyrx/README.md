@@ -100,17 +100,17 @@ cannot pass by skipping them (the `fpga` tests on the recording fail the same wa
 | `sky/20261103_030551_carroof-static/ch2.bin` | the L5/E5a band of the same capture on the same sample clock, 24 MHz I/Q, LO 1176.45 MHz; `slow` tests walk the pilots of its first 60 s and form joint observations from its first 120 s | `2a353935ef7ce19eede08c47d6dd68b62e9c8783f319986ca0e2e7205e2b4115` |
 | `sky/20261103_030551_carroof-static/trk_l5_l5fix.log` | generated: the corrected Pocket SDR C tracker's log of that file, as for the L5 recording above | `f711e9169bdd012ac1310f15fd7240632e173c4a1759199e3b4de4d8b58a9993` |
 | `sky/20261103_030551_carroof-static/trk_e1b.log` | generated: Pocket SDR C tracker log of that capture's `ch1.bin`, Galileo E1B channels (`-sig E1B -prn 1-36`), the reference of the `slow` E1 test, which walks 60 s of the file from 80 s | `f7807b5c03f5995d16c2c2a49f07139bc3f55fbf853746e5d290ae75d9c2e635` |
-| `sky/20261103_031515_carroof-driving/pyrx_l1l5.obs` | generated: `pyrx-rinex ch1.bin --fs 24e6 --f-if 6e6 --l5 ch2.bin` on the drive (291 epochs at 1 s, GPS L1 and L5), the rover of the RTK tests on the car-roof captures | `05ac943f685def9f7ce3d3c9c18f244af654a955ae616eb29560b99ccdefca24` |
+| `sky/20261103_031515_carroof-driving/pyrx_l1l5.obs` | generated: `pyrx-rinex ch1.bin --fs 24e6 --f-if 6e6 --l5 ch2.bin --obs pyrx_l1l5.obs --nav pyrx_l1l5.nav` on the drive (291 epochs at 1 s, GPS L1 and L5), the rover of the RTK tests on the car-roof captures | `05ac943f685def9f7ce3d3c9c18f244af654a955ae616eb29560b99ccdefca24` |
 | `sky/20261103_031515_carroof-driving/pyrx_l1l5.nav` | generated: the navigation file of the same run | `68867ed5a8552c7bc6683f6a84f79040147ee44122662153cdd1862af49a10ab` |
-| `sky/20261103_030551_carroof-static/pyrx_l1l5.obs` | generated: `pyrx-rinex ch1.bin --fs 24e6 --f-if 6e6 --l5 ch2.bin` on the parked capture (299 epochs), the rover of the RTK tests on the car-roof captures | `4a34b9a27606570dbe335055071c4c76dda14bfb7ece98affd141f5cf527e778` |
+| `sky/20261103_030551_carroof-static/pyrx_l1l5.obs` | generated: `pyrx-rinex ch1.bin --fs 24e6 --f-if 6e6 --l5 ch2.bin --obs pyrx_l1l5.obs --nav pyrx_l1l5.nav` on the parked capture (299 epochs), the rover of the RTK tests on the car-roof captures | `4a34b9a27606570dbe335055071c4c76dda14bfb7ece98affd141f5cf527e778` |
 | `sky/20261103_030551_carroof-static/pyrx_l1l5.nav` | generated: the navigation file of the same run | `cb485486a91a6ceec246d3b981bb097d813f14e78bb3fd034d4f0111a96c357c` |
 | `cors/base_20261103_0300_0330_gps.rnx` | project file, not distributed: half an hour of 1 s GPS L1 and L5 observations of a public reference station 15 km from the car-roof captures, converted from its RINEX 2.11 file to RINEX 3 (`C1 L1 S1` as `1C`, `C5 L5 S5` as `5Q`), with the station's antenna reference point in `APPROX POSITION XYZ`; the base of those RTK tests | `ebc81edce9e29c37588ab7761b59c4cee74209f9ceb741f0ab0dee50e5fa06d7` |
 | `sky/20261103_032110_carroof-coldstart/pyrx_l1l5.obs` | generated: the same command on the capture started while moving (289 epochs) | `7439b566dc8bbda2e38134d480e58cbc4c0ab0db00e5136f7e6c9329b0332a41` |
 | `sky/20261103_032110_carroof-coldstart/pyrx_l1l5.nav` | generated: the navigation file of the same run | `613c6fb7e289c517ed4811e2163e578a92ba657455830a001c71004f069542e6` |
-| `sky/20261103_030551_carroof-static/pyrx_gal.obs` | generated: `pyrx-rinex ch1.bin --fs 24e6 --f-if 6e6 --l5 ch2.bin --galileo` on the parked capture when that option tracked Galileo E5a alone: its GPS rows with the Galileo E5a pilots' beside them, no E1 | `45c87bc9fe1840cb4ed23b977fcba9c3b0d9d51bfbc959c8c9d5beea5fb3aa41` |
-| `sky/20261103_031515_carroof-driving/pyrx_gal.obs` | generated: the same on the drive, its lost-lock bits since brought to those of the drive's `pyrx_e1e5a.obs`, every other value as it was | `841041a70816aded708c211acc9c05d53ef78f1dfef24fe9440429b460faacf7` |
-| `sky/20261103_032110_carroof-coldstart/pyrx_gal.obs` | generated: the same on the capture started while moving, its lost-lock bits since brought to those of its `pyrx_e1e5a.obs`, every other value as it was | `079add3786589055e19884449df69b5f461ddaa555e2ff25828d5c5b1c947a8d` |
-| `sky/20261103_030551_carroof-static/pyrx_e1e5a.obs` | generated: a whole run of `pyrx-rinex ch1.bin --fs 24e6 --f-if 6e6 --l5 ch2.bin --galileo` on the parked capture: the GPS rows, and the Galileo satellites on E1C and E5Q | `96b0287ba2e7dafac333bfaca1c16ff5168fed66ec1d0581912c3dc69fa8282c` |
+| `sky/20261103_030551_carroof-static/pyrx_gal.obs` | generated on the parked capture by a version of `pyrx-rinex --galileo` that tracked Galileo E5a alone (the command writes E1 too and does not reproduce this file): the GPS rows with the Galileo E5a pilots' beside them, no E1 | `45c87bc9fe1840cb4ed23b977fcba9c3b0d9d51bfbc959c8c9d5beea5fb3aa41` |
+| `sky/20261103_031515_carroof-driving/pyrx_gal.obs` | generated: the same on the drive, with the lost-lock bits of the drive's `pyrx_e1e5a.obs` and every other value of the E5a-only run | `841041a70816aded708c211acc9c05d53ef78f1dfef24fe9440429b460faacf7` |
+| `sky/20261103_032110_carroof-coldstart/pyrx_gal.obs` | generated: the same on the capture started while moving, with the lost-lock bits of its `pyrx_e1e5a.obs` and every other value of the E5a-only run | `079add3786589055e19884449df69b5f461ddaa555e2ff25828d5c5b1c947a8d` |
+| `sky/20261103_030551_carroof-static/pyrx_e1e5a.obs` | generated: a whole run of `pyrx-rinex ch1.bin --fs 24e6 --f-if 6e6 --l5 ch2.bin --galileo --obs pyrx_e1e5a.obs` on the parked capture: the GPS rows, and the Galileo satellites on E1C and E5Q | `96b0287ba2e7dafac333bfaca1c16ff5168fed66ec1d0581912c3dc69fa8282c` |
 | `sky/20261103_031515_carroof-driving/pyrx_e1e5a.obs` | generated: the same on the drive | `c22a66469a3d1d65fc802abf8e45e386c0a5f2a248e79af6612b649068ae0e58` |
 | `sky/20261103_032110_carroof-coldstart/pyrx_e1e5a.obs` | generated: the same on the capture started while moving | `d3796ceac8579c3aaacd1ac94c4a790a32bf1a62235dcd3fd9cb6025e75e0288` |
 | `cors/base_20261103_0300_0330.rnx` | project file, not distributed: the same half hour of the same station with its Galileo satellites beside the GPS ones (`C1 L1 S1` as `E1C`, `C5 L5 S5` as `E5Q`: RINEX 2.11 names no tracked component), the base of the RTK tests with Galileo | `c1690f6daf6acc7803e3c0644a9b232c8207bffffc273aac4aef692ca212f0d9` |
@@ -118,10 +118,10 @@ cannot pass by skipping them (the `fpga` tests on the recording fail the same wa
 
 The 100 ms 24 MHz recording has sample gaps near 40 ms and 90 ms; the acquisition
 tests use its first 10 ms, which is also what Pocket SDR integrates by default.
-The rows marked generated were produced here with the commands below (the `pyrx_gal.obs`
-files by the command as it was before it tracked E1) and are kept
-in the same directory as the recordings, with every file's checksum in its
-`SHA256SUMS`; the downloaded rows and the project recordings carry the checksum of the
+The rows marked generated were produced here with the commands in their rows and below
+(the `pyrx_gal.obs` files by the E5a-only version their rows name) and are kept
+in the same directory as the recordings (paths are relative to `PYRX_CAPTURES`), with
+every file's checksum in the `SHA256SUMS` at that root; the downloaded rows and the project recordings carry the checksum of the
 file as stored.
 
 The Pocket SDR tracking logs in the table were produced with Pocket SDR's
@@ -180,7 +180,7 @@ of the Pocket SDR front-end.
 ## Acquisition from the command line
 
 ```sh
-pyrx-acq FILE --fs 4e6 --iq [--f-if 0] [--signal L1CA] [--prn 1-32] [--t-start 0] [--duration 0.02] [--plot DIR]
+pyrx-acq FILE --fs 4e6 [--iq] [--f-if 0] [--signal L1CA] [--prn 1-32] [--t-start 0] [--duration 0.02] [--plot DIR]
 ```
 
 By default the first 20 ms of the file are integrated (`--duration 0` for the whole
@@ -295,15 +295,18 @@ line, `G5Q PRN nn  epochs ...`, or `G5Q PRN nn  no time tag` when it could not b
 placed on the L1 time (see "L5 observations" below). Nothing checks that the two files
 belong together. If no pilot is tracked at all, which is what a wrong `--l5-f-if` or
 sample rate gives, a line on stderr says so and the file is written with empty L5
-columns; pilots tracked in a file that is off from `FILE` by other than a whole number of
-milliseconds find no place on the L1 time and print `no time tag`; a file off by whole
-milliseconds is not caught.
+columns. An L5 segment needs code starts inside its satellite's L1 that agree on one
+millisecond of the L1 time, each within a microsecond: pilots in a file that is off from
+`FILE` by more than that from a whole number of milliseconds find no place and print
+`no time tag`, as does a segment that never overlaps its satellite's L1; a file off by
+whole milliseconds, or within a microsecond of that, is not caught.
 
 With `--galileo` as well, the Galileo pilots are tracked too, every satellite number from
 1 to 36: E1 in `FILE` and E5a in `L5FILE`, written as `C1C L1C D1C S1C C5Q L5Q D5Q S5Q`
 rows of the Galileo satellites in a mixed file; each segment prints `E1C PRN nn  epochs
 ...` or `E5Q PRN nn  epochs ...` (`no time tag` for a segment that wrote nothing: one that
-never found its secondary code, or one whose every epoch disagreed with the other band),
+never found its secondary code, one with no epoch of the output after it found the code,
+or one whose every epoch disagreed with the other band),
 and a band in which no pilot was tracked is named on stderr. A Galileo pilot takes its time from its own secondary code and the receiver's GPS
 clock (see "Galileo observations" below), so it needs no GPS channel of its own but the
 run needs GPS L1 for that clock. The navigation file stays GPS only: nothing Galileo is
@@ -316,8 +319,9 @@ pyrx-rinex L1_20211226_082401_24MHz_I.bin --fs 24e6 --f-if 6e6 --l5 L5_20211226_
 ```
 
 `--iq` describes `FILE` only; `L5FILE` is always read as I/Q, at `--l5-f-if` (0 for this
-pair, recorded at its center frequency). `--t-start` and `--duration` select the same
-span of both files. `pyrx-pvt` reads only the L1 columns of the result. Without `--l5`
+pair, recorded at its center frequency). `--t-start` and `--duration` ask for the same
+span of both files, counted from each file's first sample; each file is read to its own
+end, so the shorter one gives the shorter span. `pyrx-pvt` reads only the L1 columns of the result. Without `--l5`
 the file holds `C1C L1C D1C S1C` only, and without `--galileo` no Galileo row.
 
 ## Positioning from the command line
@@ -394,6 +398,17 @@ time; `-v` prints one line per solved epoch; `-o` writes those lines with the he
 `% week tow x y z Q ns ratio age` (rover marker in ECEF meters, `Q` 1 fixed 2
 float, satellites used, ratio, age of the base epoch). It returns 2 when no
 epoch solves.
+
+Exit status 2 is every command's answer to a usage error and to input it cannot work on,
+with a line on standard error, so it does not mean an empty result alone: `pyrx-acq` for a
+span of samples that is not there or too short for the search; `pyrx-trk`, `pyrx-nav` and
+`pyrx-rinex` when no channel is tracked; `pyrx-rinex` also for `--galileo` without `--l5`,
+an `--l5` file that is missing or empty, no observations, and a GPS week it cannot tell (no
+subframe 1 and no `--week`); `pyrx-pvt` and `pyrx-rtk` for a file the readers refuse and
+when no epoch solves. Status 0 does not say everything was found: an acquisition that
+detects nothing returns 0, and so does a `pyrx-rinex` run that tracked no pilot (GPS
+observations alone, with a line on standard error) or decoded no ephemeris for the
+navigation file it was asked for (the file is then not written, and a line says so).
 
 ## Checking the fix
 
@@ -720,7 +735,7 @@ satellites with a pilot.
 
 Galileo supplies them. The same recordings hold nine or ten Galileo satellites, each with
 a pilot on E5a, and the base has six to eight of them. With their E5a observations beside
-GPS (`pyrx-rinex --l5 --galileo`, "Galileo observations" below; signals `G1C,G5Q,E5Q`; the
+GPS (the `pyrx_gal.obs` files of the table above, "Galileo observations" below; signals `G1C,G5Q,E5Q`; the
 Galileo orbits from the day's public broadcast file added to the decoded GPS ones), the
 command's options without the change limit (`--change-limit 0`), fixed forward and
 backward, agreed, apart:
@@ -755,8 +770,8 @@ satellites it is not usable: it fixes 8 and 3 epochs of the capture started whil
 26 and 8 of the drive, none of the parked car, and no epoch in both directions. That check
 waits for Galileo's second signal, E1.
 
-With E1 beside E5a (signals `G1C,G5Q,E1C,E5Q`, the files of a whole run of the command;
-still without the change limit):
+With E1 beside E5a (the `pyrx_e1e5a.obs` files, signals `G1C,G5Q,E1C,E5Q`,
+`--change-limit 0`):
 
 | Capture | GPS L1 + L5 | with Galileo E5a | with Galileo E1 and E5a |
 |---|---|---|---|
@@ -904,7 +919,7 @@ does no harm there, not that it is right. With Galileo E5a alone beside GPS the 
 not better for it: the L1 frequency then has the GPS phases only, at times too few
 unflagged ones for a verdict on them.
 
-What that is worth. The drive has no epoch apart any more, but by a small margin: the three
+What that is worth. With the limit the drive has no epoch apart, but by a small margin: the three
 that stood 5.4 to 5.6 cm apart stand 3.9 to 4.2 cm apart, under a bound of 5. Through the turn
 (51 to 72 s) the two directions still differ by 0.8 to 4.2 cm wherever both fix, and over
 the whole drive the epochs on which they differ by more than 3 cm go from 12 to 8. Which
@@ -946,11 +961,11 @@ started while driving, with Galileo E5a alone beside GPS, has 104 epochs fixed f
 at 188 s and its ambiguity keeps the wrong one to the end. That one bit makes the whole
 difference (`test_rtk_reference.py` takes it off again and finds 70 agreed epochs or
 fewer); the other bits change no count by more than one. With both Galileo bands the
-bits moved the counts within their noise when they were added (the capture started while
-driving from 222, 194, 148 and none apart to 223, 189, 144; the drive from 247, 249, 221 to
-247, 251, 223; with GPS alone from 1 and 39 on the first of them to 1 and 40; the engine has
-since changed in its choice of Galileo navigation records, and the tables above hold today's
-counts), and they take one stale
+bits move the counts within their noise (the capture started while
+driving from 222, 194, 148 and none apart without them to 223, 189, 144 with them; the drive
+from 247, 249, 221 to 247, 251, 223; with GPS alone from 1 and 39 on the first of them to 1
+and 40; that comparison was run with another choice of Galileo navigation records than the
+tables above, whose counts are the engine's), and they take one stale
 integer out: the forward fix at the first observation after the GPS L5 pilot's slip, where
 the satellite's L1 had no phase to show the step, held that pilot's old integer and lay
 5.9 cm from the solution its other phases give with their integers, the largest such
@@ -1335,9 +1350,12 @@ set within 20 ms of true time, says which multiple. pyrx takes the travel time b
 22 and 122 ms by that clock (`TRAVEL_TIME_MIN`: the two Galileo satellites in eccentric
 orbits are 57 to 106 ms away, and the clock can be 18 ms behind, so a travel time reads 39
 to 107 ms). The clock is set once, at the recording's first sample, and later times are
-counted in samples: a sample clock off in rate uses the 15 ms of margin up, in days at the
-0.06 to 0.16 ppm of the recordings here, so a receiver that runs on has to take the clock
-from its current GPS solution. Nothing at run time checks the time a pilot is given beyond that. The run therefore
+counted in samples: a sample clock off in rate uses the 15 ms of margin up, in 26 to 69 h
+at the 0.06 to 0.16 ppm of the recordings here (the satellites of the car-roof captures
+leave 29.5 ms or more, 52 h at the fastest of those rates), so a receiver that runs on has to take the clock
+from its current GPS solution. Beyond that the time a pilot is given is checked at run time
+only against the satellite's other band, where both are tracked (below); a pilot tracked
+alone has no check. The run therefore
 needs GPS L1 for its clock, and the difference between Galileo's and GPS's system time,
 tens of nanoseconds, is in the pseudoranges; a relative solution with a reference
 satellite per system does not see it.
@@ -1391,8 +1409,9 @@ stands the tracker's guard ("Galileo E1" below).
 
 Checked on the car-roof captures, in files formed by a whole run of the command
 (`pyrx_e1e5a.obs`, `test_rtk_reference.py`): the GPS values and the E5a values are those of
-the earlier files in every field (on the moving captures the earlier E5a file's lost-lock
-bits were brought to the new file's, so there the bits are no second check), so the
+the `pyrx_l1l5.obs` and `pyrx_gal.obs` files in every field (on the moving captures the
+`pyrx_gal.obs` files carry the lost-lock bits of these files, so there the bits are no
+second check), so the
 agreement rule withheld nothing; `C1C` minus `C5Q`
 is one value, 31 m, the front end's delay between its bands, on every satellite at every
 epoch within 7 m (7, 10 and 8 satellites; the test allows 30 m; a channel beside a side
@@ -1612,8 +1631,9 @@ gives its power). The reading is then the correlation's own ratio at any signal 
 22 dB-Hz), 2 at half a chip and 1.7 at 0.625 chip on the tap toward the main peak (1.55 or
 more in every window measured, down to a 31 dB-Hz pilot whose prompt reads 24 there). A
 window above 1 (`SIDE_PEAK`) ends the track (`TrackResult.side_peak`), and the track is
-cut a window further back, because a window shows a move to a side peak once two thirds of
-it are there and the move may lie in the window before. A window whose own C/N0 is below
+cut a window further back, because a window shows a move to a side peak once most of it
+is there (two thirds for a channel half a chip off, 16 parts in 19 where the loops rest at
+0.625 chip) and the move may lie in the window before. A window whose own C/N0 is below
 the loss rule's 25 dB-Hz is not judged, since the difference of two noise sums says
 nothing; the loss rule counts it. At a quarter chip off the main peak the tap away from it
 reads 1 too, so the guard also ends a channel that stands a quarter chip or more off
@@ -1623,9 +1643,14 @@ nothing of it, but it costs the satellite two seconds and the time to the next p
 Where the data end inside a window, what there is of it is judged the same way once it
 holds the signal energy of a whole window at 25 dB-Hz (10 ms at 45 dB-Hz, a third of a
 second at 30), and the cut is the same. One case is left: a channel that moves to a side
-peak within the last window of the data, or with less than that of the data left after
-it, ends as a good track, with up to two seconds of code a side peak off (147 to 183 m);
-its carrier phase is not affected.
+peak near the end of the data can end as a good track, with up to two seconds of code a
+side peak off (147 to 183 m). Whether it does depends on how much of the last window, or
+of the part of one the data end in, lies after the move: on the synthetic signal at
+45 dB-Hz a move 0.6 s before the end of a window is missed when the data end with that
+window or within 40 ms after it, and caught with 60 ms or more of a further window, as is a
+move 50 ms into a last part of 0.95 s. A missed move also turns the carrier: the
+correlation is negative on the side peak, so the pilot's phase settles about half a cycle
+away (0.53 cycle on the synthetic signal) and those phases are written as locked.
 
 Checked on the synthetic signal (`test_tracking_e1.py`: the two components and their
 correlation, the search, the epochs, the code loop, a start half a chip off either way at

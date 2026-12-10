@@ -110,7 +110,8 @@ SECONDARY_TIME = 0.100
 # leaves some 15 ms either side. That holds at sample 0, where the clock is set: later
 # receiver times are counted in samples at the nominal rate, so the margin shrinks by the
 # sample clock's rate error times the time since (0.06 to 0.16 ppm on the recordings here:
-# days). A receiver that runs on has to take this clock from its current GPS solution
+# 26 to 69 h for the 15 ms). A receiver that runs on has to take this clock from its
+# current GPS solution
 TRAVEL_TIME_MIN = 0.022
 # s two pilots of one satellite that each took their time from their own secondary code
 # may stand apart in transmit time at one instant: the bands' paths through a front end
