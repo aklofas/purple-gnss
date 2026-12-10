@@ -266,6 +266,14 @@ def _scaled(line: str) -> bool:
     return factor != "" and not (factor.isdigit() and int(factor) == 1)
 
 
+_STATION_RECORDS = ("MARKER NAME", "APPROX POSITION XYZ", "ANTENNA: DELTA H/E/N")
+
+
+def _station_value(label: str, line: str):
+    """What a station record says, an absent one (an empty line) as blank fields."""
+    return line[:60].strip() if label == "MARKER NAME" else tuple(_three_numbers(line[:42]))
+
+
 def _check_observation_header(lines: list[str], signals: tuple[str, ...]) -> None:
     """Reject what the observation readers do not implement.
 
@@ -325,9 +333,15 @@ def read_rinex_observations(
     not count (RTKLIB skips that one) and an event whose count runs into the next
     epoch. An epoch with flag 1 (a power failure since the previous epoch) is
     read as an ordinary one, as RTKLIB reads it: the receiver's own indicators on the
-    phases it took up again are what says they slipped. Files outside the
-    implemented profile raise ValueError (see `_check_observation_header`); so
-    does a change of the observation types, or a scale factor, inside the file.
+    phases it took up again are what says they slipped. The records of an event
+    (flags 2 to 6) are skipped: no value is read from them, the slips of a flag-6
+    record included. Files outside the implemented profile raise ValueError (see
+    `_check_observation_header`); so does a change of the observation types, or a
+    scale factor, inside the file, and what would move the station under a caller
+    that holds one marker, position and antenna offset for the file: a new site
+    occupation (flag 3), and a flag-4 event whose MARKER NAME, APPROX POSITION XYZ
+    or ANTENNA: DELTA H/E/N differs from the header's (RTKLIB uses the last one
+    stated for the whole run).
     """
     import hatanaka
 
@@ -336,6 +350,7 @@ def read_rinex_observations(
     while lines and not lines[-1].strip():
         lines.pop()
     types: dict[str, list[str]] = {}
+    station = dict.fromkeys(_STATION_RECORDS, "")  # the header's line of each
     system = ""
     i = 0
     for i, line in enumerate(lines):
@@ -345,6 +360,8 @@ def read_rinex_observations(
                 system = line[0]
                 types[system] = []
             types[system] += line[7:60].split()
+        elif label in station:
+            station[label] = line
         elif label == "END OF HEADER":
             break
     _check_observation_header(lines[: i + 1], signals)
@@ -374,6 +391,13 @@ def read_rinex_observations(
                 raise ValueError(f"line {i + 1}: observation types change inside the file")
             if any(_scaled(r) for r in records):
                 raise ValueError(f"line {i + 1}: a scale factor other than 1 inside the file")
+            if flag == 3:
+                raise ValueError(f"line {first}: a new site occupation (epoch flag 3)")
+            for n, r in enumerate(records, first + 1):
+                label = r[60:].strip()
+                stated = flag == 4 and label in station
+                if stated and _station_value(label, r) != _station_value(label, station[label]):
+                    raise ValueError(f"line {n}: {label} changes inside the file")
             continue
         cut = [n for n, r in enumerate(records) if not _whole(r)]
         if cut or len(records) < count:

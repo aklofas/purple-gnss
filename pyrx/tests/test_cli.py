@@ -792,6 +792,15 @@ def test_rtk_main_turns_away_a_signal_of_no_band_in_use(signals, capsys):
     assert "argument --signals" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("signals", ["G1C,G1C", "G1C,G1X", "G1C,E5Q,E5X"])
+def test_rtk_main_turns_away_a_second_signal_of_a_band(signals, capsys):
+    with pytest.raises(SystemExit) as e:
+        rtk_main(["r.obs", "b.obs", "n.nav", "--base-xyz", "1", "2", "3", "--signals", signals])
+    assert e.value.code == 2
+    err = capsys.readouterr().err
+    assert "argument --signals" in err and "second signal of band" in err
+
+
 @pytest.mark.parametrize("value", ["0", "-1", "nan", "inf"])
 def test_rinex_main_turns_away_an_interval_that_is_no_step(value, capsys):
     with pytest.raises(SystemExit) as e:
