@@ -1,6 +1,7 @@
 """The core refuses the parameter values its register map cannot address, in the simulator
 the benches use and in the synthesis tool the board build uses."""
 
+import shutil
 import subprocess
 
 import pytest
@@ -24,7 +25,10 @@ def yosys(name: str, value: int) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, capture_output=True, text=True, check=False)
 
 
-@pytest.mark.parametrize("tool", [icarus, yosys])
+needs_yosys = pytest.mark.skipif(shutil.which("yosys") is None, reason="yosys is not on the path")
+
+
+@pytest.mark.parametrize("tool", [icarus, pytest.param(yosys, marks=needs_yosys)])
 @pytest.mark.parametrize(
     ("name", "highest"), [("N_CHANNELS", 16), ("CODE_LEN", 16384)], ids=["channels", "code"]
 )
