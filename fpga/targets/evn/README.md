@@ -24,9 +24,15 @@ nextpnr can abort while writing the PLL parameters and leave a truncated FASM th
 packs without complaint, so the script also requires nextpnr's closing log line and the FASM's
 PLL and oscillator sections; and because nextpnr drops a port constraint whose selector matches
 nothing without a warning, it counts the pull-ups and pull-downs in the FASM against the ones
-`evn.pdc` asks for. `report.py` prints the utilization and the fmax of the fabric clock and of
-the SPI clock domain (SCK reaches a global clock net from N7 over general routing, N7 not
-being a clock pin); `report.txt` also records the source commit.
+`evn.pdc` asks for. `report.py` compares the pins nextpnr constrained with the sites `evn.pdc`
+names and the constraint SCK was timed against with the file's `create_clock` (a
+`create_clock` that names no net is only a warning to nextpnr, which then times SCK against
+12 MHz), and prints the utilization and the fmax of the fabric clock and of the SPI clock
+domain (SCK reaches a global clock net from N7 over general routing, N7 not being a clock
+pin). Every check comes before the bitstream is packed, so a failed one leaves no `top.bit`.
+`report.txt` also records the source commit, the SHA-256 of `top.bit` (two images of the same
+map version read the same `VERSION`: compare `sha256sum build/n1/top.bit` with it before
+loading) and the versions of the three tools.
 
 Lint, with `lint_stubs.v` standing in for the two Lattice primitives and allowing their many
 unused ports and the registers that start from an initial value at configuration:
