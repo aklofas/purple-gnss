@@ -30,6 +30,7 @@ def test_a_parallel_worker_does_not_build(monkeypatch, tmp_path):
     source = tmp_path / "top.v"
     source.write_text("module top; endmodule\n")
     build_dir = tmp_path / "build"
+    monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)  # this test may run in a worker
     refuse_parallel_build(build_dir, sources_digest([source]))  # a serial run builds
     monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw0")
     with pytest.raises(pytest.fail.Exception, match="without -n"):
