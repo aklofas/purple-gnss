@@ -452,7 +452,8 @@ ant2-antdelu=<base ARP height above its marker>
 is the configuration the library's defaults mirror, and `pyrx-rtk` with
 `--slips restart --min-lock 0 --fix-sats 0` (RTKLIB applies the antenna offsets as
 range corrections, which agrees with moving the stations to their antenna
-reference points to well under a millimeter); `pos1-soltype=backward` corresponds to
+reference points to well under a millimeter, and evaluates the hydrostatic delay
+at the markers, as the engine does); `pos1-soltype=backward` corresponds to
 `--backward` and `pos2-arlockcnt` to `--min-lock`. Epochs where RTKLIB finds no
 relative solution produce no output line. USUD is
 29 km from the site of both recordings, which is why its day serves as the

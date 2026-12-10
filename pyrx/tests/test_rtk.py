@@ -101,6 +101,33 @@ def test_rtk_fixes_single_frequency_over_epochs():
     np.testing.assert_allclose(fixes[-1].position, ROVER, atol=0.01, rtol=0)
 
 
+def test_the_dry_delay_is_that_of_the_marker_under_the_antenna(monkeypatch):
+    # RTKLIB takes the antenna's offset off the range and evaluates the delay model where
+    # the marker is. With antennas 100 m above their markers (a height no mast has, to
+    # tell the two apart beside the seed's error) the model is asked at the markers'
+    # heights: the base's, and the rover's before and after the update
+    import pyrx.rtk as engine
+    from pyrx.models import geodetic
+
+    zenith, mapped = [], []
+    zhd, nmf = engine.zenith_hydrostatic, engine.nmf_dry
+    spies = {
+        "zenith_hydrostatic": lambda lat, h: zenith.append(h) or zhd(lat, h),
+        "nmf_dry": lambda lat, h, *a: mapped.append(h) or nmf(lat, h, *a),
+    }
+    for name, spy in spies.items():
+        monkeypatch.setattr(engine, name, spy)
+    delta = np.array([0.0, 0.0, 100.0])
+    ephs = constellation()
+    rtk = Rtk(ephs, Station(marker_from_arp(USUD, delta), delta), delta, RtkOptions())
+    fix = rtk.step(*_pair(np.random.default_rng(11), ephs, TOW))
+    base, rover = geodetic(USUD)[2] - 100.0, geodetic(ROVER)[2] - 100.0
+    assert zenith == pytest.approx([base, rover, rover], abs=20.0) and set(mapped) == set(zenith)
+    assert zenith[0] == pytest.approx(base, abs=1e-6)
+    assert fix.status == "fix"
+    np.testing.assert_allclose(fix.position, marker_from_arp(ROVER, delta), atol=0.01, rtol=0)
+
+
 def test_rtk_static_mode_carries_the_position():
     rng = np.random.default_rng(12)
     ephs = constellation()
@@ -714,8 +741,8 @@ def test_a_satellite_above_the_rover_mask_after_the_update_is_used(monkeypatch):
         rtk = _rtk(ephs, mask_deg=mask)
         residuals = rtk._residuals
 
-        def spy(obs, xyz, sats, which, doy, mask):
-            out = residuals(obs, xyz, sats, which, doy, mask)
+        def spy(obs, xyz, delta, sats, which, doy, mask):
+            out = residuals(obs, xyz, delta, sats, which, doy, mask)
             if which == 1:
                 seen.append(np.degrees(out["G02"][3]))
             return out
