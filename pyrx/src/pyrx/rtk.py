@@ -550,8 +550,25 @@ class Rtk:
         if dd is None:
             return None
         H, v, R, used = dd
-        if not self._update_float(H, v, R, used):
+        if not self._update_float(H, v, R):
             return None
+        # RTKLIB forms the double differences again at the updated position, and a phase
+        # is used when either pass kept its row: one the innovation limit or the rover's
+        # mask kept out of the update counts if it is inside them afterwards
+        yr = self._residuals(rover, self.x[:3], sats, 1, doy, None)
+        after = [sat for sat in selected if yr[sat][3] >= mask and usable(sats[sat][0])]
+        phases = {}
+        for sat, sig in sd:
+            j = signals.index(sig)
+            phases[(sat, sig)] = (yr[sat][0][j] - yb[sat][0][cols[j]], None)
+        again = self._double_differences(signals, after, phases, yr, age)
+        if again is not None:
+            used |= again[3]
+        for key in used:
+            b = self.biases[key]
+            b.lock += 1
+            b.outc = 0
+            b.used = True
         ns = len({sat for sat, sig in used if sig == first_sigs[sig[0]]})
         if ns < 4:  # the update stands, the epoch has no solution (RTKLIB SOLQ_NONE)
             return None
@@ -855,8 +872,9 @@ class Rtk:
         """Double-differenced phase and code against the highest satellite per system
         (RTKLIB ddres): design matrix, innovations, covariance and the (satellite, signal)
         states used, those of the phase rows that were kept (RTKLIB's vsat: lock, outage
-        and satellite counts follow them); None when no difference can be formed. The
-        phases of `without` are left out."""
+        and satellite counts follow them, over this pass and the one after the update);
+        None when no difference can be formed. The phases of `without` are left out, and
+        no code row is formed where `sd` has no code."""
         opt = self.opt
         rows, v, blocks = [], [], []
         used = set()
@@ -909,9 +927,9 @@ class Rtk:
             k += m
         return H, v, R, used
 
-    def _update_float(self, H, v, R, used):
-        """The measurement update and the lock counters (RTKLIB filter); False, with the
-        state untouched, when the innovation covariance is singular."""
+    def _update_float(self, H, v, R):
+        """The measurement update (RTKLIB filter); False, with the state untouched, when
+        the innovation covariance is singular."""
         n = len(self.x)
         S = H @ self.P @ H.T + R
         try:
@@ -920,11 +938,6 @@ class Rtk:
             return False
         self.x = self.x + K @ v
         self.P = (np.eye(n) - K @ H) @ self.P
-        for key in used:
-            b = self.biases[key]
-            b.lock += 1
-            b.outc = 0
-            b.used = True
         return True
 
     def _resolve_ambiguities(self, signals, common):

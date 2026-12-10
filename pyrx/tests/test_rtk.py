@@ -649,6 +649,98 @@ def test_zero_innovation_limit_means_no_limit():
         assert (rtk.biases[key].lock, fixes[-1].ns) == (lock, ns), limit
 
 
+def _seed_moved(monkeypatch, by):
+    """The single-point seed of every epoch moved by the vector `by` (m)."""
+    import pyrx.rtk as engine
+
+    solve = engine.solve_epoch
+
+    def moved(*args):
+        seed = solve(*args)
+        return replace(seed, position=seed.position + by)
+
+    monkeypatch.setattr(engine, "solve_epoch", moved)
+
+
+def _up(xyz):
+    from pyrx.models import geodetic
+
+    lat, lon, _ = geodetic(xyz)
+    return np.array([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
+
+
+@pytest.mark.parametrize(("error", "used"), [(29.5, True), (33.0, False)])
+def test_a_phase_inside_the_innovation_limit_after_the_update_is_used(monkeypatch, error, used):
+    # RTKLIB forms the double differences before the update and again at the updated
+    # position, and a phase either pass keeps counts as used. The seed is 10 m too high
+    # and one satellite's base code and phase are off by `error` m: its phase row is at
+    # 31 m or 35 m before the update, outside the limit of 30 m, and at 28 m or 32 m after
+    _seed_moved(monkeypatch, 10.0 * _up(ROVER))
+    ephs = constellation()
+    key = ("G04", "G1C")
+    r, b = _pair(np.random.default_rng(7), ephs, TOW, signals=("G1C",))
+    P, L = b.pseudorange.copy(), b.carrier_phase.copy()
+    P[b.sats.index("G04"), 0] += error
+    L[b.sats.index("G04"), 0] += error / wavelength("G1C")
+    rtk = _rtk(ephs)
+    fix = rtk.step(r, replace(b, pseudorange=P, carrier_phase=L))
+    bias = rtk.biases[key]
+    counts = (fix.ns, bias.lock, bias.outc, bias.used)
+    assert counts == ((6, 1, 0, True) if used else (5, 0, 0, False))
+    # the update itself had no row of it either way: its ambiguity is as it began
+    assert rtk.P[rtk._index(key), rtk._index(key)] == pytest.approx(30.0**2)
+
+
+def test_a_satellite_above_the_rover_mask_after_the_update_is_used(monkeypatch):
+    # the rover's mask is asked at the position the residuals are formed at: the seed
+    # before the update, the updated position after it. Here the seed is 12 m off, away
+    # from the lowest satellite, which stands 0.00012 degree lower there, and the mask
+    # lies between its two elevations (the updated position is within 1.5 m of the true)
+    from pyrx.models import azimuth_elevation, geodetic
+    from pyrx.orbits import satellite_state
+
+    ephs = constellation()
+    key = ("G02", "G1C")
+    lat, lon, _ = llh = geodetic(USUD)
+    east = np.array([-np.sin(lon), np.cos(lon), 0.0])
+    north = np.array([-np.sin(lat) * np.cos(lon), -np.sin(lat) * np.sin(lon), np.cos(lat)])
+    az = azimuth_elevation(USUD, satellite_state(ephs[1], TOW - 0.07).position, llh)[0]
+    away = -(np.sin(az) * east + np.cos(az) * north)
+    rover = USUD + 1e3 * away  # lower than at the base, which selects on its own elevation
+    seen = []
+
+    def run(mask, by):
+        _seed_moved(monkeypatch, by)
+        rtk = _rtk(ephs, mask_deg=mask)
+        residuals = rtk._residuals
+
+        def spy(obs, xyz, sats, which, doy, mask):
+            out = residuals(obs, xyz, sats, which, doy, mask)
+            if which == 1:
+                seen.append(np.degrees(out["G02"][3]))
+            return out
+
+        rtk._residuals = spy
+        pair = _pair(np.random.default_rng(7), ephs, TOW, signals=("G1C",), rover=rover)
+        fix = rtk.step(*pair)
+        monkeypatch.undo()
+        return fix, rtk.biases[key], len(seen)
+
+    n = run(5.0, np.zeros(3))[2]
+    run(5.0, 12.0 * away)
+    true, low = seen[0], seen[n]  # G02 at the true place and at the moved seed
+    assert true - low > 1e-4
+    fix, bias, _ = run((true + low) / 2.0, 12.0 * away)
+    np.testing.assert_allclose(fix.float_position, rover, atol=2.0, rtol=0)
+    assert (fix.ns, bias.lock, bias.outc, bias.used) == (6, 1, 0, True)
+    # and the other way: above the mask at the seed, under it after the update
+    fix, bias, _ = run(true + (true - low) / 2.0, -12.0 * away)
+    assert (fix.ns, bias.lock, bias.outc, bias.used) == (6, 1, 0, True)
+    # a mask above both is none of this
+    fix, bias, _ = run(true + 2.0 * (true - low), -12.0 * away)
+    assert (fix.ns, bias.lock, bias.outc, bias.used) == (5, 0, 0, False)
+
+
 @pytest.mark.parametrize("sat", ["G01", "G03"])
 def test_a_dropped_phase_row_is_no_use_of_its_ambiguity(sat):
     # RTKLIB's vsat: the lock, outage and satellite counts follow the phase rows that pass
