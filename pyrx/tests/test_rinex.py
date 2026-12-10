@@ -39,14 +39,11 @@ def test_gps_datetime():
 
 
 def test_ura_metres():
-    assert [ura_metres(i) for i in (0, 1, 6, 7, 14, 15)] == [
-        2.0,
-        2.8284271247461903,
-        16.0,
-        32.0,
-        4096.0,
-        6144.0,
-    ]
+    # the nominal values of RINEX 3.05 Table A6, which a navigation record states
+    assert [ura_metres(i) for i in range(16)] == [
+        2.0, 2.8, 4.0, 5.7, 8.0, 11.3, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0, 1024.0, 2048.0,
+        4096.0, 8192.0,
+    ]  # fmt: skip
 
 
 @pytest.mark.filterwarnings("ignore::FutureWarning")  # xarray, raised inside georinex
@@ -112,8 +109,19 @@ def test_nav_round_trip(tmp_path):
     assert iono_read.beta == pytest.approx(iono.beta, rel=1e-4)
 
 
+@pytest.mark.parametrize("index, written", [(1, "2.8"), (3, "5.7"), (5, "1.13"), (15, "8.192")])
+def test_nav_writer_states_the_accuracy_of_table_a6(tmp_path, index, written):
+    # 2.8 m, not 2.828; and no accuracy prediction is 8192 m, which reads back as index 15
+    [eph] = constellation()[:1]
+    write_rinex_nav(tmp_path / "u.nav", [replace(eph, ura=index)], {eph.prn: 28800.0})
+    accuracy = (tmp_path / "u.nav").read_text().splitlines()[-2][4:23]
+    assert accuracy.strip().startswith(written + "0000") and float(accuracy) == ura_metres(index)
+    [back], _ = read_rinex_nav(tmp_path / "u.nav")
+    assert back.ura == index
+
+
 def test_ura_index_round_trips_the_nominal_values():
-    assert [ura_index(ura_metres(i)) for i in range(15)] == list(range(15))
+    assert [ura_index(ura_metres(i)) for i in range(16)] == list(range(16))
     assert ura_index(2.4) == 0 and ura_index(2.41) == 1
     assert ura_index(6144.0) == 14 and ura_index(7000.0) == 15  # 6144 m is the top interval's bound
     assert len(URA_BOUNDS) == 15 and URA_BOUNDS[0] == 2.4 and URA_BOUNDS[14] == 6144.0

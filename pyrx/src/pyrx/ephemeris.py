@@ -9,13 +9,17 @@ URA_BOUNDS = (
 )  # fmt: skip
 
 
+# the SV accuracy a RINEX navigation record states for each URA index (RINEX 3.05 Table A6):
+# the index's nominal value to one decimal, and 8192 m for index 15, no accuracy prediction
+URA_NOMINAL = (
+    2.0, 2.8, 4.0, 5.7, 8.0, 11.3, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0, 1024.0, 2048.0, 4096.0,
+    8192.0,
+)  # fmt: skip
+
+
 def ura_metres(index: int) -> float:
-    """SV accuracy in meters from the 4-bit URA index (IS-GPS-200 20.3.3.3.1.3)."""
-    if index <= 6:
-        return 2.0 ** (1 + index / 2)
-    if index < 15:
-        return 2.0 ** (index - 2)
-    return 6144.0
+    """SV accuracy in meters of the 4-bit URA index, as a RINEX navigation record states it."""
+    return URA_NOMINAL[index]
 
 
 def ura_index(metres: float) -> int:
