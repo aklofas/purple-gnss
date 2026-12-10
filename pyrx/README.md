@@ -807,7 +807,8 @@ it has moved, neither vouches, and the phase in question goes to the test agains
 of the epoch. No phase restarts for having moved, an unflagged phase is not touched, and
 the 5 cm geometry-free test is as it was. There is no verdict, and the engine is as
 without the option, with fewer than twelve unflagged phases (`CHANGE_MIN_PHASES`), or
-when the phases the solution explains, less one per unknown, do not outnumber the
+when the phases the solution explains, less one per unknown it fits (the position and
+a clock for each frequency it has an unflagged phase of), do not outnumber the
 unflagged phases it leaves out: those could be the receiver's motion. The phases of a
 frequency are judged only when the solution explains those of three or more satellites on
 it (`CHANGE_MIN_BAND`): a clock fitted to one or two satellites explains them whatever

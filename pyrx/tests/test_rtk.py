@@ -2004,6 +2004,31 @@ def test_the_majority_counts_one_phase_off_for_every_unknown(bands, sats, flagge
     assert exact == 0 if least is None else exact >= least
 
 
+@pytest.mark.parametrize("unflagged", [False, True])
+def test_a_clock_no_unflagged_phase_tells_is_no_unknown_of_the_majority(unflagged):
+    # two frequencies, five unknowns, seven of 20 unflagged phases moved: thirteen less
+    # five outnumber seven by one. One phase of a third frequency beside them, whose clock
+    # nothing else measures, changes no count: flagged, its clock is not fitted, and
+    # unflagged it is explained for nothing by the unknown it brings. The verdicts on the
+    # other phases stand, and the phase itself is not judged
+    verdicts = 0
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        change, los, band, sat, clean = _changes(rng, 10)
+        which = np.sort(rng.permutation(len(change))[:7])
+        change[which] += rng.uniform(0.2, 1.0, 7) * rng.choice([-1, 1], 7)
+        alone = _moved(change, los, band, sat, clean, 0.03)
+        more = _moved(
+            np.append(change, 3.0), np.vstack([los, los[0]]), np.append(band, 2),
+            np.append(sat, 0), np.append(clean, unflagged), 0.03,
+        )  # fmt: skip
+        assert (alone is None) == (more is None)
+        if alone is not None:
+            assert _which(more) == _which(alone) == list(which)
+            verdicts += 1
+    assert verdicts >= 13
+
+
 def test_no_verdict_when_no_unflagged_line_of_sight_has_a_part_in_one_direction():
     # the unflagged satellites stand in one plane through the antenna: a step of the rover
     # across it shows in none of their phases, and the flagged one off the plane would be
