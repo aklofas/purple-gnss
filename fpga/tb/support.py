@@ -18,6 +18,7 @@ from cocotb.triggers import (
     ValueChange,
     with_timeout,
 )
+from cocotb.types import LogicArray
 from cocotb.utils import get_sim_time
 from pyrx.codes import CA_CHIP_RATE
 from pyrx.signals import L1_FREQ
@@ -429,6 +430,7 @@ class SpiMaster:
         dut.spi_sck.value = 0
         dut.spi_io_i.value = 0
         dut.spi_cs_n.value = 1
+        self.released_samples = 0  # read-data samples taken while the slave had let go
 
     def _expect_driven(self, lanes: int) -> None:
         if int(self.dut.spi_cs_n.value):
@@ -444,6 +446,12 @@ class SpiMaster:
         await Timer(self.half_ns, unit="ns")
         self._expect_driven(driven)
         inp = dut.spi_io_o.value
+        if driven and int(dut.spi_cs_n.value):
+            # a pulse on chip select at the sample: the slave has released the lanes, and the
+            # pin reads its pull-down (the board constrains one on every lane) whatever the
+            # slave's output register holds
+            self.released_samples += 1
+            inp = LogicArray("0000")
         dut.spi_sck.value = 1
         await Timer(self.half_ns, unit="ns")
         dut.spi_sck.value = 0

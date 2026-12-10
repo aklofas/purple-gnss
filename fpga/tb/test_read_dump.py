@@ -13,24 +13,25 @@ K = 1
 SUMS = {R.IE: 1, R.QE: -2, R.IP: 3, R.QP: -4, R.IL: 5, R.QL: -6}
 PILOT_SUMS = SUMS | {R.IPD: 7, R.QPD: -8}  # a build with the data code: eight sums
 EPOCH = ("read", R.ch(K, R.EPOCH))
-BURST = [("read", R.ch(K, R.DUMP_BURST) + i) for i in range(R.dump_burst_words(6))]
-PILOT_BURST = [("read", R.ch(K, R.DUMP_BURST) + i) for i in range(R.dump_burst_words(8))]
+BURST = [("burst", R.ch(K, R.DUMP_BURST) + i) for i in range(R.dump_burst_words(6))]
+PILOT_BURST = [("burst", R.ch(K, R.DUMP_BURST) + i) for i in range(R.dump_burst_words(8))]
 CLEAR = ("write", R.DUMP_CLEAR)
 FULL = [*BURST, CLEAR, EPOCH]  # a read with nothing landing on it
 TORN = BURST  # a dump replaced the registers: no clear
 
 
 class FakeBus:
-    """Returns scripted EPOCH values in order and logs every access in sequence; every
-    offset of the dump block that holds none of the build's sums reads EPOCH."""
+    """Returns scripted EPOCH values in order and logs every access in sequence, a word of a
+    burst apart from a single read; every offset of the dump block that holds none of the
+    build's sums reads EPOCH."""
 
     def __init__(self, epochs: list[int], sums: dict[int, int] = SUMS):
         self.epochs = list(epochs)
         self.sums = sums
         self.log: list[tuple[str, int]] = []
 
-    async def read(self, addr: int) -> int:
-        self.log.append(("read", addr))
+    async def read(self, addr: int, kind: str = "read") -> int:
+        self.log.append((kind, addr))
         offset = addr - R.ch(K, 0)
         if offset in self.sums:
             return self.sums[offset] & 0xFFFF_FFFF
@@ -38,7 +39,7 @@ class FakeBus:
         return self.epochs.pop(0)
 
     async def read_words(self, addr: int, n: int) -> list[int]:
-        return [await self.read(addr + i) for i in range(n)]
+        return [await self.read(addr + i, "burst") for i in range(n)]
 
     async def write(self, addr: int, data: int) -> None:
         self.log.append(("write", addr))
