@@ -7,7 +7,7 @@ from dataclasses import replace
 import cocotb
 import numpy as np
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, RisingEdge, Timer
+from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, Timer
 from pyrx.acquisition import acquire_l1ca
 from pyrx.codes import gps_ca
 from pyrx.samples import read_samples
@@ -342,9 +342,10 @@ async def frame_whose_header_finds_the_queue_full_is_dropped_whole(dut):
 
 
 @cocotb.test()
-async def events_during_a_fabric_stall_are_all_counted(dut):
-    # the counts cross from the SCK domain, so they must survive a stretch in which the
-    # fabric clock does not run: 40 rejected frames and one long dropped burst
+async def frames_during_a_fabric_stall_run_together(dut):
+    # a frame end takes fabric clock edges, so while the fabric clock does not run none is
+    # seen: the stall's first frame is parsed and counted, and everything after it, a valid
+    # burst included, is taken as more of that frame. The count crosses once the clock is back
     spi = await start(dut)
     await ClockCycles(dut.clk, 4)
     spi.clock.cancel()
@@ -353,8 +354,10 @@ async def events_during_a_fabric_stall_are_all_counted(dut):
     await spi.write_words(R.PB_DATA, range(300), increment=False, quad=True)
     spi.clock = fabric_clock(dut)
     await ClockCycles(dut.clk, 20)
-    assert await link_status(spi) == (40, 1, 0)
-    assert await spi.read(R.PB_ADDR) == 3  # the three words the queue held
+    assert await link_status(spi) == (1, 0, 0)
+    assert await spi.read(R.PB_ADDR) == 0
+    await spi.write(R.MEAS_PERIOD, 0x12345678)
+    assert await spi.read(R.MEAS_PERIOD) == 0x12345678
 
 
 @cocotb.test()
@@ -400,10 +403,51 @@ async def glitch_cs(dut, active: list, widths_ns) -> int:
     return n
 
 
+async def pulse_cs_after_fall(dut, at_ps: int, width_ps: int) -> None:
+    """One high pulse on chip select, starting at_ps after its next falling edge."""
+    await FallingEdge(dut.spi_cs_n)
+    await Timer(at_ps, unit="ps")
+    dut.spi_cs_n.value = 1
+    await Timer(width_ps, unit="ps")
+    dut.spi_cs_n.value = 0
+
+
+@cocotb.test()
+async def cs_glitch_right_after_the_frame_start_does_not_end_it(dut):
+    # one pulse on chip select at each nanosecond of a frame's first 32, at every phase of the
+    # fabric clock: the fabric clock has not seen chip select low yet, the first SCK edge at
+    # the rated rate has come, and the frame logic must not take the pulse for the end of the
+    # frame before. A write, then a read back through a frame with the same pulse
+    spi = await start(dut)
+    n = 0
+    for quad in (False, True):
+        fast = SpiMaster(dut, RATED_NS, quad)
+        for width_ps in (1000, 8000):
+            for at_ps in range(1000, 33_000, 1000):
+                for phase_ps in range(500, 1000 * CLK_NS, 1000):
+                    n += 1
+                    where = (quad, width_ps, at_ps, phase_ps)
+                    pulse = cocotb.start_soon(pulse_cs_after_fall(dut, at_ps, width_ps))
+                    await fast._begin(fast._command(True, False, quad)[0], R.MEAS_PERIOD, phase_ps)
+                    await fast._word_out(n, quad)
+                    await pulse
+                    await fast._end()
+                    assert int(dut.core.meas_period.value) == n, where
+                    pulse = cocotb.start_soon(pulse_cs_after_fall(dut, at_ps, width_ps))
+                    await fast._begin(fast._command(False, False, quad)[0], R.MEAS_PERIOD, phase_ps)
+                    for _ in range(8):
+                        await fast._clock()
+                    got = await fast._word_in(quad)
+                    await pulse
+                    await fast._end()
+                    assert got == n, where
+    assert await link_status(spi) == (0, 0, 0)
+
+
 @cocotb.test()
 async def cs_glitches_inside_a_frame_do_not_end_it(dut):
     # chip select pulsing high for less than a fabric clock inside a frame: a frame ends only
-    # when the fabric clock has seen chip select high twice in a row, so every word of a long
+    # when chip select has stayed high over four fabric clock edges, so every word of a long
     # write burst lands and a read burst returns its words, on one lane and on four
     spi = await start(dut)
     words = [int(w) for w in np.random.default_rng(5).integers(0, 2**32, size=200)]
