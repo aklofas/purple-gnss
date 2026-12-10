@@ -996,7 +996,7 @@ async def event_stamp_latches_sample_count(dut):
 @cocotb.test()
 async def event_stamp_counts_close_events_as_missed(dut):
     # a second edge before 16 samples have passed since the last stamp is dropped and
-    # counted, so the stamp words hold still while they are read; the sixteenth sample is
+    # counted (a reader still brackets the stamp words with EVT_SEQ); the sixteenth sample is
     # far enough
     bus = await start_pins(dut)
     await bus.write(R.EVT_CTRL, R.EVT_ENABLE)

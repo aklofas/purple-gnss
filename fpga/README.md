@@ -124,8 +124,10 @@ it exactly.
    ahead and behind (0.25 chip by default, pyrx's spacing; 0.5 chip as the alternative),
    decided on the top two bits of the fraction. A set code bit is a chip of value −1 and
    negates the mix.
-3. Six accumulators, early/prompt/late × I/Q, 25 bits wide, wrap on overflow (20 code periods
-   of 38 400 samples at ±6 reach 4 608 000, so they never do in use). A channel with the
+3. Six accumulators, early/prompt/late × I/Q, 25 bits wide, wrapping on overflow: a dump
+   of up to 2,796,202 samples at ±6 each cannot wrap them, and 20 code periods of 38,400
+   samples are 768,000. Nothing checks the count, and a code step far below the code's rate
+   makes a dump that long. A channel with the
    data code has two more, `IPD` and `QPD`: the same mix times the data code's chip at the
    chip index, the prompt position, on the pilot's code phase (the two codes of a satellite
    are chip-aligned). That makes eight sums per dump.
@@ -164,17 +166,17 @@ Global block at `0x0000`:
 |---|---|---|---|
 | 0x00 | `ID` | R | `0x50474E53` |
 | 0x01 | `VERSION` | R | `0x000F0400`: bits 15:0 = `0x0400`, the register map's version (`0x0300` had six sums in every build, the dump burst's closing `EPOCH` fixed at 0x16, the measurement latch at 0x18, real samples only and a code write address that wrapped at the code's length; `0x0200` an oversampled single-lane SPI slave whose command bytes carried no signature, a code NCO limited to a quarter chip per sample, one code period per dump and no `CH_START_SAMPLE`); bit 16 = measurement latch, bit 17 = `CH_START_SAMPLE`, bit 18 = SCK-clocked slave with a four-lane data phase, bit 19 = event stamp |
-| 0x02 | `CTRL` | RW | bit0 global enable, bit1 soft reset (self-clearing, resets everything but the RAM contents: playback samples and code chips), bit2 source (0 pins, 1 playback), bit3 `SAMPLE_IQ` (0 real samples, 1 complex, see above; reset 0; write it while the channels are disabled: a change while one runs corrupts that dump) |
+| 0x02 | `CTRL` | RW | bit0 global enable, bit1 soft reset (self-clearing, resets everything but the RAM contents: playback samples and code chips; the other bits of the write that sets it are cleared with the rest, as is a write on the bus clock right after it, so write the mode again afterwards), bit2 source (0 pins, 1 playback), bit3 `SAMPLE_IQ` (0 real samples, 1 complex, see above; reset 0; write it while the channels are disabled: a change while one runs corrupts that dump) |
 | 0x03 | `STATUS` | R | bit0 pll_lock, bit1 playback running, bit2 playback done |
 | 0x04 | `SAMPLE_CNT_LO` | R | valid samples since reset, counted while `CTRL` bit 0 is set; live |
 | 0x05 | `SAMPLE_CNT_HI` | R | bits 47:32 of the same count, live: for a coherent 48-bit value use `MEAS_SAMPLE_LO/HI` after a `MEAS_TRIG`, or read `LO`, `HI`, `LO` and retry when `LO` wrapped |
 | 0x06 | `DUMP_PENDING` | R | bit k = channel k has an unread dump |
-| 0x07 | `DUMP_CLEAR` | W | write bits to clear |
+| 0x07 | `DUMP_CLEAR` | W | write 1 to bit k to clear channel k's bit of `DUMP_PENDING` |
 | 0x08 | `MEAS_TRIG` | W | write 1: measurement strobe on the next valid sample after the write; a write on the clock of a periodic strobe gets its own strobe one valid sample later |
 | 0x09 | `MEAS_PERIOD` | RW | valid samples between periodic strobes, counted from the write: `MEAS_PERIOD` valid samples pass after it without a periodic strobe and the next one is latched (its `MEAS_SAMPLE` is the sample count after the write plus `MEAS_PERIOD`); 0 = off |
 | 0x0A | `N_CHANNELS` | R | |
 | 0x0B | `PLAYBACK_CTRL` | W | bit0 start, one-shot from sample 0 |
-| 0x0C | `PLAYBACK_LEN` | RW | samples; clamped to `PB_DEPTH`, 0 is done at once |
+| 0x0C | `PLAYBACK_LEN` | RW | samples to play; a run plays at most `PB_DEPTH` of them, and the register reads back what was written, not the clamped length. 0 is done at once, and 0 is its reset value |
 | 0x0D | `PB_DEPTH` | R | playback RAM size in samples |
 | 0x0E | `MEAS_SEQ` | R | measurement strobes since reset; read it before and after a channel's `MEAS_*` words and read again if it changed |
 | 0x0F | `LINK_STATUS` | R | the SPI slave's error counters; each counts frames and saturates (at 0xFFFF, 0xFF and 0xFF). Bits 15:0: frames rejected for a command byte without the signature. Bits 23:16: frames in which a request found no room on its way to the fabric side, a write word or a frame's command and address, a read's included (only a stalled fabric clock does this; from the first request refused, the rest of the frame is dropped too). Bits 31:24: read frames in which a word was due and had not arrived (the frame returns zeros from that word on); the slave takes the next word at the last bit of the one it is sending, so a frame can count here for a word the master did not go on to clock out. A soft reset zeroes all three, on the fabric side: an event still on its way across from the SCK side when the reset is written counts after it |
@@ -183,28 +185,27 @@ Global block at `0x0000`:
 | 0x12 | `CODE_EPOCHS` | R | epochs per code period: 1 in every build so far. An epoch is `CODE_LEN` / `CODE_EPOCHS` chips, `CH_INTEG` counts epochs per dump and `EPOCH` counts dumps, so a build for a code that is dumped several times per period needs no other map |
 | 0x100 | `PB_ADDR` | RW | playback word index; a `PB_DATA` write at or past the end (`PB_DEPTH` / 16 words) is dropped and leaves it there |
 | 0x101 | `PB_DATA` | W | 16 samples, bits [2i+1:2i] = sample 16·addr+i; auto-increments `PB_ADDR`; burst it with a fixed address (command bit 6 = 0) |
-
 | 0x200 | `EVT_CTRL` | RW | event stamp: bit0 enable, bit1 edge (0 rising, 1 falling) |
 | 0x201 | `EVT_SEQ` | R | events stamped since reset |
 | 0x202, 0x203 | `EVT_SAMPLE_LO/HI` | R | the 48-bit sample count at the latest event, the count `MEAS_SAMPLE` uses |
-| 0x204 | `EVT_MISSED` | R | events dropped because they came before 16 samples had passed since the last stamp |
+| 0x204 | `EVT_MISSED` | R | events dropped because they came before 16 samples had passed since the last stamp (32 bits; wraps to 0) |
 
 Channel k at `0x1000 + k·0x100` (up to 16 channels):
 
 | Offset | Name | Access | Notes |
 |---|---|---|---|
 | 0x00 | `CH_CTRL` | RW | bit0 enable |
-| 0x01, 0x02 | `CH_START_SAMPLE_LO/HI` | R | the 48-bit sample count of the first sample the channel accepted after its latest enable (the n0 of the carrier-phase formula below); 0 until then, and a disabled channel keeps its last value |
+| 0x01, 0x02 | `CH_START_SAMPLE_LO/HI` | R | the 48-bit sample count of the first sample the channel accepted after its latest enable (the n0 of the carrier-phase formula below). 0 after a reset; a disabled channel keeps its last value, and so does an enabled one until it accepts its first sample |
 | 0x03 | `CARR_STEP` | W | carrier NCO step, cycles per sample × 2^32; staged until `CODE_STEP` is written |
 | 0x04 | `CODE_STEP` | W | bits 31:0 of the code NCO step, chips per sample × 2^34; its write commits `CARR_STEP`, `CODE_STEP_HI` and itself together, and they take effect at the end of the code period, or at once while disabled and in the seven clocks after the enable is written |
 | 0x05 | `CARR_PHASE` | W | carrier NCO phase; written only while disabled |
 | 0x06 | `CODE_PHASE_FRAC` | W | bits 31:0 of the code phase's 34-bit chip fraction; written only while disabled |
 | 0x07 | `CODE_CHIP` | W | the code phase in quarter chips, 0 to 4·`CODE_LEN` − 1 (4091 for L1 C/A): the chip index of the prompt tap times four, plus the top two bits of the chip fraction; written only while disabled; a value past the end is ignored |
-| 0x08 | `SPACING_Q` | RW | early/late offset in quarter chips, 1 or 2 (reset 1; 0 and 3 act as 1) |
-| 0x09 | `CODE_WR_ADDR` | RW | code word address, 10 bits: bits 8:0 the word index in a code (0..31 for 1023 chips, 0..319 for 10,230), bit 9 (0x200) selects the data code's memory |
-| 0x0A | `CODE_WR_DATA` | W | 32 chips, bit i = chip 32·index+i, set = chip value −1; auto-increments `CODE_WR_ADDR`; burst it with a fixed address (command bit 6 = 0); written only while the channel is disabled. A write to a word the build does not have (an index past the code's last word, or the data code in a build without one) is dropped, the address still advancing |
+| 0x08 | `SPACING_Q` | RW | early/late offset in quarter chips, 1 or 2 (reset 1; 0 and 3 act as 1 and read back as written) |
+| 0x09 | `CODE_WR_ADDR` | RW | code word address, 10 bits: bits 8:0 the word index in a code (0..31 for 1023 chips, 0..319 for 10,230), bit 9 (0x200) selects the data code's memory. Each `CODE_WR_DATA` write that is taken adds 1 to all ten bits: from 0x1FF the address goes on into the data code's memory, and from 0x3FF back to word 0, so write it before each code |
+| 0x0A | `CODE_WR_DATA` | W | 32 chips, bit i = chip 32·index+i, set = chip value −1; auto-increments `CODE_WR_ADDR`; burst it with a fixed address (command bit 6 = 0). Taken only while the channel is disabled: a write to an enabled channel changes nothing, the address included. A write to a word the build does not have (an index past the code's last word, or the data code in a build without one) is dropped, the address still advancing |
 | 0x0B | `EPOCH` | R | dumps so far, counted when the dump lands two clocks after its last sample |
-| 0x0C | `DUMP_MISSED` | R | dumps that landed while the pending bit was still set (16 bits) |
+| 0x0C | `DUMP_MISSED` | R | dumps that landed while the pending bit was still set (16 bits; wraps to 0, so compare two reads modulo 2^16) |
 | 0x0D | `CH_INTEG` | RW | epochs (code periods, with `CODE_EPOCHS` = 1) per dump, 1 to 20 (reset 1; a write of 0 stores 1, of more than 20 stores 20); takes effect at the next dump, or at once while disabled |
 | 0x0E | `CODE_STEP_HI` | W | bits 33:32 of the code NCO step (reset 0): 0 for any code below a quarter chip per sample, L1 C/A included; 1 for a 10.23 Mchip/s code at 38.4 MHz. Staged like `CARR_STEP` until `CODE_STEP` is written |
 | 0x0F | `EPOCH` again | R | the same word as 0x0B |
@@ -234,6 +235,14 @@ eight sums end on `IPD`. Otherwise write `DUMP_CLEAR`
 and read `EPOCH` a third time; if that changed, a dump landed around the clear and sits in the
 registers whether or not the clear caught it, so keep the dump just read and read again at once,
 whatever `DUMP_PENDING` says (the bench's `read_dump` and `read_dumps_now` are the reference).
+Start a read when the channel's bit of `DUMP_PENDING` is set, and clear with that bit alone
+(`DUMP_CLEAR` = 1 << k).
+
+`DUMP_CLEAR` acknowledges whichever dump is pending when it lands, not the one that was read.
+If a dump lands around the clear and another before the read that follows, one of them is
+gone, and `DUMP_MISSED` may not have counted it. The record of a lost dump is `EPOCH`, which
+counts every dump: a step of more than one between two dumps read is the number lost.
+Servicing a dump within one dump period keeps that from happening.
 
 The measurement latch is what pseudoranges are built from: one strobe, by `MEAS_TRIG` or
 every `MEAS_PERIOD` samples, captures every channel's state on the same sample, so the code
@@ -254,18 +263,27 @@ for a channel whose enable was in effect before the first valid sample and never
 
 The event stamp ties an outside edge to the sample count: an IMU's data-ready line, a pulse
 per second, on the bench a timer output of the MCU. The `evt_in` pin passes a two-flop
-synchronizer, and the chosen edge latches the count of the sample then going in, two clocks
-after the pin changed; `EVT_SEQ` counts the stamps. Read `EVT_SEQ`, the two sample words and
-`EVT_SEQ` again, and read again when it changed. An edge that comes before 16 samples have
-passed since the last stamp is not stamped but counted in `EVT_MISSED`; the spacing is counted
-in samples, so with no samples flowing only the first edge is stamped.
+synchronizer, and the chosen edge latches the sample count as it stands two to three clocks
+after the pin changed, depending on where in a clock period it did: the index of the sample
+going in on that clock, or of the next one to come when none is. A pulse must last longer than
+a fabric clock period to be seen. `EVT_SEQ` counts the stamps. Read `EVT_SEQ`, the two sample
+words and `EVT_SEQ` again, and read again when it changed: that check is what keeps a read
+whole, since a stamp can be replaced 16 samples after it was taken. An edge that comes before
+16 samples have passed since the last stamp is not stamped but counted in `EVT_MISSED`; the
+spacing is counted in samples, so with no samples flowing only the first edge is stamped.
+
+The stamp goes to the first edge the pin shows, with no debouncing and no check that the level
+holds. A glitch ahead of the real edge therefore takes the stamp, and the real edge shows only
+as a count in `EVT_MISSED` (within 16 samples of the glitch) or as a second stamp. A source
+that can glitch needs conditioning ahead of the pin.
 
 Three things to know when driving the bus. A channel's enable takes effect eight clocks after
 it is written (the channel spends them re-reading the chips around its code phase, so a phase
 or code write followed at once by enable is still exact). The sample rate must exceed the
 chip rate, because the chip index advances at most once per sample. And playback runs from the clock `PLAYBACK_CTRL` is written, whatever the global enable, the
 source and the channels are doing, so write it last: code and samples, steps and phases,
-`CH_CTRL`, `CTRL` (enable and the playback source), then `PLAYBACK_CTRL`, at least eight clocks
+`CH_CTRL`, `CTRL` (enable and the playback source), `PLAYBACK_LEN` (0 after a reset, which
+ends a run at once), then `PLAYBACK_CTRL`, at least eight clocks
 after the last `CH_CTRL` write on the direct bus (any SPI transaction is far longer). A channel
 enabled or a source selected after the start misses samples and nothing flags it, and
 `PLAYBACK_CTRL` written while a run is in progress is unsupported.
