@@ -135,6 +135,20 @@ def test_of_two_records_at_the_same_distance_the_last_in_rtklibs_order_is_select
     # two records of one toe and different issues, neither with a time: as listed
     c = replace(a, iode=3)
     assert select_ephemeris([a, c], 4, 100.0) is c and select_ephemeris([c, a], 4, 100.0) is a
+    # RTKLIB compares the whole second of the transmission time: two records sent within
+    # one second are in the order of their toes, whatever the fractions say
+    frac_a, frac_b = replace(a, ttr=30.9), replace(b, ttr=30.1)
+    for ephs in ([frac_a, frac_b], [frac_b, frac_a]):
+        assert select_ephemeris(ephs, 4, 3600.0) is frac_b
+    # a negative time (a data set of the week after its record's) is cut toward zero as well
+    neg_a, neg_b = replace(a, ttr=-7170.1), replace(b, ttr=-7170.9)
+    for ephs in ([neg_a, neg_b], [neg_b, neg_a]):
+        assert select_ephemeris(ephs, 4, 3600.0) is neg_b
+    # the repeats of one issue keep their fractions: the one sent last by the time stands
+    again = replace(frac_b, ttr=30.6, health=1)
+    for ephs in ([frac_b, again], [again, frac_b]):
+        assert select_ephemeris(ephs, 4, 3600.0) is again
+        assert select_ephemeris(ephs, 4, 30.5) is frac_b
 
 
 def test_an_issue_broadcast_again_is_taken_as_last_transmitted_by_the_time():
