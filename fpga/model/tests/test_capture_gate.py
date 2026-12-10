@@ -18,8 +18,11 @@ ON_RECORDING = [
 
 
 def _pytest(selection, **env):
-    """Run pytest on `selection` with only the given capture variables set."""
-    keep = {k: v for k, v in os.environ.items() if not k.startswith("PYRX_")}
+    """Run pytest on `selection` with only the given capture variables set, and without the
+    options of the run that started it (a `-k` there would deselect the child's one test)."""
+    keep = {
+        k: v for k, v in os.environ.items() if not k.startswith("PYRX_") and k != "PYTEST_ADDOPTS"
+    }
     command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", selection]
     return subprocess.run(
         command, cwd=FPGA, env=keep | env, capture_output=True, text=True, check=False
@@ -41,6 +44,12 @@ def test_a_missing_recording_fails_under_the_gate(selection, captures, tmp_path)
     run = _pytest(selection, **env)
     assert run.returncode == 1 and "PYRX_REQUIRE_CAPTURES is set" in run.stdout, run.stdout
     assert "skipped" not in run.stdout
+
+
+def test_child_runs_do_not_take_the_parent_run_s_options(monkeypatch):
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k no_test_has_this_name")
+    run = _pytest("tb/test_build_cache.py")
+    assert run.returncode == 0 and "passed" in run.stdout, run.stdout + run.stderr
 
 
 def test_the_gate_leaves_tests_that_need_no_recording_running():
