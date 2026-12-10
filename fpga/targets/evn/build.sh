@@ -6,6 +6,11 @@ set -euo pipefail
 cd "$(dirname "$0")"
 N=${1:-1}
 KIND=${2:-}
+# checked before anything is removed: the count names the output directory
+case "$N" in
+    [1-9]|1[0-6]) ;;
+    *) echo "channel count '$N' is not a number from 1 to 16" >&2; exit 1 ;;
+esac
 case "$KIND" in
     "") OUT=build/n$N; PARAMS="" ;;
     l5) OUT=build/l5n$N; PARAMS="chparam -set CODE_LEN 10230 -set DATA_CODE 1 top;" ;;

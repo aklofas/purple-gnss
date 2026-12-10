@@ -96,7 +96,9 @@ only while valid, so a channel fed from the playback RAM freezes when the RAM en
 A core is built with one kind of channel (`rtl/channel.v`'s parameters): `CODE_LEN` = 1023
 for L1 C/A, or `CODE_LEN` = 10230 with `DATA_CODE` = 1 for a signal tracked on its pilot
 (GPS L5, Galileo E5a), where each channel holds the pilot's code and the data component's
-code. The sample format does not depend on the build.
+code. The sample format does not depend on the build. The core does not elaborate with more
+than 16 channels (the map's slots) or with a code longer than 16,384 chips (the 512 words
+`CODE_WR_ADDR` addresses), and `targets/evn/build.sh` takes a channel count from 1 to 16.
 
 Per sample, a channel (`rtl/channel.v`, `fpgamodel.channel.Channel`) does the following, all
 in integers; the model's `step` method is the definition and the cocotb benches hold the RTL to

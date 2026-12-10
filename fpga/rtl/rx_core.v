@@ -45,6 +45,15 @@ module rx_core #(
                                                 // CH_START_SAMPLE, quad SPI link, event stamp
     localparam N_SUMS     = (DATA_CODE != 0) ? 8 : 6;  // correlator sums per dump
     localparam CODE_WORDS = (CODE_LEN + 31) / 32;
+    // the map has 16 channel slots, and CODE_WR_ADDR addresses 512 words of a code
+    generate
+        if (N_CHANNELS > 16) begin : g_n_channels_guard
+            $error("N_CHANNELS above 16 is not supported: the map has 16 channel slots");
+        end
+        if (CODE_LEN > 16384) begin : g_code_len_guard
+            $error("CODE_LEN above 16384 is not supported: CODE_WR_ADDR addresses 512 words");
+        end
+    endgenerate
 
     // register offsets, named as in fpgamodel.regmap (the bench checks the two agree)
     localparam [11:0] A_ID = 12'h000, A_VERSION = 12'h001, A_CTRL = 12'h002, A_STATUS = 12'h003,
