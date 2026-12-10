@@ -479,7 +479,10 @@ removed when a satellite misses five epochs that reach the relative
 solution, on a loss-of-lock flag at either receiver, or when the single-differenced
 geometry-free combination of a satellite's first and another signal jumps by more
 than 5 cm. A phase whose code is missing at either receiver keeps the row of the ambiguity
-it has, as in RTKLIB; a new ambiguity needs the code to begin on.
+it has, as in RTKLIB; a new ambiguity needs the code to begin on. An epoch uses a
+phase, for its lock count, its outage and the satellite count, when its double
+difference is formed and within the innovation limit before the update or at the
+updated position, as in RTKLIB.
 
 Residuals use the geometric range with the Earth-rotation term to the antenna
 reference point, the satellite clock with its relativistic term, and the
