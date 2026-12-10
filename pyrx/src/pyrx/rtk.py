@@ -347,6 +347,7 @@ class Rtk:
     ):
         self.ephs = ephs
         self.base_arp = station_arp(base)
+        self.base_delta = np.asarray(base.delta_enu, dtype=float)
         self.rover_delta = np.asarray(rover_delta_enu, dtype=float)
         self.opt = options or RtkOptions()
         if self.opt.slips not in ("restart", "check"):
@@ -471,10 +472,12 @@ class Rtk:
                 out[sat] = (eph, states[0], states[1])
         return out
 
-    def _residuals(self, obs, xyz, sats, which, doy, mask):
-        """Undifferenced phase and code residuals (m) per satellite and signal, with geometry."""
+    def _residuals(self, obs, xyz, delta, sats, which, doy, mask):
+        """Undifferenced phase and code residuals (m) per satellite and signal, with geometry,
+        of an antenna at `xyz`, `delta` (east, north, up) from its marker."""
         llh = geodetic(xyz)
-        lat, _, h = llh
+        # the delay model at the marker, where RTKLIB evaluates it
+        lat, _, h = geodetic(marker_from_arp(xyz, delta))
         zhd = zenith_hydrostatic(lat, h)
         lam = np.array([wavelength(sig) for sig in obs.signals])
         out = {}
@@ -525,8 +528,8 @@ class Rtk:
         sats = self._satellites(rover, base)
         doy = gps_datetime(rover.week, rover.tow).timetuple().tm_yday
         mask = radians(opt.mask_deg)
-        yb = self._residuals(base, self.base_arp, sats, 2, doy, mask)
-        yr = self._residuals(rover, self.x[:3], sats, 1, doy, None)
+        yb = self._residuals(base, self.base_arp, self.base_delta, sats, 2, doy, mask)
+        yr = self._residuals(rover, self.x[:3], self.rover_delta, sats, 1, doy, None)
         # RTKLIB's selsat takes the satellites above the mask at the base, and its slip
         # and ambiguity bookkeeping runs on all of them; the rover's mask and the record's
         # health and accuracy act on the rows of the update alone (zdres)
@@ -558,7 +561,7 @@ class Rtk:
         # RTKLIB forms the double differences again at the updated position, and a phase
         # is used when either pass kept its row: one the innovation limit or the rover's
         # mask kept out of the update counts if it is inside them afterwards
-        yr = self._residuals(rover, self.x[:3], sats, 1, doy, None)
+        yr = self._residuals(rover, self.x[:3], self.rover_delta, sats, 1, doy, None)
         after = [sat for sat in selected if yr[sat][3] >= mask and usable(sats[sat][0])]
         phases = {}
         for sat, sig in sd:
