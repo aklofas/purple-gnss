@@ -377,15 +377,21 @@ def _state(ch: Channel) -> tuple:
     )  # fmt: skip
 
 
+@pytest.mark.parametrize("pilot", [False, True])
 @pytest.mark.parametrize("seed", range(8))
-def test_run_matches_step_under_random_schedules(seed):
+def test_run_matches_step_under_random_schedules(seed, pilot):
     # `run` must equal `step` sample for sample whatever the code length, spacing, phase,
     # step words (including a code step of 0), block boundaries, mid-run step and
     # integration-length writes, disable/phase/enable sequences and `max_dumps` stops:
-    # dumps and the whole state
+    # dumps and the whole state. On real samples with one code, and on I/Q samples with a
+    # data code beside the pilot's
     rng = np.random.default_rng(seed)
-    code_len = int(rng.choice([1023, 1024, 37]))
-    words = rng.integers(0, 2**32, size=32, dtype=np.uint64)
+    if pilot:
+        code_len = int(rng.choice([10230, 1023, 37]))
+        words, data = rng.integers(0, 2**32, size=(2, (code_len + 31) // 32), dtype=np.uint64)
+    else:
+        code_len = int(rng.choice([1023, 1024, 37]))
+        words, data = rng.integers(0, 2**32, size=32, dtype=np.uint64), None
     codes = rng.integers(0, 4, size=20_000, dtype=np.uint8)
     n_q = 4 * code_len
 
@@ -396,9 +402,11 @@ def test_run_matches_step_under_random_schedules(seed):
     def random_phase():
         return int(rng.integers(0, 2**32)), int(rng.integers(0, 2**32)), int(rng.integers(0, n_q))
 
-    a, b = Channel(words, code_len=code_len), Channel(words, code_len=code_len)
+    a, b = (Channel(words, code_len=code_len, data_bits=data) for _ in range(2))
     spacing, steps, phase = int(rng.integers(0, 4)), random_steps(), random_phase()
+    data_sums = False
     for ch in (a, b):
+        ch.sample_iq = pilot
         ch.spacing_q = spacing
         ch.set_steps(*steps)
         ch.set_phase(*phase)
@@ -415,6 +423,7 @@ def test_run_matches_step_under_random_schedules(seed):
         expected = [d for c in block[:consumed] if (d := b.step(int(c))) is not None]
         assert got == expected
         assert _state(a) == _state(b)
+        data_sums |= any((d.ipd, d.qpd) != (0, 0) for d in got)
         i += consumed
         action = rng.integers(0, 5)
         if action == 4:
@@ -432,7 +441,7 @@ def test_run_matches_step_under_random_schedules(seed):
                 ch.set_phase(*phase)
                 ch.enabled = True
         assert _state(a) == _state(b)
-    assert a.sample_count == len(codes)
+    assert a.sample_count == len(codes) and data_sums == pilot
 
 
 def test_numpy_integer_inputs_are_taken_as_python_ints():
