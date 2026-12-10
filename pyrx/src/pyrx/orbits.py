@@ -82,8 +82,15 @@ def select_ephemeris(
     them; repeats without a transmission time count as listed, the last one standing.
     Among repeats with a time, one without counts as on the air before all of them: it
     stands until the first of those was transmitted, wherever it is listed (a time that
-    is known is believed before an order of listing). RTKLIB takes the repeat transmitted
-    last in the file, whenever that was: a receiver at `t` does not have it yet.
+    is known is believed before an order of listing). RTKLIB sorts the records by
+    transmission time, then `toe`, then satellite, drops a record whose predecessor in
+    that order is the same satellite's with the same issue of data, and takes the last of
+    the equally near records left: of repeats that other records separate it has the one
+    transmitted last in the file, whenever that was (a receiver at `t` does not have it
+    yet), and of two that follow each other directly the earlier. Where a Galileo I/NAV
+    record follows the F/NAV record of its issue, RTKLIB drops the I/NAV one and is left
+    with the issue before; the records given here are I/NAV alone (`rinex.read_rinex_nav`)
+    and the nearest issue is used.
     """
     limit = MAX_TOE_AGE_GAL if system == "E" else MAX_TOE_AGE
     nearest: list[Ephemeris] = []

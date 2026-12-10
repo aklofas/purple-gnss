@@ -35,7 +35,9 @@ satellites an epoch needs, counts each system's satellites on the first signal l
 for it (RTKLIB on its first frequency, L1 or E1, whatever the list), so a list without
 L1 or E1 still has a count; and of a broadcast issue transmitted more than once the
 record last transmitted by the epoch is used (`orbits.select_ephemeris`), where RTKLIB
-uses the one transmitted last in the file.
+uses the one transmitted last in the file, or the earlier of two that follow each other
+directly in its sort by transmission time; and the hydrostatic delay is evaluated at
+any station height (RTKLIB's is zero below -100 m and above 10 km).
 
 Not RTKLIB's, and outside the comparison: the single-point seed is solved on one GPS
 signal (`_seed_signal`) and needs four GPS satellites whatever other systems the

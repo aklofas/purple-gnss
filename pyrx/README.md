@@ -327,8 +327,22 @@ pyrx-pvt OBS NAV [--weights cn0|rtklib] [--mask 15] [--ts "YYYY-MM-DD HH:MM:SS"]
 ```
 
 Solves every epoch of a RINEX observation file with the ephemerides of a RINEX
-navigation file. The inputs can be our own files or public RINEX 3 files, plain,
-gzip or Hatanaka compressed; only GPS L1 C/A is used. `--ts` and `--te` bound the
+navigation file. The inputs can be our own files or public RINEX 3 files (observation
+files of RINEX 4 too), plain,
+gzip or Hatanaka compressed; only GPS L1 C/A is used. The observation reader, which
+`pyrx-rtk` uses too, takes a stated profile and refuses a file outside it with the line
+named (exit status 2): the times are GPS or Galileo time; no scale factor other than 1, in
+the header or inside the file; no change of the observation types inside the file; no new
+site occupation (epoch flag 3) and no event that states another marker name, approximate
+position or antenna offset than the header's, since the commands hold one station for the
+file; and no damaged epoch (a count that runs into the next epoch, a record cut short with
+a line after it, a record its epoch does not count). Other event records are skipped, an
+epoch with flag 1 is read as an ordinary one, an epoch the file ends inside is dropped, and
+of a repeated epoch or satellite the first record with a value counts. In the navigation
+file the Klobuchar records are read as RTKLIB reads them (by their label, four fields of
+twelve columns, a blank as zero, the last record of a kind, and `GPSA` without `GPSB` as a
+model with zeros for the other); an exponent may be written with `D`, `d` or `E`.
+`--ts` and `--te` bound the
 epochs in GPS time, `--mask` is the elevation mask in degrees, and `--weights rtklib`
 turns off the C/N0 term of the pseudorange weights (see Standalone positioning below).
 The command prints
@@ -494,7 +508,8 @@ updated position, as in RTKLIB.
 
 Residuals use the geometric range with the Earth-rotation term to the antenna
 reference point, the satellite clock with its relativistic term, and the
-hydrostatic Saastamoinen zenith delay mapped with the Niell dry function. Nothing
+hydrostatic Saastamoinen zenith delay mapped with the Niell dry function (at any station
+height; RTKLIB sets the delay to zero for a height below −100 m or above 10 km). Nothing
 else is applied: no ionosphere, no wet troposphere, no group delays, no antenna
 phase-center model (the reference pairs have identical antennas). This is what
 RTKLIB's single-baseline mode applies with its default options, so the two solvers
@@ -968,15 +983,28 @@ contradicts another: there each direction holds integers for phases the other do
 Satellite position, velocity and clock come from the broadcast ephemeris
 (IS-GPS-200 Table 20-IV with the relativistic clock term; velocity and clock drift
 by central differences over 1 ms). For each satellite the record whose `toe` is
-nearest the epoch is used, within 2 h, as RTKLIB selects it: a Galileo record only after
-its `toe` and for 4 h, the nearest one behind when a nearer one lies ahead; of two at the
-same distance the one transmitted last (one whose transmission time the file does not
-know counts as last, as it does to RTKLIB). One rule is not RTKLIB's: an issue broadcast
+nearest the epoch is used, as RTKLIB selects it: a GPS record within 7201 s of its `toe`
+either way, a Galileo record only after
+its `toe` and for 4 h, the nearest one behind when a nearer one lies ahead; of several at
+the same distance the last in RTKLIB's order of records, which is by the whole second of
+the transmission time (a record whose transmission time the file does not know after
+those that have one), then by `toe`, and of records equal in both the one the file lists
+last. The repeats of an issue are not taken as RTKLIB takes them: an issue broadcast
 again, as Galileo does when a health word or a group delay changes, is taken as it was
-last transmitted by the epoch, where RTKLIB takes the repeat transmitted last in the file
-even if that is after the epoch (repeats without a transmission time count in file
+last transmitted by the epoch, or as first transmitted when the epoch lies before every
+transmission of it the file dates (repeats without a transmission time count in file
 order; beside repeats that have one, such a repeat stands only until the first of those
-was transmitted, wherever the file lists it). On the files used here the repeats differ by 0.2 mm in the orbit and 5 cm in the
+was transmitted, wherever the file lists it). RTKLIB sorts the records by transmission
+time, drops a record whose predecessor in that order is the same satellite's with the
+same issue number, and takes the last of the equally near records that are left, whenever
+it was transmitted. So of repeats that other records separate in its order it uses the
+one transmitted last in the file, even after the epoch, and of two that follow each other
+directly the earlier. And where a Galileo I/NAV record follows the F/NAV record of the
+same issue, the I/NAV one is dropped and the F/NAV one is of no use to its I/NAV
+selection, so it falls back to the issue before; this reader sets the F/NAV records aside
+first and uses the nearest issue. By that rule of RTKLIB's source the two differ at 880
+of the 74,480 Galileo satellite-epochs (30 s) of the public broadcast file of 2021-12-26.
+On the files used here the repeats differ by 0.2 mm in the orbit and 5 cm in the
 clock at most, which a difference between two receivers does not see. A satellite with no
 such record, with a health flag set, or with a stated accuracy RTKLIB excludes (a GPS URA
 index of 10 or more, a Galileo record without an accuracy prediction or with an SISA over
@@ -999,9 +1027,16 @@ with the Earth-rotation term in the range. The 15 degree elevation
 mask, the chi-square test on the residuals (0.1 % significance) and the GDOP limit
 of 30 are those of RTKLIB's single-point mode, and so are the weights with
 `--weights rtklib` (the default of `pvt.solve`): the two solvers then compare number
-for number on the files tested; the one known difference is that RTKLIB also
-leaves out a satellite whose URA index is 10 or more (an accuracy worse than
-300 m), which this solver does not. An epoch with fewer than four usable
+for number on the files tested. Four differences are known and kept, each at an edge
+those comparisons do not reach. RTKLIB applies the mask and the atmospheric models from
+its second iteration on, wherever it starts; this solver from the first when it starts on
+the Earth, as an epoch seeded with the previous fix does (a satellite within hundredths of
+a degree of the mask can then be in one solution and not the other). RTKLIB starts an
+epoch from the last position it computed, also one it rejected; this solver from the last
+fix it accepted. RTKLIB's Klobuchar delay is zero below −1 km, a height only an
+intermediate iterate has. And RTKLIB takes a satellite's group delay from the first
+record of that satellite in its sorted list, this solver from the record selected for the
+epoch. An epoch with fewer than four usable
 satellites or failing a check gets no solution and the run continues.
 
 RTKLIB's pseudorange variance sums the broadcast accuracy (URA), a code-bias term, half
@@ -1319,8 +1354,9 @@ L5 pilot lags, it would be the opposite quarter cycle: half a cycle between the 
 conventions, the same on every Galileo satellite, so it cancels between satellites and no
 relative solution depends on it.
 
-Galileo's orbits come from a navigation file: only its I/NAV records are read, as RTKLIB
-does, so a satellite is used when the whole health word of that record is zero, and the
+Galileo's orbits come from a navigation file: only its I/NAV records are read, the kind
+RTKLIB selects ("Standalone positioning" above has the one case in which it ends up with
+another issue), so a satellite is used when the whole health word of that record is zero, and the
 E5a signal's own health bits, which the F/NAV records carry, are not looked at. The word
 is the test for every signal of the satellite, as in RTKLIB: a record that flags E5b
 alone takes the satellite's E1 and E5a observations out too.
