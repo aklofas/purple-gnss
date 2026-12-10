@@ -55,9 +55,16 @@ check_pulls() {
 check_pulls UP
 check_pulls DOWN
 
+# report.py checks the pin sites and the SPI clock constraint against evn.pdc. All checks come
+# before the bitstream is packed, so a run that fails one leaves no top.bit to load.
+python3 report.py "$OUT" "$N" $KIND > "$OUT/report.txt"
+
 prjoxide pack --compress "$OUT/top.fasm" "$OUT/top.bit"
 {
-    python3 report.py "$OUT/report.json" "$N" $KIND
     echo "source $(git describe --always --dirty --tags 2>/dev/null || echo unknown)"
-} | tee "$OUT/report.txt"
+    echo "top.bit sha256 $(sha256sum "$OUT/top.bit" | cut -d' ' -f1)"
+    echo "tools $(yosys -V | cut -d' ' -f1-2), $(nextpnr-nexus --version 2>&1 |
+        sed -n 's/.*(Version \(.*\))/\1/p'), $(prjoxide --version)"
+} >> "$OUT/report.txt"
+cat "$OUT/report.txt"
 ls -l "$OUT/top.bit"
