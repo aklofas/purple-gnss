@@ -25,6 +25,7 @@ CASES = [
     "read_cut_short_after_the_header_leaves_the_next_read_clean",
     "cs_glitch_right_after_the_frame_start_does_not_end_it",
     "cs_glitches_inside_a_frame_do_not_end_it",
+    "cs_glitches_on_consecutive_fabric_edges_do_not_end_a_frame",
     "five_fabric_clocks_of_cs_high_separate_frames",
     "reads_fetch_ahead_without_side_effects",
     "soft_reset_clears_link_status",
