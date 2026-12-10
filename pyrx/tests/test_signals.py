@@ -190,6 +190,59 @@ def test_read_rinex_observations_skips_event_records(tmp_path):
     assert [e.tow for e in epochs] == [0.0, 30.0] and epochs[0].sats == ("G04", "G16")
 
 
+def _event(flag, *records):
+    return f">                              {flag}{len(records):3d}\n" + "".join(records)
+
+
+def _header_record(label):
+    [line] = [x for x in HEADER.splitlines(keepends=True) if x[60:].strip() == label]
+    return line
+
+
+CHANGED = {
+    "MARKER NAME": "OTHER",
+    "APPROX POSITION XYZ": "  4628684.7755   119996.7157  4372110.7032",
+    "ANTENNA: DELTA H/E/N": "        0.7410        0.0000        0.0000",
+}
+
+
+@pytest.mark.parametrize("label", list(CHANGED))
+def test_reader_refuses_an_event_that_changes_the_station(tmp_path, label):
+    # the readers and the commands hold one marker, position and antenna offset for a file:
+    # an event that states another one is refused, one that repeats the header's is not
+    body = RINEX[len(HEADER) :]
+    second = body.rindex(">")
+    same = _header_record(label)
+    epochs = read_rinex_observations(
+        _with_body(tmp_path, body[:second] + _event(4, same) + body[second:]), ("G1C",)
+    )
+    assert [e.tow for e in epochs] == [0.0, 30.0]
+    other = CHANGED[label].ljust(60) + label + "\n"
+    with pytest.raises(ValueError, match=f"line 17: {label} changes inside the file"):
+        read_rinex_observations(
+            _with_body(tmp_path, body[:second] + _event(4, same, other) + body[second:]), ("G1C",)
+        )
+
+
+def test_reader_refuses_a_new_site_and_skips_the_other_events(tmp_path):
+    body = RINEX[len(HEADER) :]
+    second = body.rindex(">")
+    comment = "note".ljust(60) + "COMMENT\n"
+    with pytest.raises(ValueError, match="line 15: a new site occupation"):
+        site = _event(3, _header_record("MARKER NAME"))
+        read_rinex_observations(
+            _with_body(tmp_path, body[:second] + site + body[second:]), ("G1C",)
+        )
+    # start of antenna movement, an external event, slip records: skipped
+    slips = _event(6, _rec("G04", None, 1.0))
+    for event in (_event(2), _event(2, comment), _event(5, comment), slips):
+        epochs = read_rinex_observations(
+            _with_body(tmp_path, body[:second] + event + body[second:]), ("G1C",)
+        )
+        assert [e.tow for e in epochs] == [0.0, 30.0]
+        np.testing.assert_array_equal(epochs[1].lli, [[0]])
+
+
 END_OF_HEADER = "".ljust(60) + "END OF HEADER\n"
 SCALE_FACTOR = "G   10  1 L1C".ljust(60) + "SYS / SCALE FACTOR\n"
 

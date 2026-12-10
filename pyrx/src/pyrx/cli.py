@@ -651,6 +651,9 @@ def rtk_main(argv: list[str] | None = None) -> int:
         if len(sig) != 3 or sig[:2] not in FREQUENCY:
             bands = ", ".join(sorted(FREQUENCY))
             p.error(f"argument --signals: {sig!r} is no signal of a band in use ({bands})")
+    for n, sig in enumerate(signals):
+        if sig[:2] in [other[:2] for other in signals[:n]]:
+            p.error(f"argument --signals: {sig!r} is a second signal of band {sig[:2]}")
     if not any(sig[0] == "G" for sig in signals):
         p.error("argument --signals: a GPS signal is needed, for the single-point seed")
     tlim = _time_limits(args.ts, args.te)
