@@ -130,7 +130,12 @@ before enabling.
 | LED3 | F14 | SPI chip select active (held about 56 ms) |
 | LED4 | L16 | PLL heartbeat, about 1.7 Hz |
 
-SW2 (G14) resets everything but the RAM contents (playback samples and code chips).
+SW2 (G14) resets everything but the RAM contents (playback samples and code chips). Press it
+only while the link is idle: a frame under way when a reset begins or ends is not supported.
+After configuration the design holds itself in reset for 65,536 fabric clocks (1.9 ms at the
+slowest), and frames sent in that time are ignored. A master that is already running, as the
+Nucleo is whenever the bitstream is loaded again, reads `ID` until it is right before anything
+else ([SPI transaction](../../README.md#spi-transaction)).
 
 ## First test on the board
 

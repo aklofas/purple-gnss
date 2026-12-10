@@ -23,7 +23,8 @@
 //
 // Rates. The first read word has to cross within the eight dummy clocks: up to five fabric
 // clocks for the request to cross and the bus to answer, then two SCK clocks for the
-// answer to cross back, so six SCK periods must be longer than five fabric clock periods. A
+// answer to cross back, so six SCK periods must be longer than five fabric clock periods
+// plus the routing and setup of the two crossings (a few nanoseconds in a placed build). A
 // word that is not there in time is sent as zero, with every word after it in that frame,
 // and the frame is counted as an underrun. A request finding its
 // FIFO full (the fabric takes one per clock, so only a stalled fabric clock does this) is
@@ -31,12 +32,23 @@
 // earlier one's address, and the frame is counted as an overrun.
 //
 // CS must stay high for at least five fabric clocks between frames, with SCK idle, so
-// that every frame end is seen: after a shorter gap the next frame's bytes continue the frame
-// before it (a write goes on writing), and nothing counts that. The same holds for as long
-// as the fabric clock does not run: no frame end is seen until it is back.
+// that every frame end is seen, and fall at least one SCK period before the first rising
+// edge of SCK. A shorter gap is undefined and nothing counts it. As the logic stands: with
+// at most two fabric clock edges in the gap the frame goes on (a write takes the next
+// frame's clocks as data; a read drives its lanes again as soon as CS is low, all four
+// after a four-lane read, against the master's next command); from three edges on the next
+// frame is its own, unless the fabric clock stops between the third and the fourth, when a
+// read cut short before its first word leaves that word for the next read. For as long as
+// the fabric clock does not run, no frame end is seen at all. SCK edges between the CS rise
+// and the third edge still clock the frame: a partial word is dropped only if SCK is idle.
+//
+// The pulse tolerance is for the framing only: CS releases the lanes for a pulse's length,
+// so read data sampled under one is not the slave's, and nothing counts it.
 //
 // bad_frames, overruns and underruns count frames and saturate; clr zeroes them. rst resets
-// both clock domains and must not come while a frame is in flight.
+// both clock domains and must not come while a frame is in flight: frames during it are
+// ignored without a count, and one under way when it ends is parsed from where it stands.
+// The slave has no ready signal; a master reads ID until it is right, then soft-resets.
 module spi_slave (
     input  wire        clk,
     input  wire        rst,
