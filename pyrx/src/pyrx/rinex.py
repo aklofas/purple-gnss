@@ -329,8 +329,11 @@ def read_rinex_observations(
     satellite's next epoch read.
     A satellite is kept at an epoch when it has a pseudorange or carrier phase on
     any requested signal; epochs without satellites are dropped. Epochs come out
-    in time order; a repeated epoch or satellite keeps its first record and an
-    epoch the file ends inside is dropped, as RTKLIB does (blank lines at the end of
+    in time order; of a repeated epoch or satellite the first record with a pseudorange
+    or phase on a requested signal is kept (RTKLIB sorts the records and keeps one of
+    those equal in time, receiver and satellite, and takes epochs within 25 ms of each
+    other as one; here time tags that differ are epochs of their own). An epoch the file
+    ends inside is dropped, as RTKLIB does (blank lines at the end of
     the file are not part of it); an epoch damaged inside the file raises ValueError
     with the line named: a count that runs into the next epoch, a record cut inside a
     field or inside its satellite with another line after it, a record its epoch does
@@ -607,7 +610,9 @@ def read_rinex_nav(path) -> tuple[list[Ephemeris], Ionosphere | None]:
     """GPS and Galileo ephemerides and Klobuchar coefficients (None without a GPSA or
     GPSB record, see `_read_iono`).
 
-    Galileo keeps the I/NAV records only, as RTKLIB's `rnx2rtkp` does.
+    Galileo keeps the I/NAV records only, the kind RTKLIB's `rnx2rtkp` selects. RTKLIB
+    reads both kinds and removes repeats before it selects, which can leave it without
+    the I/NAV record of an issue (`orbits.select_ephemeris`).
     """
     ds = _load(_navigation_text(path), use={"G", "E"})
     ephs = []
