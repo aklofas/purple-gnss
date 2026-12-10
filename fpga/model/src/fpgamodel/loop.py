@@ -67,7 +67,11 @@ class Epoch:
 
 
 class Tracker:
-    """`skip_first` drops the first dump: a channel started mid-period by `set_phase` (as
+    """The loops of pyrx's L1 C/A tracker on a channel's dumps. Every dump is one code period
+    (the channel's integration length 1): the loop filters, the pull-in and the C/N0 windows
+    all step 1 ms per dump, so sums of several periods would run them at the wrong rate.
+
+    `skip_first` drops the first dump: a channel started mid-period by `set_phase` (as
     `compare.start_phase` places it) dumps a partial period first, which the loops must not
     see. The bench and the firmware set it whenever they start a channel that way."""
 
@@ -412,7 +416,8 @@ def track_model(
     """Close `tracker` around the model channel over `codes`; returns one Epoch per dump.
 
     Each run stops at the first dump so its feedback is applied before any later sample,
-    whatever the block size."""
+    whatever the block size. Both trackers step one code period per dump, so a channel that
+    integrates over more than one, now or from its next dump on, is refused."""
     if not ch.enabled:
         raise ValueError("the channel is disabled: it would consume no samples")
     if block <= 0:
@@ -420,6 +425,10 @@ def track_model(
     history: list[Epoch] = []
     pos = 0
     while pos < len(codes):
+        if ch.integ != 1:
+            raise ValueError(
+                f"the channel dumps every {ch.integ} code periods: the loops need one per dump"
+            )
         before = ch.sample_count
         dumps = ch.run(codes[pos : pos + block], max_dumps=1)
         pos += ch.sample_count - before

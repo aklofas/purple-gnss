@@ -274,6 +274,25 @@ def test_track_model_rejects_a_disabled_channel():
         track_model(ch, tracker, np.zeros(1000, dtype=np.uint8), block=0)
 
 
+def test_track_model_refuses_dumps_of_several_periods():
+    # the loops step 1 ms per dump: an integration length above one is refused, at the start
+    # and when a length written while the channel runs takes effect at its first dump
+    codes = np.zeros(20_000, dtype=np.uint8)
+    for when in ("before", "running"):
+        ch = Channel(code_bits(gps_ca(7)))
+        tracker = Tracker(FS_SYN, F_IF_SYN, 0.0)
+        ch.set_steps(*tracker.steps())
+        if when == "before":
+            ch.set_integ(20)
+        ch.enabled = True
+        if when == "running":
+            ch.set_integ(2)
+        with pytest.raises(ValueError, match="one per dump"):
+            track_model(ch, tracker, codes)
+        # stopped before any sample, or at the first dump: one period at 5 Msps
+        assert ch.sample_count == (0 if when == "before" else 5001)
+
+
 def test_model_loop_tracks_like_pyrx(captures):
     path = capture_file(captures, RECORDING)
     head = read_samples(path, FS, iq=False, duration=0.01)
