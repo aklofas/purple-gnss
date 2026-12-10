@@ -30,7 +30,8 @@ there, whichever satellites are common in it (RTKLIB returns before it reads tho
 indicators, and the ambiguity survives the slip); with a base slower than the rover,
 a base phase whose half-cycle bit is set keeps its ambiguity out of the integer search
 at every rover epoch it is paired with (RTKLIB reads a base observation's indicator
-once and admits the ambiguity at the later ones); and `Fix.ns`, with the four
+once and admits the ambiguity at the later ones, though not as the reference of its
+search, which wants the bit of the current phase clear); and `Fix.ns`, with the four
 satellites an epoch needs, counts each system's satellites on the first signal listed
 for it (RTKLIB on its first frequency, L1 or E1, whatever the list), so a list without
 L1 or E1 still has a count; and of a broadcast issue transmitted more than once the
@@ -43,10 +44,13 @@ Not RTKLIB's, and outside the comparison: the single-point seed is solved on one
 signal (`_seed_signal`) and needs four GPS satellites whatever other systems the
 signals hold, where RTKLIB seeds on every system with an offset between them, so an
 epoch with fewer GPS satellites has no solution here; the ratio reported on a float
-epoch with a single double-differenced ambiguity, or after the search failed on an
-ill-conditioned covariance, is 0 (RTKLIB reports the value of a search it does not
-use); and two integer candidates of exactly equal norm come back in the other order
-(the ratio is then 1 in both, never a fix).
+epoch with a single double-differenced ambiguity is 0 (RTKLIB reports the value of a
+search it does not use), and so is the ratio of an epoch whose fixed position could
+not be solved from an ill-conditioned covariance (RTKLIB has reported the search's
+ratio by then; a search that itself fails leaves 0 in both) and of one whose search
+`min_fix_sats` held back; and two integer candidates of exactly equal norm come back
+in the other order (the ratio is then 1 in both, never a fix at the default
+threshold).
 
 Kept as in RTKLIB: the loss-of-lock indicators are read only for the satellites
 both receivers contribute at an epoch (observed by both, with an ephemeris and a
@@ -179,7 +183,7 @@ class _Bias:
         self.outc = 0
         self.half = False
         self.used = False
-        self.used_before = False  # in the update of the previous epoch that had one
+        self.used_before = False  # used at the previous epoch that reached the filter
 
 
 def _time(obs: Observations) -> float:
@@ -411,8 +415,9 @@ class Rtk:
         self.biases[key] = _Bias()
         # RTKLIB's lock counter: -minlock for an ambiguity begun again, for one whose
         # phase slipped at this epoch or before it had a state (a flag of either receiver,
-        # a held one, a geometry-free step), and for one begun after max_outage solved
-        # epochs without it; zero only for a first, unflagged ambiguity of the first epochs
+        # a held one, a geometry-free step), and for one begun after max_outage epochs
+        # that reached the filter, solved or not, without it; zero only for a first,
+        # unflagged ambiguity of the first epochs
         if key in self.begun or self.epochs > self.opt.max_outage:
             self.biases[key].lock = -self.opt.min_lock
         self.begun.add(key)
@@ -750,9 +755,10 @@ class Rtk:
             }
             existing = [k for k in news if k in self.biases]
             # a phase in question may have slipped: it follows the others, it does not lead.
-            # With every one in question there is nothing to align to: `_test_asked` finds
-            # none to difference against and restarts them, and the states of satellites
-            # without a phase now stay where they are
+            # With every one in question there is nothing to align to, and the states of
+            # satellites without a phase now stay where they are. `_test_asked` may still
+            # have a phase to difference against (one without its code, or one begun at
+            # this epoch); where it has none it restarts those in question
             existing = [k for k in existing if k not in self.asked]
             if existing:
                 offset = np.mean([news[k] - self.x[self._index(k)] for k in existing])
@@ -835,8 +841,10 @@ class Rtk:
     def _test_asked(self, signals, common, sd, yr, age, first_sigs):
         """Decide the phases in question against the rest of the epoch.
 
-        A trial update on copies of the state, with every code and the phases not in
-        question, says where the rover is relative to the ambiguities that are trusted.
+        A trial update on copies of the state, with the rows the epoch's update would form
+        less the phases in question (a code needs its phase at both receivers to be among
+        them, and every row an innovation within the limit), says where the rover is
+        relative to the ambiguities that are trusted.
         Each phase in question is double-differenced against the highest satellite of its
         signal that is not: it continues when that innovation is within CHECK_INNOVATION
         and its predicted standard deviation within CHECK_SIGMA; otherwise, or with
