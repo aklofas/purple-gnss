@@ -50,17 +50,17 @@ def sat_id(eph: Ephemeris) -> str:
     return f"{eph.system}{eph.prn:02d}"
 
 
-def usable(eph: Ephemeris) -> bool:
-    """A healthy record of stated accuracy (`MAX_URA`) whose orbit can be evaluated (finite
-    fields, a positive semi-major axis, an eccentricity of an ellipse)."""
+def evaluable(eph: Ephemeris) -> bool:
+    """A record whose orbit can be evaluated: finite fields, a positive semi-major axis, an
+    eccentricity of an ellipse."""
     fields = [v for v in vars(eph).values() if isinstance(v, (int, float))]
-    return (
-        eph.health == 0
-        and eph.ura <= MAX_URA
-        and eph.sqrt_a > 0.0
-        and 0.0 <= eph.e < 1.0
-        and all(isfinite(v) for v in fields)
-    )
+    return eph.sqrt_a > 0.0 and 0.0 <= eph.e < 1.0 and all(isfinite(v) for v in fields)
+
+
+def usable(eph: Ephemeris) -> bool:
+    """A healthy record of stated accuracy (`MAX_URA`) whose orbit can be evaluated
+    (`evaluable`)."""
+    return eph.health == 0 and eph.ura <= MAX_URA and evaluable(eph)
 
 
 def select_ephemeris(

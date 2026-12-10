@@ -743,6 +743,100 @@ def test_the_change_fit_takes_no_phase_under_the_mask_at_the_rover():
         assert (("G02", "G1C") in rtk.residuals) is not away
 
 
+def _without_code(obs, sat):
+    code = obs.pseudorange.copy()
+    code[obs.sats.index(sat), :] = np.nan
+    return replace(obs, pseudorange=code)
+
+
+@pytest.mark.parametrize("options", [{}, {"slips": "check", "change_limit": 0.03}])
+def test_a_flag_is_read_on_a_rover_phase_that_comes_without_any_code(options):
+    # RTKLIB's selection asks the base for the satellite's place, not the rover: a rover
+    # phase with no code beside it gives no row, but its indicator is read. Here it flags
+    # a slip of seven cycles at the one epoch without a code; the phases after it carry no
+    # flag, so the ambiguity must have ended there, and none begins before a code is back
+    ephs = constellation()
+    key = ("G03", "G1C")
+    pairs = _l1_run(
+        np.random.default_rng(29), ephs, 14, amb_at=_offset(key, 7.0, 7),
+        lli_at=lambda k: {key: 1} if k == 7 else None,
+    )  # fmt: skip
+    pairs[7] = (_without_code(pairs[7][0], "G03"), pairs[7][1])
+    rtk = _six(ephs, **options)
+    fixes = {}
+    for k, pair in enumerate(pairs):
+        fixes[k] = rtk.step(*pair)
+        assert fixes[k].ns == (5 if k == 7 else 6)
+        assert (key in rtk.biases) is (k != 7)
+        # nor is the phase, which has no range taken off, one the fit of the changes takes
+        assert (key in rtk.residuals) is (k != 7 and bool(options))
+        if fixes[k].status == "fix":
+            np.testing.assert_allclose(fixes[k].position, ROVER, atol=0.01, rtol=0)
+    assert rtk.biases[key].lock == 6 and fixes[13].status == "fix"
+
+
+def test_a_rover_phase_without_any_code_keeps_the_ambiguity_it_has():
+    # without a flag the ambiguity waits out the epoch, as one under the rover's mask does
+    ephs = constellation()
+    key = ("G03", "G1C")
+    pairs = _l1_run(np.random.default_rng(29), ephs, 10)
+    pairs[7] = (_without_code(pairs[7][0], "G03"), pairs[7][1])
+    rtk = _six(ephs)
+    fixes = _stepped(rtk, pairs[:8])
+    assert fixes[7].ns == 5 and rtk.biases[key].lock == 7 and rtk.biases[key].outc == 1
+    fixes = _stepped(rtk, pairs[8:])
+    assert rtk.biases[key].lock == 9 and fixes[1].status == "fix"
+
+
+@pytest.mark.parametrize("field", ["health", "ura"])
+def test_a_flag_is_read_while_the_satellite_is_unhealthy(field):
+    # nor does the record's health or its stated accuracy select: RTKLIB places the
+    # satellite, reads its indicators and looks after its ambiguity, and leaves its rows
+    # out. For three epochs G02's record is not one to use, and the rover flags a slip of
+    # seven cycles there; afterwards the phase carries no flag
+    ephs = constellation()
+    value = 1 if field == "health" else 8192.0
+    bad = [replace(e, **{field: value}) if e.prn == 2 else e for e in ephs]
+    key = ("G02", "G1C")
+    rng = np.random.default_rng(29)
+    rtk = _six(ephs, slips="check", change_limit=0.03)
+    fixes = []
+    for k in range(12):
+        out = 6 <= k < 9
+        rtk.ephs = bad if out else ephs
+        r, b = _pair(
+            rng, ephs, TOW + 1.0 * k, signals=("G1C",),
+            amb_r=_offset(key, 7.0, 7)(k), lli={key: 1} if k == 7 else None,
+        )  # fmt: skip
+        fixes.append(rtk.step(r, b))
+        assert fixes[-1].ns == (5 if out else 6)
+        # its phase is none the fit of the changes takes, and its ambiguity is there
+        assert (key in rtk.residuals) is not out and key in rtk.biases
+        if fixes[-1].status == "fix":
+            np.testing.assert_allclose(fixes[-1].position, ROVER, atol=0.01, rtol=0)
+    assert rtk.biases[key].lock == 3 and fixes[-1].status == "fix"
+
+
+def test_a_satellite_the_base_cannot_place_is_not_selected():
+    # the base's elevation selects, and that needs a code at the base and an orbit that
+    # can be evaluated: without either the satellite's flag is not read (RTKLIB's rule)
+    ephs = constellation()
+    key = ("G03", "G1C")
+    for case in ("no base code", "no orbit"):
+        flag = lambda k: {key: 1} if k == 7 else None
+        pairs = _l1_run(np.random.default_rng(29), ephs, 9, lli_at=flag)
+        rtk = _six(ephs)
+        _stepped(rtk, pairs[:7])
+        if case == "no base code":
+            pairs[7] = (pairs[7][0], _without_code(pairs[7][1], "G03"))
+        else:
+            rtk.ephs = [replace(e, sqrt_a=0.0) if e.prn == 3 else e for e in ephs]
+        assert rtk.step(*pairs[7]).ns == 5
+        rtk.ephs = ephs
+        rtk.step(*pairs[8])
+        assert rtk.biases[key].lock == 8, case  # seven updates, an epoch out, one more
+
+
 def test_a_phase_without_its_code_keeps_the_row_of_its_ambiguity():
     # RTKLIB asks a phase row for the two phases alone. From the seventh epoch one rover
     # code is missing: the ambiguity it has stays in the update and in the search, where it

@@ -41,13 +41,15 @@ use); and two integer candidates of exactly equal norm come back in the other or
 (the ratio is then 1 in both, never a fix).
 
 Kept as in RTKLIB: the loss-of-lock indicators are read only for the satellites
-both receivers contribute at an epoch (observed, with an ephemeris, above the
-mask at the base: RTKLIB's selsat). A slip one receiver flags while the other
-lacks the satellite is therefore not seen, and the ambiguity survives it when the
-satellite is common again within `max_outage` epochs; only the geometry-free test
-can still catch the jump. The rover's own mask does not select: a satellite below
-it at the rover alone keeps its indicators read and its ambiguity looked after,
-and only its rows stay out of the update.
+both receivers contribute at an epoch (observed by both, with an ephemeris and a
+code at the base to place the satellite by, above the mask at the base: RTKLIB's
+selsat). A slip one receiver flags while the other lacks the satellite is therefore
+not seen, and the ambiguity survives it when the satellite is common again within
+`max_outage` epochs; only the geometry-free test can still catch the jump. Nothing
+else selects: a satellite below the mask at the rover alone, one whose record is
+unhealthy or of no stated accuracy, and one whose rover phases come without a code
+keep their indicators read and their ambiguities looked after, and only their rows
+stay out of the update (no ambiguity begins on a phase without its code).
 
 Beyond RTKLIB's defaults, all off unless asked for: `slips="check"` looks at a phase
 only the rover flags before its ambiguity restarts, against the satellite's other
@@ -66,7 +68,7 @@ same epoch at equal rates).
 """
 
 from dataclasses import dataclass, replace
-from math import isfinite, radians, sin, sqrt
+from math import inf, isfinite, radians, sin, sqrt
 
 import numpy as np
 
@@ -84,7 +86,7 @@ from pyrx.models import (
     zenith_hydrostatic,
 )
 from pyrx.observations import Observations, to_epoch
-from pyrx.orbits import satellite_clock, satellite_state, select_ephemeris, usable
+from pyrx.orbits import evaluable, satellite_clock, satellite_state, select_ephemeris, usable
 from pyrx.pvt import solve_epoch
 from pyrx.signals import wavelength
 
@@ -446,22 +448,23 @@ class Rtk:
     # --- geometry ---------------------------------------------------------------------------
 
     def _satellites(self, rover, base):
-        """Per common satellite: ephemeris and state at each receiver's transmit time."""
+        """Per common satellite the base can place (a record whose orbit can be evaluated,
+        a code at the base): the record and the satellite's state at each receiver's
+        transmit time, None at a rover without a code to tell that time by."""
         out = {}
         for i, sat in enumerate(rover.sats):
             if sat not in base.sats:
                 continue
             eph = select_ephemeris(self.ephs, int(sat[1:]), rover.tow, sat[0])
-            if eph is None or not usable(eph):
+            if eph is None or not evaluable(eph):
                 continue
             states = []
             for obs, row in ((rover, i), (base, base.sats.index(sat))):
                 p = next((v for v in obs.pseudorange[row] if isfinite(v)), None)
-                if p is None:
-                    break
-                t = obs.tow - p / C_LIGHT
-                states.append(satellite_state(eph, t - satellite_clock(eph, t)))
-            if len(states) == 2:
+                t = None if p is None else obs.tow - p / C_LIGHT
+                at = None if t is None else satellite_state(eph, t - satellite_clock(eph, t))
+                states.append(at)
+            if states[1] is not None:
                 out[sat] = (eph, states[0], states[1])
         return out
 
@@ -474,12 +477,19 @@ class Rtk:
         out = {}
         for sat, entry in sats.items():
             s = entry[which]
+            row = obs.sats.index(sat)
+            if s is None:
+                # no place for the satellite, so no range to take off and no row: the
+                # phases stand as measured, which the difference of two signals of the
+                # satellite does not see, for the slip tests alone
+                phases = lam * obs.carrier_phase[row]
+                out[sat] = (phases, np.full(len(lam), np.nan), None, -inf, obs.lli[row])
+                continue
             _, el = azimuth_elevation(xyz, s.position, llh)
             if mask is not None and el < mask:
                 continue
             rho, e = geometric_range(xyz, s.position)
             corr = rho - C_LIGHT * s.clock + zhd * nmf_dry(lat, h, el, doy)
-            row = obs.sats.index(sat)
             y_phase = lam * obs.carrier_phase[row] - corr
             y_code = obs.pseudorange[row] - corr
             out[sat] = (y_phase, y_code, e, el, obs.lli[row])
@@ -515,10 +525,10 @@ class Rtk:
         yb = self._residuals(base, self.base_arp, sats, 2, doy, mask)
         yr = self._residuals(rover, self.x[:3], sats, 1, doy, None)
         # RTKLIB's selsat takes the satellites above the mask at the base, and its slip
-        # and ambiguity bookkeeping runs on all of them; the rover's mask acts on the
-        # rows of the update alone (zdres)
+        # and ambiguity bookkeeping runs on all of them; the rover's mask and the record's
+        # health and accuracy act on the rows of the update alone (zdres)
         selected = sorted(set(yr) & set(yb))
-        common = [sat for sat in selected if yr[sat][3] >= mask]
+        common = [sat for sat in selected if yr[sat][3] >= mask and usable(sats[sat][0])]
         if not selected:
             self._hold_slips(rover, base)
             return None
@@ -531,7 +541,9 @@ class Rtk:
         age = t - _time(base)
         first_sigs = {sig[0]: sig for sig in reversed(signals)}  # first signal of each system
 
-        sd = self._update_biases(signals, cols, selected, yr, yb, tt, _time(base), first_sigs)
+        sd = self._update_biases(
+            signals, cols, selected, common, yr, yb, tt, _time(base), first_sigs
+        )
         if self.asked:
             self._test_asked(signals, common, sd, yr, age, first_sigs)
         dd = self._double_differences(signals, common, sd, yr, age)
@@ -558,8 +570,9 @@ class Rtk:
             ambiguities,
         )
 
-    def _update_biases(self, signals, cols, common, yr, yb, tt, t_base, first_sigs):
-        """Single differences, slips and ambiguity states (RTKLIB udbias).
+    def _update_biases(self, signals, cols, common, rows, yr, yb, tt, t_base, first_sigs):
+        """Single differences, slips and ambiguity states (RTKLIB udbias) of the satellites
+        `common`, of which `rows` are those the update can take rows from.
 
         Removes slipped and flags half-cycle states, adds process noise, aligns the
         existing states of each signal to the current single-differenced clock and
@@ -585,9 +598,8 @@ class Rtk:
         self.asked, self.gf_now = set(), {}
         self.moved = set()
         if check and opt.change_limit > 0.0:
-            # the fit is of the phases the update can use: above the rover's mask too
-            above = [sat for sat in common if yr[sat][3] >= radians(opt.mask_deg)]
-            self.moved = self._judge_changes(signals, cols, above, yr, yb, t_base)
+            # the fit is of the phases the update can use
+            self.moved = self._judge_changes(signals, cols, rows, yr, yb, t_base)
         for key in self.held:  # slips of the epochs since the last one that came this far
             self.begun.add(key)
             if key in self.biases:
