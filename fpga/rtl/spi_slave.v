@@ -10,11 +10,12 @@
 // nobody drives. The slave drives lane 1, or all four, only while it sends read data.
 //
 // The frame logic runs on SCK itself (inputs taken on the rising edge, outputs changed on
-// the falling edge). A frame ends, and a partial word is dropped, when the fabric clock has
-// seen CS high on two edges in a row; the frame logic is then held in reset until CS falls.
-// A high pulse on CS shorter than a fabric clock period therefore does not end a frame:
-// with several lanes switching at once on a marginal ground, such pulses happen. CS falling
-// starts the next frame at once, and the lanes are released by CS itself, not by the reset. Two small FIFOs cross to the fabric clock. Requests carry the frame's command and
+// the falling edge). A frame ends, and a partial word is dropped, when CS has stayed high
+// over four fabric clock edges in a row; the frame logic is then held in reset until CS
+// falls. A high pulse on CS shorter than a fabric clock period therefore does not end a
+// frame, at its very start either: with several lanes switching at once on a marginal
+// ground, such pulses happen. CS falling starts the next frame at once, and the lanes are
+// released by CS itself, not by the reset. Two small FIFOs cross to the fabric clock. Requests carry the frame's command and
 // address, then each write word; the fabric side issues the writes in order. For a read
 // the fabric side fetches the word at the address as soon as the request arrives and keeps
 // the response FIFO filled, the address advancing per word in auto-increment mode, so a
@@ -31,7 +32,8 @@
 //
 // CS must stay high for at least five fabric clocks between frames, with SCK idle, so
 // that every frame end is seen: after a shorter gap the next frame's bytes continue the frame
-// before it (a write goes on writing), and nothing counts that.
+// before it (a write goes on writing), and nothing counts that. The same holds for as long
+// as the fabric clock does not run: no frame end is seen until it is back.
 //
 // bad_frames, overruns and underruns count frames and saturate; clr zeroes them. rst resets
 // both clock domains and must not come while a frame is in flight.
@@ -54,8 +56,7 @@ module spi_slave (
     output reg  [7:0]  underruns
 );
     // The frame end, as the fabric clock sees it: CS high on two consecutive edges behind a
-    // synchronizer. The SCK domain's reset is that flop gated by the pin, so it holds from the
-    // confirmed end until CS falls; rst resets both domains.
+    // synchronizer.
     /* verilator lint_off SYNCASYNCNET */
     reg [2:0] cs_q;
     reg       frame_end;
@@ -63,7 +64,18 @@ module spi_slave (
         cs_q      <= {cs_q[1:0], cs_n};
         frame_end <= cs_q[1] && cs_q[2];
     end
-    wire frame_rst = (frame_end && cs_n) | rst;
+
+    // The SCK domain's reset: CS high over four fabric clock edges, which is the edge
+    // frame_end rises on, until CS falls. CS low clears the chain by itself, without a clock:
+    // frame_end stays set for three more fabric clocks, and a reset armed by it would take a
+    // pulse on CS in a frame's first clocks for the end of the frame before. rst resets both
+    // domains.
+    reg [3:0] cs_held;
+    always @(posedge clk or negedge cs_n) begin
+        if (!cs_n) cs_held <= 4'b0000;
+        else       cs_held <= {cs_held[2:0], 1'b1};
+    end
+    wire frame_rst = cs_held[3] | rst;
 
     wire        req_full, req_empty, resp_full, resp_empty;
     wire [32:0] req_rdata;

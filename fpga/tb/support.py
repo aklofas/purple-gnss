@@ -425,8 +425,12 @@ class SpiMaster:
         command = R.CMD_WRITE if write else R.CMD_READ
         return command | (R.CMD_INCR if increment else 0) | (R.CMD_QUAD if quad else 0), quad
 
-    async def _begin(self, command: int, addr: int) -> None:
-        await Timer(random.randint(1, 1000 * CLK_NS - 1), unit="ps")  # any phase of the fabric clock
+    async def _begin(self, command: int, addr: int, phase_ps: int | None = None) -> None:
+        if phase_ps is None:
+            phase_ps = random.randint(1, 1000 * CLK_NS - 1)  # any phase of the fabric clock
+        else:
+            await RisingEdge(self.dut.clk)
+        await Timer(phase_ps, unit="ps")
         self._expect_driven(0)
         self.dut.spi_cs_n.value = 0
         await Timer(self.half_ns, unit="ns")
