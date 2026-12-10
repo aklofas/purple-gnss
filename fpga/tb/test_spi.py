@@ -29,6 +29,7 @@ CASES = [
     "five_fabric_clocks_of_cs_high_separate_frames",
     "reads_fetch_ahead_without_side_effects",
     "soft_reset_clears_link_status",
+    "hard_reset_of_one_fabric_clock_clears_link_status",
     "aborted_header_and_read_leave_no_trace",
     "cs_glitch_restarts_the_framing",
     "sample_count_words_are_live",
