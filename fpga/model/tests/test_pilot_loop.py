@@ -1,6 +1,8 @@
 """The steady-state pilot loop against pyrx's pilot tracker on the L5 band recording."""
 
+import math
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -11,7 +13,7 @@ from pyrx.samples import SampleFile, read_samples
 from pyrx.signalspec import E5A, L5
 from pyrx.tracking import T_PILOT_COH, _symbols, track
 
-from fpgamodel.channel import Channel, Dump, code_step
+from fpgamodel.channel import Channel, Dump, code_step, nco_step
 from fpgamodel.loop import (
     Epoch,
     PilotTracker,
@@ -256,8 +258,6 @@ def test_channel_start_is_the_first_sample_of_the_code_period_with_pyrx_phases()
     # pyrx's window starts on the sample nearest the code start; when that sample lies before
     # the code start the channel starts one sample later, its carrier one sample's turn of
     # IF plus Doppler further and its code phase the rest of that sample into the period
-    from types import SimpleNamespace
-
     fs, f_if, doppler, late = 24e6, 6.0e6, 1500.0, 0.25  # the code starts a quarter sample late
     t_window = 96_000 / fs
     ref = SimpleNamespace(
@@ -277,6 +277,51 @@ def test_channel_start_is_the_first_sample_of_the_code_period_with_pyrx_phases()
     first, carr_phase, chip_q, frac = channel_start(ref, L5, 1, fs, f_if)
     assert (first, carr_phase) == (96_000, 1 << 29)
     assert abs((chip_q + frac / 2**32) / 4.0 - late / (1.0 - late) * chips) < 1e-6
+
+
+def _ref_at(t_code: float, fs: float) -> SimpleNamespace:
+    """What pyrx stores for an epoch whose code period starts at `t_code`, at zero Doppler."""
+    t = np.array([0.0, round(t_code * fs) / fs])
+    offset = np.array([0.0, t_code % CA_PERIOD])
+    return SimpleNamespace(t=t, code_offset=offset, doppler=np.zeros(2), phase=np.zeros(2))
+
+
+@pytest.mark.parametrize(
+    "fs, t_code",
+    [
+        (24e6, 46_080_003 / 24e6),
+        (24e6, 5.6328125),  # sample 135,187,500 exactly
+        (24e6, math.nextafter(36_000_001 / 24e6, math.inf)),  # the least time after a sample
+        (24e6, 96_000_001 / 24e6),
+        (38.4e6, 153_600_001 / 38.4e6),
+    ],
+)
+def test_channel_start_on_a_sample_is_that_sample_at_code_phase_zero(fs, t_code):
+    # a code period that starts on a sample, to the last bit of the times pyrx stores. The
+    # rounding of the start's reconstruction put the third of these one sample early, at the
+    # last quarter chip of the period before (a first dump of one sample, which the loop
+    # takes for the epoch), and the second, fourth and fifth one sample late
+    first, carr_phase, chip_q, frac = channel_start(_ref_at(t_code, fs), L5, 1, fs)
+    assert (first, chip_q, frac) == (round(t_code * fs), 0, 0)
+    ch = Channel(code_bits(L5.code(18)), code_len=L5.code_length)
+    ch.sample_iq = True
+    ch.set_steps(nco_step(0.0, fs), code_step(L5.chip_rate, fs))
+    ch.set_phase(carr_phase, frac, chip_q)
+    ch.enabled = True
+    dumps = ch.run(np.zeros(round(2.5 * CA_PERIOD * fs), dtype=np.int64), max_dumps=1)
+    assert dumps[0].sample == round(CA_PERIOD * fs)  # the whole period
+
+
+@pytest.mark.parametrize("fs", [24e6, 38.4e6])
+def test_channel_start_is_never_before_its_period_on_a_grid_of_starts(fs):
+    # code starts summed in 1 ms steps, as a track at zero Doppler accumulates them: each
+    # lies within a millionth of a sample of one or just past that, on either side, and none
+    # may begin the channel before its sample or at the end of the period before
+    t_code = 0.0
+    for _ in range(6599):
+        t_code += CA_PERIOD
+        first, _, chip_q, _ = channel_start(_ref_at(t_code, fs), L5, 1, fs)
+        assert chip_q < 2 and 0 <= first - round(t_code * fs) <= 1, t_code
 
 
 @pytest.mark.parametrize("spec, prn, coasted_of_50", [(L5, 18, 49), (E5A, 8, 48)])
