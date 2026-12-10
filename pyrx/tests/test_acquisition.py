@@ -8,7 +8,7 @@ from pyrx.acquisition import (
     acquire_l1ca,
     acquire_signal,
 )
-from pyrx.signalspec import E5A, L1CA, L5
+from pyrx.signalspec import E1, E5A, L1CA, L5
 from pyrx.synth import synth_l1ca, synth_pilot
 
 FS = 4e6
@@ -134,10 +134,14 @@ def test_two_period_search_needs_two_periods():
         acquire_signal(np.zeros(PILOT_N + 5, dtype=np.complex64), PILOT_FS, 0.0, L5, 6)
 
 
-def test_acquisition_transforms_on_one_thread(monkeypatch):
+@pytest.mark.parametrize("signal", ["L1CA", "E1"])
+def test_acquisition_transforms_on_one_thread(monkeypatch, signal):
     # a transform split over threads sums in another order: at the 192,000 points of an E1
-    # search at 12 Msps the last bits of the result, and the Doppler seed with them, followed
-    # the host's core count
+    # search at 24 Msps (96,000 at 12 Msps, as here) the last bits of the result, and the
+    # Doppler seed with them, followed the host's core count. Every transform is asked for
+    # one thread, whatever the caller's own setting for the transforms is
+    import scipy.fft
+
     from pyrx import acquisition
 
     asked = []
@@ -149,5 +153,15 @@ def test_acquisition_transforms_on_one_thread(monkeypatch):
             return _transform(x, *args, **kwargs)
 
         monkeypatch.setattr(acquisition.fft, name, spy)
-    r = acquire_l1ca(_sig(), FS, 0.0, 7)
-    assert r.detected and len(asked) > 2 and set(asked) <= {None, 1}
+    if signal == "L1CA":
+        x = _sig()
+        search = lambda: acquire_l1ca(x, FS, 0.0, 7)
+    else:  # a pilot under a secondary code: blocks of two periods
+        x = synth_pilot(E1, 11, 12e6, 0.0, 300.0, 1500, int(12e6 * 0.012), 45.0)
+        search = lambda: acquire_signal(x, 12e6, 0.0, E1, 11, doppler_max=500.0)
+    alone = search()
+    calls = len(asked)
+    with scipy.fft.set_workers(8):
+        among = search()
+    assert alone.detected and calls > 2 and len(asked) == 2 * calls and set(asked) == {1}
+    assert np.array_equal(alone.grid, among.grid) and alone.doppler == among.doppler

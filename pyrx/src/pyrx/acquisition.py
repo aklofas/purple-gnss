@@ -64,7 +64,9 @@ def acquire(
     replica = sample_code(code, chip_rate, fs, n)
     if two_period:
         replica = np.concatenate([replica, np.zeros(n, dtype=replica.dtype)])
-    code_fft = np.conj(fft.fft(replica))
+    # one thread, whatever the caller's setting: a transform split over threads sums in
+    # another order, and the result's last bits would follow the host's core count
+    code_fft = np.conj(fft.fft(replica, workers=1))
     n_blocks = (len(samples) - span) // n + 1
     k = np.arange(span, dtype=np.float64)
     grid = np.zeros((len(dopplers), n), dtype=np.float32)
@@ -72,9 +74,7 @@ def acquire(
         carrier = np.exp(-2j * np.pi * (f_if + fd) / fs * k).astype(np.complex64)
         for b in range(n_blocks):
             x = samples[b * n : b * n + span] * carrier
-            # one thread: a transform split over threads sums in another order, and the
-            # result's last bits would follow the host's core count
-            corr = fft.ifft(fft.fft(x) * code_fft)[:n]
+            corr = fft.ifft(fft.fft(x, workers=1) * code_fft, workers=1)[:n]
             grid[i] += np.abs(corr).astype(np.float32) ** 2
     bin_idx, col = np.unravel_index(np.argmax(grid), grid.shape)
     p_max = grid[bin_idx, col]
