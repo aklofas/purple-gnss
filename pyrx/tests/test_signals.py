@@ -201,6 +201,10 @@ SCALE_FACTOR = "G   10  1 L1C".ljust(60) + "SYS / SCALE FACTOR\n"
         (("OBSERVATION DATA", "N: GNSS NAV DATA"), "observation"),
         (("0.0000000     GPS", "0.0000000     GLO"), "time system"),
         ((END_OF_HEADER, SCALE_FACTOR + END_OF_HEADER), "scale factor"),
+        (("     3.04", "      nan"), "RINEX 3"),
+        (("     3.04", "      inf"), "RINEX 3"),
+        (("     3.04", "     9.00"), "RINEX 3"),
+        ((END_OF_HEADER, "".ljust(60) + "COMMENT\n"), "END OF HEADER"),
     ],
 )
 def test_readers_reject_profiles_they_do_not_implement(tmp_path, change, message):
@@ -327,6 +331,11 @@ def test_reader_refuses_an_epoch_damaged_inside_the_file(tmp_path):
     (tmp_path / "t.obs").write_text(HEADER + two)
     with pytest.raises(ValueError, match="truncated observation record"):
         read_rinex_observations(tmp_path / "t.obs", ("G1C",))
+    # a count that takes the file's last line, an epoch line, for its last record
+    four = body[: body.index("\n", last)].replace("0.0000000  0  3", "0.0000000  0  4", 1)
+    (tmp_path / "t.obs").write_text(HEADER + four)
+    with pytest.raises(ValueError, match="line 15: truncated observation record"):
+        read_rinex_observations(tmp_path / "t.obs", ("G1C",))
 
 
 def test_reader_ignores_a_scale_factor_of_a_system_it_does_not_read(tmp_path):
@@ -335,10 +344,88 @@ def test_reader_ignores_a_scale_factor_of_a_system_it_does_not_read(tmp_path):
     assert len(read_rinex_observations(tmp_path / "t.obs", ("G1C",))) == 2
 
 
-def test_reader_survives_a_negative_epoch_count(tmp_path):
-    body = RINEX[len(HEADER) :].replace("0.0000000  0  3", "0.0000000  0 -1", 1)
-    (tmp_path / "t.obs").write_text(HEADER + body)
-    assert [e.tow for e in read_rinex_observations(tmp_path / "t.obs", ("G1C",))] == [30.0]
+def test_reader_ignores_blank_lines_after_a_file_cut_in_its_last_epoch(tmp_path):
+    # the file ends inside its last epoch whether or not blank lines follow the cut
+    body = RINEX[len(HEADER) :]
+    cut = body[: body.rindex("G04") + 12]
+    short = body.replace("0.0000000  0  1", "0.0000000  0  2", 1)
+    for text in (cut + "\n\n", cut + "\n \n\n", short + "\n\n"):
+        [a] = read_rinex_observations(_with_body(tmp_path, text), ("G1C",))
+        assert a.tow == 0.0
+
+
+@pytest.mark.parametrize(
+    "factor, refused",
+    [
+        ("   1", False),
+        ("0001", False),
+        ("    ", False),
+        ("  10", True),
+        ("0010", True),
+        ("  1x", True),
+    ],
+)
+def test_a_scale_factor_is_compared_as_a_number(tmp_path, factor, refused):
+    record = f"G {factor}  1 L1C".ljust(60) + "SYS / SCALE FACTOR\n"
+    in_header = RINEX.replace(END_OF_HEADER, record + END_OF_HEADER, 1)
+    in_event = HEADER + ">                              4  1\n" + record + RINEX[len(HEADER) :]
+    for text in (in_header, in_event):
+        (tmp_path / "t.obs").write_text(text)
+        if refused:
+            with pytest.raises(ValueError, match="scale factor"):
+                read_rinex_observations(tmp_path / "t.obs", ("G1C",))
+        else:
+            assert len(read_rinex_observations(tmp_path / "t.obs", ("G1C",))) == 2
+
+
+@pytest.mark.parametrize("count, line", [(" 2", 14), (" 1", 13), ("-1", 12)])
+def test_reader_refuses_a_record_its_epoch_does_not_count(tmp_path, count, line):
+    # an epoch count that is too small leaves records behind the epoch: they are named, not
+    # skipped on the way to the next epoch line
+    body = RINEX[len(HEADER) :].replace("0.0000000  0  3", f"0.0000000  0 {count}", 1)
+    with pytest.raises(ValueError, match=f"line {line}: a record outside an epoch"):
+        read_rinex_observations(_with_body(tmp_path, body), ("G1C",))
+
+
+def test_reader_refuses_an_event_whose_count_is_wrong(tmp_path):
+    body = RINEX[len(HEADER) :]
+    second = body.rindex(">")
+    comment = "antenna moved".ljust(60) + "COMMENT\n"
+    # two records declared, one written: the next epoch's line would be taken for the second
+    over = body[:second] + ">                              4  2\n" + comment + body[second:]
+    with pytest.raises(ValueError, match="line 17: an event's count runs into the next epoch"):
+        read_rinex_observations(_with_body(tmp_path, over), ("G1C",))
+    under = body[:second] + ">                              4  1\n" + comment * 2 + body[second:]
+    with pytest.raises(ValueError, match="line 17: a record outside an epoch"):
+        read_rinex_observations(_with_body(tmp_path, under), ("G1C",))
+    # a comment that starts with '>' is a record of its event, not an epoch line
+    text = ">> moved".ljust(60) + "COMMENT\n"
+    event = ">                              4  2\n" + comment + text
+    epochs = read_rinex_observations(
+        _with_body(tmp_path, body[:second] + event + body[second:]), ("G1C",)
+    )
+    assert [e.tow for e in epochs] == [0.0, 30.0]
+    # the file may end inside an event
+    assert (
+        len(read_rinex_observations(_with_body(tmp_path, over[: over.rindex(">")]), ("G1C",))) == 1
+    )
+
+
+def test_a_record_with_its_satellite_cut_is_a_cut_record(tmp_path):
+    # 'G' in place of the last record: the file ends inside its last epoch, which is dropped
+    # whole, not kept with the satellites before the cut
+    body = RINEX[len(HEADER) :]
+    last = body.rindex(">")
+    for stub in ("G", "G0"):
+        two = (
+            body[:last] + "> 2021 12 26 00 00 30.0000000  0  2\n" + _rec("G16", 2.0e7, 1.0e8) + stub
+        )
+        [a] = read_rinex_observations(_with_body(tmp_path, two + "\n"), ("G1C",))
+        assert a.tow == 0.0
+    # inside the file it is damage
+    first = "> 2021 12 26 00 00  0.0000000  0  2\n" + _rec("G04", 2.2e7, 1.1e8) + "G\n"
+    with pytest.raises(ValueError, match="line 13: truncated observation record"):
+        read_rinex_observations(_with_body(tmp_path, first + body[last:]), ("G1C",))
 
 
 def test_writer_declares_a_phase_shift_per_phase_code(tmp_path):
