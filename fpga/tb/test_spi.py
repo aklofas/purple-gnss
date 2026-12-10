@@ -28,6 +28,8 @@ CASES = [
     "cs_glitches_inside_a_frame_do_not_end_it",
     "cs_glitches_on_consecutive_fabric_edges_do_not_end_a_frame",
     "five_fabric_clocks_of_cs_high_separate_frames",
+    "write_after_a_cs_gap_of_up_to_six_fabric_clocks",
+    "read_after_a_cs_gap_of_up_to_six_fabric_clocks",
     "clocks_after_a_read_s_last_word_change_nothing",
     "reads_fetch_ahead_without_side_effects",
     "soft_reset_clears_link_status",

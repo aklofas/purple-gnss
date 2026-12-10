@@ -618,6 +618,97 @@ async def five_fabric_clocks_of_cs_high_separate_frames(dut):
     assert await link_status(spi) == (0, 0, 0)
 
 
+async def cs_high_over_fabric_edges(dut, n_edges: int, after_ns: int) -> None:
+    """Chip select high across exactly n_edges fabric clock edges, from after_ns behind one."""
+    await RisingEdge(dut.clk)
+    await Timer(after_ns, unit="ns")
+    dut.spi_cs_n.value = 1
+    await Timer(n_edges * CLK_NS + 5, unit="ns")
+    dut.spi_cs_n.value = 0
+
+
+def continues(n_edges: int) -> bool:
+    """Whether a frame goes on after chip select was high over n_edges fabric clock edges."""
+    return n_edges < 3
+
+
+@cocotb.test()
+async def write_after_a_cs_gap_of_up_to_six_fabric_clocks(dut):
+    # the README asks for five fabric clocks of chip select high between frames. What a
+    # shorter gap does today, pinned so that a change shows: over fewer than three fabric
+    # clock edges the frame goes on, and a second frame's clocks are more data of the
+    # first; from three edges on the second frame is a frame of its own. Nothing is counted
+    spi = await start(dut)
+    writes: list = []
+    cocotb.start_soon(watch_bus_writes(dut, writes))
+    first, second = 0x600DF00D, 0x12345678
+    for quad in (False, True):
+        m = SpiMaster(dut, RATED_NS, quad)
+        command = m._command(True, False, quad)[0]
+        header = (command << 16) | R.PLAYBACK_LEN
+        if quad:  # a header bit on lane 0 is a nibble of 0 or 1 to a frame in its data
+            as_data = [
+                sum(((header >> (23 - 8 * w - i)) & 1) << (28 - 4 * i) for i in range(8))
+                for w in range(3)
+            ] + [second]
+        else:  # the header and the first data byte make one word, the rest is cut off
+            as_data = [(header << 8) | (second >> 24)]
+        for n_edges in range(7):
+            for after_ns in (1, 4):
+                where = (quad, n_edges, after_ns)
+                writes.clear()
+                await m._begin(command, R.MEAS_PERIOD)
+                await m._word_out(first, quad)
+                await cs_high_over_fabric_edges(dut, n_edges, after_ns)
+                await Timer(m.half_ns, unit="ns")
+                for byte in (command, R.PLAYBACK_LEN >> 8, R.PLAYBACK_LEN & 0xFF):
+                    await m._byte(byte)
+                await m._word_out(second, quad)
+                await m._end()
+                await ClockCycles(dut.clk, 20)
+                if continues(n_edges):
+                    assert writes == [(R.MEAS_PERIOD, w) for w in (first, *as_data)], where
+                else:
+                    assert writes == [(R.MEAS_PERIOD, first), (R.PLAYBACK_LEN, second)], where
+    assert await link_status(spi) == (0, 0, 0)
+
+
+@cocotb.test()
+async def read_after_a_cs_gap_of_up_to_six_fabric_clocks(dut):
+    # the same for a read: after a gap over fewer than three fabric clock edges the slave
+    # drives the lanes again as soon as chip select is low and goes on with the read's next
+    # words, whatever the master sends; from three edges on the lanes stay released and a
+    # second frame reads its own register
+    spi = await start(dut)
+    await spi.write(R.MEAS_PERIOD, 0x0BADF00D)
+    for quad in (False, True):
+        m = SpiMaster(dut, RATED_NS, quad)
+        command = m._command(False, False, quad)[0]
+        lanes = 0b1111 if quad else 0b0010
+        for n_edges in range(7):
+            for after_ns in (1, 4):
+                where = (quad, n_edges, after_ns)
+                await m._begin(command, R.MEAS_PERIOD)
+                for _ in range(8):
+                    await m._clock()
+                assert await m._word_in(quad) == 0x0BADF00D, where
+                await cs_high_over_fabric_edges(dut, n_edges, after_ns)
+                await Timer(m.half_ns, unit="ns")
+                driven = int(dut.spi_io_oe.value)
+                if continues(n_edges):
+                    assert driven == lanes, where
+                    assert [await m._word_in(quad) for _ in range(2)] == [0x0BADF00D] * 2, where
+                else:
+                    assert driven == 0, where
+                    for byte in (command, R.ID >> 8, R.ID & 0xFF):
+                        await m._byte(byte)
+                    for _ in range(8):
+                        await m._clock()
+                    assert await m._word_in(quad) == R.ID_VALUE, where
+                await m._end()
+    assert await link_status(spi) == (0, 0, 0)
+
+
 @cocotb.test()
 async def clocks_after_a_read_s_last_word_change_nothing(dut):
     # a master may run its clock on for a few cycles after the last word it wants (an
