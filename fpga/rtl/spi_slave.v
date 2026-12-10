@@ -17,7 +17,8 @@
 // falls. High pulses on CS shorter than a fabric clock period therefore do not end a
 // frame, at its very start or on one clock edge after another either: with several lanes
 // switching at once on a marginal ground, such pulses happen. CS falling starts the next
-// frame at once, and the lanes are released by CS itself, not by the reset. Two small FIFOs cross to the fabric clock. Requests carry the frame's command and
+// frame at once, and the lanes are released by CS itself, not by the reset.
+// Two small FIFOs cross to the fabric clock. Requests carry the frame's command and
 // address, then each write word; the fabric side issues the writes in order. For a read
 // the fabric side fetches the word at the address as soon as the request arrives and keeps
 // the response FIFO filled, the address advancing per word in auto-increment mode, so a
@@ -160,7 +161,7 @@ module spi_slave (
                         end
                     end
                 end
-                default: ;  // P_IGNORE: until CS rises
+                default: ;  // P_IGNORE: until the frame ends
             endcase
         end
     end
@@ -204,6 +205,8 @@ module spi_slave (
     end
 
     // ================= fabric domain ==============================================
+    // the frame end as the fabric clock has it, not the pin: it stays high for up to two
+    // fabric clocks after CS has fallen
     wire cs_high = end_q[1];
 
     reg        rd_open, incr_r;

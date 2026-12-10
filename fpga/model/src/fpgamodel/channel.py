@@ -106,7 +106,7 @@ class Channel:
         # the data component's code, chip-aligned with `code`; None in a channel without one
         self.data = None if data_bits is None else _chips(data_bits, code_len)
         self.n_sums = 6 if self.data is None else 8
-        self.sample_iq = False  # samples are complex, one bit per part
+        self.sample_iq = False  # True: samples are complex, one bit per part
         self.code_len = code_len
         self.n_q = 4 * code_len
         self.acc_w = acc_w

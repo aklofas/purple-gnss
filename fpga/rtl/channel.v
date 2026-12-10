@@ -21,14 +21,14 @@
 // map has it: the quarter-chip index {chip index, top two fraction bits} and the low 32
 // fraction bits. The index passing the code's end ends a
 // code period and copies the step inputs into the active NCO steps, and every integ periods
-// it also dumps the six sums into ie..ql, raises dump for one clock, increments epoch and
+// it also dumps the sums (eight with DATA_CODE), raises dump for one clock, increments epoch and
 // takes a new integ (0 acts as 1, more than 20 as 20). While not active, disabled or in the
 // eight clocks after enable rises, the step and integ inputs are copied every clock, so a
 // value there takes effect at once; a bus write reaches the inputs a clock late, so seven
 // clocks from the bus. started is high with the first sample the channel accepts after each
 // enable.
 // load_phase, honored only while disabled, sets the NCO accumulators directly and leaves the
-// six running sums alone, so the first dump after a phase load on a channel that ran before
+// running sums alone, so the first dump after a phase load on a channel that ran before
 // carries that earlier partial period.
 // meas_strobe, raised with a sample, latches the NCO
 // phases, chip index and epoch count as they stood before that sample into the meas_*

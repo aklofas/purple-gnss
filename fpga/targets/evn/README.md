@@ -232,6 +232,6 @@ with these differences: `CODE_LEN` (0x0010) reads 10230 and `N_SUMS` (0x0011) re
 codes are loaded, the pilot's 320 words from `CODE_WR_ADDR` = 0 and the data code's from
 0x200; the samples are 1-bit I/Q (`fpgamodel.quantize.to_iq_sign` on `pyrx`'s samples of
 `L5_20211226_082401_24MHz_IQ.bin`) and `CTRL` = 0xD selects them; `CODE_STEP_HI` (0x100E) is
-written before `CODE_STEP`; and a dump is a burst of ten words. `quad_read_of_a_pilot_dump` in
-the same bench file exercises these differences in simulation. A pilot build has not been run
-on the board.
+written before `CODE_STEP`; and a dump is a burst of ten words.
+`pilot_dump_read_on_four_lanes_and_on_one` in the same bench file exercises these differences
+in simulation. A pilot build has not been run on the board.

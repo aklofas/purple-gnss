@@ -30,8 +30,8 @@ def test_tracker_steps_follow_doppler():
 
 
 def _synthetic(cn0, seed=0, duration=2.2, data_bits=True):
-    """A data-modulated L1 C/A signal at 5 MHz (1.25 MHz IF), the smallest rate the quarter-chip
-    code NCO allows; float samples for pyrx and 2-bit codes for the channel."""
+    """A data-modulated L1 C/A signal at 5 MHz (1.25 MHz IF), a low rate to keep the tests
+    short; float samples for pyrx and 2-bit codes for the channel."""
     n = round(FS_SYN * duration)
     x = synth_l1ca(7, FS_SYN, F_IF_SYN, DOPPLER_SYN, 0, n, cn0, iq=False, seed=seed, data_bits=data_bits)
     return x, to_sign_mag(x.real)
@@ -172,7 +172,7 @@ def test_cn0_estimate_holds_lock_through_data_bits(cn0):
 
 
 def test_noise_alone_loses_lock_two_windows_after_pull_in():
-    # 5 dB-Hz: the signal is 20 dB under the noise per epoch
+    # 5 dB-Hz: the signal is 25 dB under the noise in a 1 ms sum
     _, codes = _synthetic(5.0, duration=3.2)
     ch = Channel(code_bits(gps_ca(7)))
     tracker = Tracker(FS_SYN, F_IF_SYN, DOPPLER_SYN, 45.0)

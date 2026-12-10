@@ -87,7 +87,7 @@ IL = 0x14
 QL = 0x15
 IPD = 0x16  # the data code's prompt sums, in a build with N_SUMS = 8
 QPD = 0x17
-DUMP_BLOCK_END = 0x2F  # every offset from the build's last sum to here reads EPOCH
+DUMP_BLOCK_END = 0x2F  # every offset after the build's last sum up to here reads EPOCH
 DUMP_BURST = EPOCH_HEAD  # an auto-increment read from here brackets the build's sums with EPOCH
 MEAS_CODE_PHASE_FRAC = 0x30
 MEAS_CODE_CHIP = 0x31

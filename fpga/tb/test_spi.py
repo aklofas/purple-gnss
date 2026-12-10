@@ -66,4 +66,4 @@ def test_spi_pilot_build():
         [RTL / name for name in SOURCES],
         {"N_CHANNELS": 1, "CODE_LEN": 10230, "DATA_CODE": 1},
     )
-    run_cocotb(runner, "rx_spi", "tb.cocotb_spi", "quad_read_of_a_pilot_dump")
+    run_cocotb(runner, "rx_spi", "tb.cocotb_spi", "pilot_dump_read_on_four_lanes_and_on_one")

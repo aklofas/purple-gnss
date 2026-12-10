@@ -1,4 +1,5 @@
-"""The bench build cache keys on everything that changes what gets compiled."""
+"""The bench build cache: the settings that select a build directory, and no build in a
+parallel worker."""
 
 from pathlib import Path
 
