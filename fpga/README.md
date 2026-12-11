@@ -427,10 +427,15 @@ and counts.
 ### Master timing and settings
 
 On the EVN, wired to a NUCLEO-H723ZG's OCTOSPI with 20 cm jumper wires, the board sequence
-returned the model's dumps on four lanes at 4.27, 16 and 21.3 MHz and at 32 MHz with the
-master sampling half a clock late, on one lane at 4.27 and 21.3 MHz, and on the first and
-last channel of a twelve-channel build at 21.3 MHz on four lanes. Those runs were of the
-build with register map 0x0300. Read data changed 14 to 18 ns after the falling edge of SCK, measured at the master's
+returned the model's dumps on one lane and on four at 4.27, 16 and 21.3 MHz and at 32 MHz
+with the master sampling half a clock late, and on the first and last channel of a
+twelve-channel build at the same rates on four lanes. The builds with 10,230-chip codes
+returned the model's eight sums from recorded GPS L5 samples, one bit per part: one channel
+on four lanes at the same rates and on one lane at 4.27 and 21.3 MHz, the first and last
+channel of an eight-channel build on four lanes at 21.3 MHz and at 32 MHz sampled late, and
+those two channels at 21.3 MHz with a Galileo E5a signal as well. Those runs were of the
+builds with register map 0x0400; the pin timing that follows was measured on the slave of
+map 0x0300. Read data changed 14 to 18 ns after the falling edge of SCK, measured at the master's
 end of the wires, so a master that samples on the next rising edge needs SCK low for that long
 plus its own setup time: above about 20 MHz, sample half a clock late (the OCTOSPI's SSHIFT).
 
