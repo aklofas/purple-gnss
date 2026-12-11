@@ -124,11 +124,16 @@ not join the two boards' 3.3 V supplies. On jumper wires, four lanes switching t
 nanosecond pulses on chip select at the FPGA, more with a single ground wire and with the MCU's
 pins at their fastest drive setting; the slave ignores pulses shorter than a fabric clock, and
 with it the sequence below ran clean at every rate tried (4.27 to 21.3 MHz, and 32 MHz
-sampled late, with the build of register map 0x0300). A moderate drive setting on the MCU's
+sampled late, with the builds of register map 0x0400), on two ground wires and on one, at
+the fastest drive setting. A moderate drive setting on the MCU's
 data pins is still the better choice for this link. The slave releases every lane
 when it is not sending read data, so no read returns a driven idle level: from an FPGA that is
-not configured it returns zeros (the device keeps weak pull-downs on its pins then, as the
-loaded design does on the lanes), and with a wire off whatever the MCU's own pin floats to.
+not configured a one-lane read returns zeros (the device keeps weak pull-downs on its pins
+then, as the loaded design does on the lanes), and a four-lane read by the OCTOSPI at
+21.3 MHz returned `0x88888888` in every word, as it did while SW2 held the design in reset:
+that master drives IO3 high and IO2 low through the command and the address, and the
+pull-down had not brought lane 3 down by the end of the read. With a wire off, a read returns
+whatever the MCU's own pin floats to.
 
 One configuration pin was checked as an ordinary pin: with a bitstream from this toolchain,
 ball D14 (MSPI DQ2, pin 11 of the parallel configuration header J20) was seen toggling as an
