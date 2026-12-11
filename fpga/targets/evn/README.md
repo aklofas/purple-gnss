@@ -239,4 +239,6 @@ codes are loaded, the pilot's 320 words from `CODE_WR_ADDR` = 0 and the data cod
 `L5_20211226_082401_24MHz_IQ.bin`) and `CTRL` = 0xD selects them; `CODE_STEP_HI` (0x100E) is
 written before `CODE_STEP`; and a dump is a burst of ten words.
 `pilot_dump_read_on_four_lanes_and_on_one` in the same bench file exercises these differences
-in simulation. A pilot build has not been run on the board.
+in simulation. On the board these steps returned the model's eight sums in every dump: from
+that build with a GPS L5 signal of the recording, and from the first and last channel of the
+eight-channel build (`./build.sh 8 l5`) with a GPS L5 and a Galileo E5a signal.
