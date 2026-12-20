@@ -9,9 +9,10 @@
 // Bus: a write lands on the clock edge where bus_we is high; a read presents bus_rdata on
 // the edge after bus_re. Unmapped addresses read zero and ignore writes. Up to 16 channels
 // at 0x1000 + k * 0x100.
-// Every channel is built alike: CODE_LEN chips per code and, with DATA_CODE = 1, a second
-// code with its two prompt sums. The build says what it is in CODE_LEN, N_SUMS and
-// CODE_EPOCHS, and a dump is read as one burst of N_SUMS + 2 words.
+// Every channel is built alike: a code memory of CODE_LEN chips and, with DATA_CODE = 1, a
+// second code with its two prompt sums; each channel's code has its own length, up to the
+// memory's. The build says what it is in CODE_LEN_MAX, N_SUMS and CODE_EPOCHS, and a dump is
+// read as one burst of N_SUMS + 2 words.
 // A soft reset clears every register and counter but leaves the RAM contents (playback
 // samples and code chips) in place.
 module rx_core #(
@@ -41,7 +42,7 @@ module rx_core #(
 );
     localparam PB_AW = $clog2(PB_DEPTH / 16);
     localparam [31:0] ID_VALUE = 32'h50474E53;
-    localparam [31:0] VERSION  = 32'h000F0400;  // map 4.0; bits 16 to 19: measurement latch,
+    localparam [31:0] VERSION  = 32'h000F0500;  // map 5.0; bits 16 to 19: measurement latch,
                                                 // CH_START_SAMPLE, quad SPI link, event stamp
     localparam N_SUMS     = (DATA_CODE != 0) ? 8 : 6;  // correlator sums per dump
     // the map has 16 channel slots, and CODE_WR_ADDR addresses 512 words of a code
@@ -63,7 +64,7 @@ module rx_core #(
                       A_LINK_STATUS = 12'h00F, A_PB_ADDR = 12'h100, A_PB_DATA = 12'h101,
                       A_EVT_CTRL = 12'h200, A_EVT_SEQ = 12'h201, A_EVT_SAMPLE_LO = 12'h202,
                       A_EVT_SAMPLE_HI = 12'h203, A_EVT_MISSED = 12'h204,
-                      A_CODE_LEN = 12'h010, A_N_SUMS = 12'h011, A_CODE_EPOCHS = 12'h012;
+                      A_CODE_LEN_MAX = 12'h010, A_N_SUMS = 12'h011, A_CODE_EPOCHS = 12'h012;
     // a slot's offsets are in ch_slot.v; the core answers the measurement's sample count
     localparam [7:0] C_CODE_WR_DATA = 8'h0A, C_MEAS_SAMPLE_LO = 8'h34, C_MEAS_SAMPLE_HI = 8'h35;
 
@@ -227,7 +228,7 @@ module rx_core #(
                     A_EVT_SAMPLE_LO: bus_rdata <= evt_stamp[31:0];
                     A_EVT_SAMPLE_HI: bus_rdata <= {16'd0, evt_stamp[47:32]};
                     A_EVT_MISSED: bus_rdata <= evt_missed;
-                    A_CODE_LEN: bus_rdata <= CODE_LEN;
+                    A_CODE_LEN_MAX: bus_rdata <= CODE_LEN;
                     A_N_SUMS: bus_rdata <= N_SUMS;
                     A_CODE_EPOCHS: bus_rdata <= 32'd1;  // an epoch is a whole code period
                     default: ;

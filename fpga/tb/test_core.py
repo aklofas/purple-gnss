@@ -2,6 +2,16 @@ import pytest
 
 from tb.conftest import PILOT, run_scheduled, schedule
 
+# the code's length per channel, in every kind of build
+LENGTH_CASES = [
+    "ch_code_len_resets_to_the_memory_size_and_reads_back",
+    "ch_code_len_refused_while_enabled_out_of_range_and_below_the_minimum",
+    "ch_code_len_taken_zeroes_the_stored_code_phase",
+    "code_chip_is_bounded_by_the_channel_s_length",
+    "length_then_phase_words_on_consecutive_clocks",
+    "soft_reset_returns_ch_code_len_to_the_memory_size",
+]
+
 CASES = [
     "id_version_and_constants",
     "unmapped_reads_zero_writes_ignored",
@@ -43,6 +53,7 @@ CASES = [
     "sample_iq_bit_reads_back_and_resets_to_0",
     "dump_block_unused_offsets_read_epoch",
     "measurement_block_at_0x30",
+    *LENGTH_CASES,
 ]
 
 # in a build with 10,230-chip codes and the data code, one channel
@@ -55,6 +66,8 @@ PILOT_CASES = [
     "pilot_dump_burst_matches_model",
     "both_code_memories_load_over_the_bus",
     "soft_reset_in_a_pilot_build",
+    *LENGTH_CASES,
+    "ca_channel_in_the_long_memory_over_the_bus",
 ]
 
 # build name: (top level, parameters, cases)
@@ -65,6 +78,12 @@ BUILDS = {
     "n12": ("rx_core", {"N_CHANNELS": 12}, ["last_channel_tracks_like_the_first"]),
     # the map's ceiling, four channel-index bits: channel 15 is decoded and read back
     "n16": ("rx_core", {"N_CHANNELS": 16}, ["last_channel_tracks_like_the_first"]),
+    # a memory of exactly 2^CODE_AW chips: its size does not fit the chip index
+    "len1024": (
+        "rx_core",
+        {"N_CHANNELS": 1, "CODE_LEN": 1024},
+        ["ch_code_len_resets_to_the_memory_size_and_reads_back"],
+    ),
 }
 
 

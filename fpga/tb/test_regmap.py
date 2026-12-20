@@ -10,14 +10,14 @@ GLOBAL = [
     "ID", "VERSION", "CTRL", "STATUS", "SAMPLE_CNT_LO", "SAMPLE_CNT_HI", "DUMP_PENDING",
     "DUMP_CLEAR", "MEAS_TRIG", "MEAS_PERIOD", "N_CHANNELS", "PLAYBACK_CTRL", "PLAYBACK_LEN",
     "PB_DEPTH", "MEAS_SEQ", "LINK_STATUS", "PB_ADDR", "PB_DATA", "EVT_CTRL", "EVT_SEQ",
-    "EVT_SAMPLE_LO", "EVT_SAMPLE_HI", "EVT_MISSED", "CODE_LEN", "N_SUMS", "CODE_EPOCHS",
+    "EVT_SAMPLE_LO", "EVT_SAMPLE_HI", "EVT_MISSED", "CODE_LEN_MAX", "N_SUMS", "CODE_EPOCHS",
 ]  # fmt: skip
 CHANNEL = [
     "CH_CTRL", "CH_START_SAMPLE_LO", "CH_START_SAMPLE_HI", "CARR_STEP", "CODE_STEP", "CARR_PHASE",
     "CODE_PHASE_FRAC", "CODE_CHIP", "SPACING_Q", "CODE_WR_ADDR", "CODE_WR_DATA", "EPOCH",
     "DUMP_MISSED", "CH_INTEG", "CODE_STEP_HI", "EPOCH_HEAD", "IE", "QE", "IP", "QP", "IL", "QL",
     "IPD", "QPD", "DUMP_BLOCK_END", "MEAS_CODE_PHASE_FRAC", "MEAS_CODE_CHIP",
-    "MEAS_CARR_PHASE", "MEAS_EPOCH", "MEAS_SAMPLE_LO", "MEAS_SAMPLE_HI",
+    "MEAS_CARR_PHASE", "MEAS_EPOCH", "MEAS_SAMPLE_LO", "MEAS_SAMPLE_HI", "CH_CODE_LEN",
 ]  # fmt: skip
 
 # regmap's other integer constants: values and bit masks, the block layout, and names for an
@@ -26,7 +26,7 @@ NOT_OFFSETS = {
     "ID_VALUE", "VERSION_BASE", "VERSION_LATCH", "VERSION_START_SAMPLE", "VERSION_QUAD_LINK",
     "VERSION_EVENT_STAMP", "VERSION_ALL", "CTRL_ENABLE", "CTRL_RESET", "CTRL_SOURCE_PLAYBACK",
     "CTRL_SAMPLE_IQ", "STATUS_PLL_LOCK", "STATUS_PB_RUNNING", "STATUS_PB_DONE", "EVT_ENABLE",
-    "EVT_FALLING", "CH_BASE", "CH_STRIDE", "DUMP_BURST", "CODE_WR_DATA_CODE",
+    "EVT_FALLING", "CH_BASE", "CH_STRIDE", "DUMP_BURST", "CODE_WR_DATA_CODE", "CH_CODE_LEN_MIN",
 }  # fmt: skip
 
 # the global block is the core's, a channel's block its slot's
@@ -53,7 +53,7 @@ def test_channel_offsets_match_regmap():
 def test_id_and_version_match_regmap():
     assert int(re.search(r"ID_VALUE\s*=\s*32'h([0-9A-Fa-f]+)", SOURCE)[1], 16) == R.ID_VALUE
     version = int(re.search(r"VERSION\s*=\s*32'h([0-9A-Fa-f]+)", SOURCE)[1], 16)
-    assert version == R.VERSION_ALL == 0x000F0400
+    assert version == R.VERSION_ALL == 0x000F0500
 
 
 def test_every_offset_in_regmap_is_in_a_list():
@@ -70,6 +70,11 @@ def _bit(pattern: str) -> int:
     """The mask of the one bit index `pattern` captures, which must match once in the two files."""
     (index,) = re.findall(pattern, SOURCE)
     return 1 << int(index)
+
+
+def test_the_shortest_code_length_matches_regmap():
+    (shortest,) = re.findall(r"CODE_LEN_MIN\s*=\s*32'd(\d+)", SOURCE)
+    assert int(shortest) == R.CH_CODE_LEN_MIN
 
 
 def test_control_bits_and_the_data_code_select_match_regmap():

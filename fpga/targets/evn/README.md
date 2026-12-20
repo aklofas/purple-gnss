@@ -193,8 +193,8 @@ wires and no supply wire between the boards.
    ([Frame spacing](../../README.md#frame-spacing)). Words go out high byte first, so
    byte-swap each 32-bit word of a little-endian buffer. The command bytes are 0x16 read and
    0x96 write, plus 0x40 to auto-increment the address and 0x20 for data on four lanes. Read
-   `ID` (0x0000) and expect `0x50474E53`, `VERSION` (0x0001) = `0x000F0400` (register map
-   0x0400), `LINK_STATUS` (0x000F) = 0.
+   `ID` (0x0000) and expect `0x50474E53`, `VERSION` (0x0001) = `0x000F0500` (register map
+   0x0500), `LINK_STATUS` (0x000F) = 0.
 3. On the host, acquire the first 3 ms of the recording `L1_20211226_082401_24MHz_I.bin`
    (real samples at 24 MHz, IF 6 MHz; `pyrx.acquisition.acquire_l1ca`,
    PRN 1 to 32, keep the strongest) and convert the samples with

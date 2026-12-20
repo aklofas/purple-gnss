@@ -30,7 +30,8 @@ module ch_slot #(
 );
     localparam CODE_WORDS = (CODE_LEN + 31) / 32;
     localparam [31:0] LEN = CODE_LEN;
-    localparam [CODE_AW-1:0] CODE_LAST = LEN[CODE_AW-1:0] - 1'b1;  // the code fills its memory
+    localparam [CODE_AW-1:0] CODE_LAST = LEN[CODE_AW-1:0] - 1'b1;  // a code that fills its memory
+    localparam [31:0] CODE_LEN_MIN = 32'd4;  // the channel reads the chips one before to two after the index
 
     // register offsets, named as in fpgamodel.regmap (the bench checks the two agree); the
     // two MEAS_SAMPLE words, one value for all slots, are the core's
@@ -42,7 +43,8 @@ module ch_slot #(
                      C_EPOCH_HEAD = 8'h0F, C_IE = 8'h10, C_QE = 8'h11, C_IP = 8'h12, C_QP = 8'h13,
                      C_IL = 8'h14, C_QL = 8'h15, C_IPD = 8'h16, C_QPD = 8'h17,
                      C_DUMP_BLOCK_END = 8'h2F, C_MEAS_CODE_PHASE_FRAC = 8'h30,
-                     C_MEAS_CODE_CHIP = 8'h31, C_MEAS_CARR_PHASE = 8'h32, C_MEAS_EPOCH = 8'h33;
+                     C_MEAS_CODE_CHIP = 8'h31, C_MEAS_CARR_PHASE = 8'h32, C_MEAS_EPOCH = 8'h33,
+                     C_CH_CODE_LEN = 8'h36;
 
     reg        en;
     reg [31:0] carr_step;
@@ -55,6 +57,13 @@ module ch_slot #(
     reg [31:0] code_frac;
     reg [CODE_AW+1:0] chip_q;
     reg [1:0]  spacing;
+    // CH_CODE_LEN less one, the code's last chip index: at the index's width it holds a
+    // code as long as a memory of exactly 2^CODE_AW chips
+    reg [CODE_AW-1:0] code_last;
+    // the two range checks, compared at the width of the field: the bits above it must be 0
+    wire chip_ok = (wdata[31:CODE_AW+2] == {(30-CODE_AW){1'b0}}) && (wdata[CODE_AW+1:2] <= code_last);
+    wire len_ok  = (wdata[31:CODE_AW+1] == {(31-CODE_AW){1'b0}}) &&
+                   (wdata[CODE_AW:0] >= CODE_LEN_MIN[CODE_AW:0]) && (wdata[CODE_AW:0] <= LEN[CODE_AW:0]);
     // CODE_WR_ADDR: bits 8:0 the word index in a code, bit 9 selects the data code's memory
     reg [9:0]  code_addr_r;
     reg        load;
@@ -73,7 +82,7 @@ module ch_slot #(
             en <= 1'b0; carr_step <= 32'd0; code_step <= 34'd0;
             carr_stage <= 32'd0; code_hi_stage <= 2'd0; integ <= 5'd1;
             carr_ph <= 32'd0; code_frac <= 32'd0; chip_q <= {(CODE_AW+2){1'b0}};
-            spacing <= 2'd1; code_addr_r <= 10'd0;
+            spacing <= 2'd1; code_addr_r <= 10'd0; code_last <= CODE_LAST;
         end else if (sel) begin
             case (off)
                 C_CH_CTRL: en <= wdata[0];
@@ -91,8 +100,15 @@ module ch_slot #(
                 C_CODE_PHASE_FRAC: if (!en) begin
                     code_frac <= wdata; load <= 1'b1;
                 end
-                C_CODE_CHIP: if (!en && wdata < 4 * CODE_LEN) begin  // valid index
+                // a quarter-chip index within the code: its chip index is at most code_last
+                C_CODE_CHIP: if (!en && chip_ok) begin
                     chip_q <= wdata[CODE_AW+1:0]; load <= 1'b1;
+                end
+                // the length: the code phase goes to the code's start with it, in the channel
+                // and in the copies here, so that no chip index past a shorter code is left
+                C_CH_CODE_LEN: if (!en && len_ok) begin
+                    code_last <= wdata[CODE_AW-1:0] - 1'b1;
+                    code_frac <= 32'd0; chip_q <= {(CODE_AW+2){1'b0}}; load <= 1'b1;
                 end
                 C_SPACING_Q: spacing <= wdata[1:0];
                 C_CODE_WR_ADDR: code_addr_r <= wdata[9:0];
@@ -132,7 +148,7 @@ module ch_slot #(
         .clk(clk), .rst(rst),
         .sample_valid(sample_valid), .sample(sample), .sample_iq(sample_iq),
         .enable(en),  // the global enable gates sample_valid instead, so it never restarts the channel's enable guard
-        .integ(integ), .code_last(CODE_LAST), .started(started),
+        .integ(integ), .code_last(code_last), .started(started),
         .carr_step(carr_step), .code_step(code_step), .spacing_q(spacing),
         .load_phase(load), .carr_phase_in(carr_ph), .code_frac_in(code_frac),
         .chip_q_in(chip_q),
@@ -179,6 +195,7 @@ module ch_slot #(
             C_MEAS_CODE_CHIP: rdata = {{(30-CODE_AW){1'b0}}, meas_chip};
             C_MEAS_CARR_PHASE: rdata = meas_carr;
             C_MEAS_EPOCH: rdata = meas_epoch;
+            C_CH_CODE_LEN: rdata = {{(32-CODE_AW){1'b0}}, code_last} + 32'd1;
             // the rest of the dump block, after the build's sums, reads EPOCH: a burst
             // from EPOCH_HEAD that is as long as the build's own, or longer, ends on it
             default: if (off > C_QPD && off <= C_DUMP_BLOCK_END) rdata = epoch;

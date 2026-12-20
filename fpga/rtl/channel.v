@@ -109,13 +109,14 @@ module channel #(
     // beside the index, so the code's end is a comparison with a constant
     reg  [CODE_AW-1:0] left;
     wire [CODE_AW-1:0] idx_prev  = (chip_idx == IDX_0) ? code_last : chip_idx - IDX_1;
-    wire [CODE_AW-1:0] idx_next  = (left == IDX_0) ? IDX_0 : chip_idx + IDX_1;
-    wire [CODE_AW-1:0] idx_next2 = (left <= IDX_1) ? IDX_1 - left : chip_idx + IDX_2;
-    wire [CODE_AW-1:0] idx_next3 = (left <= IDX_2) ? IDX_2 - left : chip_idx + IDX_3;
+    wire left0 = left == IDX_0, left1 = left == IDX_1, left2 = left == IDX_2;
+    wire [CODE_AW-1:0] idx_next  = left0 ? IDX_0 : chip_idx + IDX_1;
+    wire [CODE_AW-1:0] idx_next2 = left0 ? IDX_1 : left1 ? IDX_0 : chip_idx + IDX_2;
+    wire [CODE_AW-1:0] idx_next3 = left0 ? IDX_2 : left1 ? IDX_1 : left2 ? IDX_0 : chip_idx + IDX_3;
 
     wire [34:0] code_sum = {1'b0, code_frac} + {1'b0, code_step_a};
     wire chip_inc = code_sum[34];
-    wire wrap     = chip_inc && (left == IDX_0);
+    wire wrap     = chip_inc && left0;
     wire dump_now = wrap && (period_cnt + 5'd1 >= integ_a);
 
     // enable is honored READY_CLOCKS after it rises; until then the chip neighbors refresh
@@ -209,7 +210,7 @@ module channel #(
                 code_frac <= code_sum[33:0];
                 if (chip_inc) begin
                     chip_idx <= idx_next;
-                    left     <= (left == IDX_0) ? code_last : left - IDX_1;
+                    left     <= left0 ? code_last : left - IDX_1;
                 end
                 if (wrap) begin
                     carr_step_a <= carr_step;

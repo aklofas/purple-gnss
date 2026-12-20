@@ -919,7 +919,7 @@ async def pilot_dump_read_on_four_lanes_and_on_one(dut):
     # a build with 10,230-chip codes and the data code: both codes go in over SPI at their
     # addresses, and a dump comes back as one burst of ten words, on four lanes and on one
     spi = await start(dut, quad=True)
-    assert await spi.read_words(R.CODE_LEN, 3) == [10230, 8, 1]
+    assert await spi.read_words(R.CODE_LEN_MAX, 3) == [10230, 8, 1]
     fs, doppler = 24e6, 1500.0
     codes = synthetic_pilot_codes(L5, 18, fs, doppler, 0, 40_000, 45.0)
     steps = nco_step(doppler, fs), code_step(L5.chip_rate * (1 + doppler / L5.carrier), fs)
