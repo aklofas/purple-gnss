@@ -18,6 +18,12 @@ BUILDS = {
             pytest.param("closed_loop_rtl_pilot", marks=[needs_pilot_captures, slow]),
         ],
     ),
+    # two channels, and sample memories for 4.7 s
+    "n2": (
+        "tb_rx_spi",
+        {"N_CHANNELS": 2, "MAX_WORDS": 7_200_000},
+        [pytest.param("common_latch_rtl", marks=[needs_captures, needs_pilot_captures, slow])],
+    ),
 }
 
 
