@@ -1525,7 +1525,8 @@ async def code_chip_is_bounded_by_the_channel_s_length(dut):
         last = 4 * length - 1
         await bus.write(R.ch(0, R.CODE_CHIP), last)
         assert (await latch_after_strobe(bus, 0))[2] == last
-        for value in (last + 1, last + 4, 4 * code_len, 0x4000_0000 + last, 0xFFFF_FFFF):
+        # the fourth is in range by the field's bits alone and is not the value held
+        for value in (last + 1, last + 4, 4 * code_len, 0x4000_0000 + last - 1, 0xFFFF_FFFF):
             await bus.write(R.ch(0, R.CODE_CHIP), value)
             assert (await latch_after_strobe(bus, 0))[2] == last, (length, value)
 
@@ -1591,8 +1592,16 @@ async def soft_reset_returns_ch_code_len_to_the_memory_size(dut):
     await bus.write(R.CTRL, R.CTRL_RESET)
     await ClockCycles(dut.clk, 4)
     assert await bus.read(R.ch(0, R.CH_CODE_LEN)) == code_len
-    # and the channel runs the whole memory again: its first period is code_len chips
-    m, period = await set_up_random_channel(bus, dut, seed=84)
+    # and the channel runs the whole memory again, from the phase the reset left (no phase
+    # word is written): its first period is code_len chips
+    m, words, data, step, period = random_channel(dut, seed=84)
+    await write_code_words(bus, 0, 0, words)
+    if data is not None:
+        await write_code_words(bus, 0, R.CODE_WR_DATA_CODE, data)
+    await bus.write(R.ch(0, R.CARR_STEP), FAST_CARR)
+    await bus.write(R.ch(0, R.CODE_STEP_HI), step >> 32)
+    await bus.write(R.ch(0, R.CODE_STEP), step & 0xFFFF_FFFF)
+    await enable_channel(bus, 0)
     codes = random_samples(2 * period + 100, seed=85)
     dumps = await play_and_collect(bus, codes, n_sums)
     expected = m.run(codes)
@@ -2091,8 +2100,9 @@ async def ack_burst_serves_many_slots_and_spares_the_ones_not_read(dut):
     assert counts == [2, 2, 2]
     # the words of the 29 slots this build does not have, carrying the count that would
     # clear a slot they aliased onto
-    for k in range(3, 32):
-        await bus.write(R.dump_ack(k), 2)
+    # and the same count at the 32 offsets past the last word
+    for k in range(3, 64):
+        await bus.write(R.dump_ack(0) + k, 2)
     assert await bus.read(R.DUMP_PENDING) == 0b111
     for k in range(32):
         await bus.write(R.dump_ack(k), 0 if k == 1 else 2)
@@ -2100,8 +2110,23 @@ async def ack_burst_serves_many_slots_and_spares_the_ones_not_read(dut):
     assert (await burst_of(bus, 1))[0] == 2  # still there, to be read
     assert [d.epoch for d in await read_dumps_now(bus, 1)] == [2]
     assert await bus.read(R.DUMP_PENDING) == 0
-    await bus.write(R.dump_ack(31) + 1, 2)  # past the last word: nothing there
-    assert await bus.read(R.dump_ack(31) + 1) == 0
+    assert await bus.read(R.dump_ack(31) + 1) == 0  # past the last word: nothing there
+
+
+@cocotb.test()
+async def dump_tail_follows_the_count_past_255(dut):
+    # a code of four chips at the fast step dumps every eight samples
+    bus = await start(dut)
+    words, data, codes = random_words(111), data_words_of(dut, 0), random_samples(2400, seed=112)
+    await program_channel(
+        bus, 0, words, (FAST_CARR, FAST_STEP), data_words=data, code_len=R.CH_CODE_LEN_MIN
+    )
+    await play(bus, codes)
+    m = length_model(words, data, R.CH_CODE_LEN_MIN, FAST_STEP, (0, 0, 0))
+    count = m.run(codes)[-1].epoch
+    assert count > 300
+    burst = await burst_of(bus, 0)
+    assert burst[0] == count and burst[-1] == R.dump_tail_word(0, count)
 
 
 @cocotb.test()
