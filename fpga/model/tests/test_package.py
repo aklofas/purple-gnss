@@ -61,4 +61,6 @@ def test_regmap_0x0500_sizes_the_dump_burst_by_the_build():
     # a dump is acknowledged by its count, at a word per slot; the tail names the slot
     assert (R.DUMP_CNT, R.DUMP_HEAD, R.DUMP_ACK) == (0x0B, 0x0F, 0x40) and R.dump_ack(31) == 0x5F
     assert R.dump_tail_word(5, 0x1234_5678) == 0x0500_5678
+    # 32 channel slots, at 0x1000 to 0x2F00
+    assert R.N_SLOTS == 32 and R.ch(R.N_SLOTS - 1, 0) == 0x2F00
     assert not any(hasattr(R, name) for name in ("DUMP_CLEAR", "EPOCH", "EPOCH_HEAD", "MEAS_EPOCH"))

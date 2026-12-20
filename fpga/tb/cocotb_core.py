@@ -2025,6 +2025,55 @@ async def dump_clear_is_gone(dut):
     assert (await burst_of(bus, 0))[0] == 1
 
 
+@cocotb.test()
+async def slots_16_and_17_are_decoded_and_track(dut):
+    # a build of 18 channels: slots 16 and 17 sit at 0x2000 and 0x2100, behind the first 16,
+    # with their bits of DUMP_PENDING, their acknowledgment words and their own tails
+    bus = await start(dut)
+    assert await bus.read(R.N_CHANNELS) == 18
+    assert [R.ch(16, 0), R.ch(17, 0), R.dump_ack(16), R.dump_ack(17)] == [0x2000, 0x2100, 0x50, 0x51]
+    sats = {0: (7, 1000.0, 0), 16: (12, -2500.0, 1500), 17: (19, 3000.0, 700)}
+    x = sum(signal(prn, doppler, offset, 3, seed=k) for k, (prn, doppler, offset) in sats.items())
+    codes = to_sign_mag(x)
+    for k, sat in sats.items():
+        await set_up_channel(bus, k, *sat)
+    await load_playback(bus, codes)
+    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK)
+    await start_playback(bus, len(codes))
+    # the two codes that start inside the first period have wrapped and dumped once, at
+    # samples 700 and 1500; channel 0 dumps at sample 8000
+    await until_sample(dut, 4000)
+    assert await bus.read(R.DUMP_PENDING) == (1 << 17) | (1 << 16)
+    for k in (16, 17):
+        burst = await burst_of(bus, k)
+        assert (burst[0], burst[-1]) == (1, (k << 24) | 1), k
+    first = {}
+    for k, pending in ((16, 1 << 17), (17, 0)):
+        first[k] = [await read_dump(bus, k)]
+        assert await bus.read(R.DUMP_PENDING) == pending, k
+    assert int(dut.sample_cnt.value) < 7000
+    dumps = await collect_dumps(bus, 18)
+    for k, sat in sats.items():
+        expected = model(dut, *sat).run(codes)
+        assert_dumps_equal(first.get(k, []) + dumps[k], expected, ignore_sample=True)
+        assert len(expected) >= 2
+    assert all(dumps[k] == [] for k in range(18) if k not in sats)
+    # the slots this build lacks and the block behind the map's 32 read 0 and take nothing,
+    # and no write there lands in a slot the build has
+    assert [await bus.read(R.ch(k, R.CH_CTRL)) for k in (0, 2, 16)] == [1, 0, 1]
+    n_sums = n_sums_of(dut)
+    for base in (R.ch(18, 0), R.ch(31, 0), R.ch(32, 0)):
+        await bus.write(base + R.CH_CTRL, 0)
+        assert [await bus.read(R.ch(k, R.CH_CTRL)) for k in (0, 2, 16)] == [1, 0, 1], hex(base)
+        await bus.write(base + R.CH_CTRL, 1)
+        await bus.write(base + R.CH_INTEG, 5)
+        for off in (R.CH_CTRL, R.CH_INTEG, R.DUMP_CNT, R.dump_tail(n_sums), R.CH_CODE_LEN):
+            assert await bus.read(base + off) == 0, hex(base + off)
+    assert R.ch(32, 0) == 0x3000
+    assert [await bus.read(R.ch(k, R.CH_CTRL)) for k in (0, 2, 16)] == [1, 0, 1]
+    assert [await bus.read(R.ch(k, R.CH_INTEG)) for k in (0, 2, 16)] == [1, 1, 1]
+
+
 # ---- the L1 recording and the L5 band recording through one image ------------------------
 REC_PRN = 18  # GPS PRN 18 is in both recordings, on L1 C/A and on L5
 REC_PILOTS = ((L5, 18), (E5A, 8))

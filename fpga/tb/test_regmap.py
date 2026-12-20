@@ -27,8 +27,8 @@ NOT_OFFSETS = {
     "ID_VALUE", "VERSION_BASE", "VERSION_LATCH", "VERSION_START_SAMPLE", "VERSION_QUAD_LINK",
     "VERSION_EVENT_STAMP", "VERSION_ALL", "CTRL_ENABLE", "CTRL_RESET", "CTRL_SOURCE_PLAYBACK",
     "STATUS_PLL_LOCK", "STATUS_PB_RUNNING", "STATUS_PB_DONE", "EVT_ENABLE", "EVT_FALLING",
-    "CH_BASE", "CH_STRIDE", "DUMP_BURST", "CODE_WR_DATA_CODE", "CH_CODE_LEN_MIN", "CH_CTRL_ENABLE",
-    "CH_CTRL_INPUT_SHIFT",
+    "CH_BASE", "CH_STRIDE", "N_SLOTS", "DUMP_BURST", "CODE_WR_DATA_CODE", "CH_CODE_LEN_MIN",
+    "CH_CTRL_ENABLE", "CH_CTRL_INPUT_SHIFT",
 }  # fmt: skip
 
 # the global block is the core's, a channel's block its slot's
@@ -144,7 +144,7 @@ def _readme_map(table: dict[str, str], special: dict[str, str]) -> dict[str, int
 
 def test_readme_register_tables_match_regmap():
     assert f"Global block at `0x{0:04X}`" in README
-    assert f"Channel k at `0x{R.CH_BASE:04X} + k·0x{R.CH_STRIDE:X}` (up to 16 channels)" in README
+    assert f"Channel k at `0x{R.CH_BASE:04X} + k·0x{R.CH_STRIDE:X}` (up to {R.N_SLOTS} channels)" in README
     global_table, channel_table = _readme_tables()
     # the acknowledgment words are one row, a word per slot from DUMP_ACK on
     ack = {f"0x{R.DUMP_ACK:02X} + k": "`DUMP_ACK[k]`"}
