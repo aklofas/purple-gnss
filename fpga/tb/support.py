@@ -378,28 +378,26 @@ async def start_playback(bus: RegAccess, n_samples: int) -> None:
     await bus.write(R.PLAYBACK_CTRL, 1)
 
 
-async def read_dump(bus: RegAccess, k: int, n_sums: int | None = None) -> tuple[Dump | None, bool]:
-    """The channel's holding registers as a Dump (sample = -1: the core does not know it),
-    cleared, and whether to read again at once. `n_sums` is the build's N_SUMS, taken from
-    the build's parameter unless the caller has read the register.
+async def read_dump(bus: RegAccess, k: int, n_sums: int | None = None) -> Dump | None:
+    """Slot k's holding registers as a Dump (sample = -1: the core does not know it),
+    acknowledged; None when the burst was not whole. `n_sums` is the build's N_SUMS, taken
+    from the build's parameter unless the caller has read the register.
 
-    A dump that lands during the read replaces the registers the moment it does, EPOCH with
-    them. One burst reads EPOCH, the build's sums and EPOCH again: a change means
-    the sums could mix two dumps, so the result is (None, True), nothing is cleared (the new
-    dump is pending, and DUMP_MISSED counted the one it replaced) and the caller reads again.
-    Otherwise the clear goes out and EPOCH is read a third time: a change there means a dump
-    landed around the clear and sits in the registers, acknowledged or not, so the dump read
-    is good and the caller must read again at once, whatever DUMP_PENDING says."""
+    One burst reads DUMP_HEAD (the dump's count), the build's sums and DUMP_TAIL (the slot's
+    number and the count's low half). A dump that lands during the burst replaces the
+    registers the moment it does, so head and tail disagree: the sums could mix two dumps,
+    nothing is acknowledged and the caller reads again. A whole dump is acknowledged with
+    its count. If a newer dump landed after the burst, the acknowledgment matches nothing:
+    the slot stays pending and the next read returns the newer dump."""
     if n_sums is None:
         n_sums = n_sums_of(bus.dut)
     words = await bus.read_words(R.ch(k, R.DUMP_BURST), R.dump_burst_words(n_sums))
-    epoch = words[0]
-    if words[-1] != epoch:
-        return None, True
-    await bus.write(R.DUMP_CLEAR, 1 << k)
+    count = words[0]
+    if words[-1] != R.dump_tail_word(k, count):
+        return None
+    await bus.write(R.dump_ack(k), count)
     sums = [signed32(w) for w in words[1:-1]]
-    dump = Dump(epoch, *sums[:6], -1, *sums[6:])
-    return dump, await bus.read(R.ch(k, R.EPOCH)) != epoch
+    return Dump(count, *sums[:6], -1, *sums[6:])
 
 
 # Bounds on the bench's waits, each far beyond what a working design needs: a wait that
@@ -433,21 +431,30 @@ async def read_event(bus: RegAccess) -> tuple[int, int]:
     return seq, (hi << 32) | lo
 
 
-async def read_dumps_now(bus: RegAccess, k: int, n_sums: int | None = None) -> list[Dump]:
-    """Every dump channel k holds right now: `read_dump` again while it asks for it."""
+async def read_dumps_now(
+    bus: RegAccess, k: int, n_sums: int | None = None, last: int = 0
+) -> list[Dump]:
+    """Every dump slot k holds for the caller right now: `read_dump` while the slot's
+    pending bit is set. `last` is the count of the dump the caller took last (0: none since
+    the reset); a dump with the count taken last is dropped, its acknowledgment having gone
+    out again with the read (the first one did not arrive)."""
     dumps: list[Dump] = []
     torn = 0
     for _ in range(DUMP_READS):
-        dump, again = await read_dump(bus, k, n_sums)
-        if dump is not None:
-            dumps.append(dump)
-        if not again:
+        if not (await bus.read(R.DUMP_PENDING) >> k) & 1:
             return dumps
-        torn = torn + 1 if dump is None else 0
-        assert torn < TORN_READS, (
-            f"channel {k}: EPOCH differs at the two ends of {torn} dump reads in a row"
-        )
-    raise AssertionError(f"channel {k} asks for another read after {DUMP_READS} dump reads")
+        dump = await read_dump(bus, k, n_sums)
+        if dump is None:
+            torn += 1
+            assert torn < TORN_READS, (
+                f"channel {k}: head and tail differ in {torn} dump reads in a row"
+            )
+            continue
+        torn = 0
+        if dump.epoch != last:
+            dumps.append(dump)
+            last = dump.epoch
+    raise AssertionError(f"channel {k} is still pending after {DUMP_READS} dump reads")
 
 
 async def collect_dumps(
@@ -460,7 +467,8 @@ async def collect_dumps(
         pending = await bus.read(R.DUMP_PENDING)
         for k in range(n_channels):
             if pending & (1 << k):
-                dumps[k].extend(await read_dumps_now(bus, k, n_sums))
+                last = dumps[k][-1].epoch if dumps[k] else 0
+                dumps[k].extend(await read_dumps_now(bus, k, n_sums, last))
         status = await bus.read(R.STATUS)
         if status & R.STATUS_PB_DONE and not pending:
             await ClockCycles(bus.dut.clk, 8)

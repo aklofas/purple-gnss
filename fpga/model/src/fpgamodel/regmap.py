@@ -30,7 +30,6 @@ STATUS = 0x03  # bit0 pll_lock, bit1 playback running, bit2 playback done
 SAMPLE_CNT_LO = 0x04
 SAMPLE_CNT_HI = 0x05
 DUMP_PENDING = 0x06
-DUMP_CLEAR = 0x07
 MEAS_TRIG = 0x08
 MEAS_PERIOD = 0x09
 N_CHANNELS = 0x0A
@@ -46,6 +45,9 @@ CODE_EPOCHS = 0x12  # epochs per code period; a dump is CH_INTEG epochs
 N_INPUTS = 0x14  # sample inputs: 2
 # bit i set: input i carries complex samples of one bit per part; clear: real sign and magnitude
 INPUT_FMT = 0x15
+# DUMP_ACK + k, write-only: clears slot k's pending bit if the word is the count of the dump in
+# its holding registers
+DUMP_ACK = 0x40
 PB_ADDR0 = 0x100  # input 0's playback memory: the word index and the data word
 PB_DATA0 = 0x101
 PB_ADDR1 = 0x110  # input 1's
@@ -79,11 +81,11 @@ CODE_CHIP = 0x07
 SPACING_Q = 0x08
 CODE_WR_ADDR = 0x09  # word index in a code; CODE_WR_DATA_CODE selects the data code's memory
 CODE_WR_DATA = 0x0A
-EPOCH = 0x0B
+DUMP_CNT = 0x0B  # dumps so far
 DUMP_MISSED = 0x0C
 CH_INTEG = 0x0D  # epochs per dump, 1 to 20
 CODE_STEP_HI = 0x0E  # bits 33:32 of the code step, staged until the CODE_STEP write
-EPOCH_HEAD = 0x0F  # EPOCH again, right before the sums
+DUMP_HEAD = 0x0F  # DUMP_CNT again, right before the sums
 IE = 0x10
 QE = 0x11
 IP = 0x12
@@ -92,12 +94,12 @@ IL = 0x14
 QL = 0x15
 IPD = 0x16  # the data code's prompt sums, in a build with N_SUMS = 8
 QPD = 0x17
-DUMP_BLOCK_END = 0x2F  # every offset after the build's last sum up to here reads EPOCH
-DUMP_BURST = EPOCH_HEAD  # an auto-increment read from here brackets the build's sums with EPOCH
+DUMP_BLOCK_END = 0x2F  # every offset after the build's last sum up to here reads DUMP_TAIL
+DUMP_BURST = DUMP_HEAD  # an auto-increment read from here: DUMP_HEAD, the sums, DUMP_TAIL
 MEAS_CODE_PHASE_FRAC = 0x30
 MEAS_CODE_CHIP = 0x31
 MEAS_CARR_PHASE = 0x32
-MEAS_EPOCH = 0x33
+MEAS_DUMP_CNT = 0x33
 MEAS_SAMPLE_LO = 0x34
 MEAS_SAMPLE_HI = 0x35
 CH_CODE_LEN = 0x36  # chips per code period, CH_CODE_LEN_MIN to CODE_LEN_MAX; only while disabled
@@ -122,13 +124,24 @@ def pb_data(input: int) -> int:
     return (PB_DATA0, PB_DATA1)[input]
 
 
-def epoch_tail(n_sums: int) -> int:
-    """Offset of the EPOCH word right after the sums of a build with `n_sums` sums per dump."""
+def dump_ack(k: int) -> int:
+    """Address of slot k's acknowledgment word."""
+    return DUMP_ACK + k
+
+
+def dump_tail(n_sums: int) -> int:
+    """Offset of DUMP_TAIL, right after the sums of a build with `n_sums` sums per dump."""
     return IE + n_sums
 
 
+def dump_tail_word(k: int, dump_cnt: int) -> int:
+    """The DUMP_TAIL word of slot k at a dump count: the slot's number in bits 31:24, zero
+    in bits 23:16, the count's low half."""
+    return (k << 24) | (dump_cnt & 0xFFFF)
+
+
 def dump_burst_words(n_sums: int) -> int:
-    """Words of a dump burst from DUMP_BURST: EPOCH, the build's sums, EPOCH."""
+    """Words of a dump burst from DUMP_BURST: DUMP_HEAD, the build's sums, DUMP_TAIL."""
     return n_sums + 2
 
 

@@ -157,9 +157,9 @@ async def soft_reset_mid_run_keeps_only_the_rams(dut):
     zeroed = (R.CTRL, R.PLAYBACK_LEN, R.MEAS_PERIOD, R.DUMP_PENDING, R.SAMPLE_CNT_LO)
     zeroed += (R.SAMPLE_CNT_HI, R.PB_ADDR0, R.PB_ADDR1, R.MEAS_SEQ)
     zeroed += tuple(R.ch(0, off) for off in (R.CH_CTRL, R.CODE_WR_ADDR))
-    zeroed += tuple(R.ch(0, off) for off in (R.EPOCH, R.DUMP_MISSED, R.IE, R.QE, R.IP, R.QP, R.IL))
+    zeroed += tuple(R.ch(0, off) for off in (R.DUMP_CNT, R.DUMP_MISSED, R.IE, R.QE, R.IP, R.QP, R.IL))
     zeroed += tuple(R.ch(0, off) for off in (R.QL, R.MEAS_CODE_PHASE_FRAC, R.MEAS_CODE_CHIP))
-    zeroed += tuple(R.ch(0, off) for off in (R.MEAS_CARR_PHASE, R.MEAS_EPOCH, R.MEAS_SAMPLE_LO))
+    zeroed += tuple(R.ch(0, off) for off in (R.MEAS_CARR_PHASE, R.MEAS_DUMP_CNT, R.MEAS_SAMPLE_LO))
     zeroed += (R.ch(0, R.MEAS_SAMPLE_HI),)
     for addr in zeroed:
         assert await bus.read(addr) == 0, hex(addr)
@@ -215,9 +215,9 @@ async def playback_end_freezes_channels(dut):
     dumps = await run_playback(bus, codes)
     n = len(model(dut, PRN, 1000.0).run(codes))
     assert len(dumps[0]) == n >= 4
-    epoch = await bus.read(R.ch(0, R.EPOCH))
+    epoch = await bus.read(R.ch(0, R.DUMP_CNT))
     await ClockCycles(dut.clk, 10_000)
-    assert await bus.read(R.ch(0, R.EPOCH)) == epoch == n
+    assert await bus.read(R.ch(0, R.DUMP_CNT)) == epoch == n
     assert await bus.read(R.DUMP_PENDING) == 0
     assert await bus.read(R.SAMPLE_CNT_LO) == len(codes)
 
@@ -238,9 +238,8 @@ async def pin_source_dumps_match_model(dut):
     assert pending == 0b01  # the last dump still waits; earlier ones were missed on purpose
     assert await bus.read(R.SAMPLE_CNT_LO) == len(codes)
     expected = model(dut, PRN, -1500.0, 777).run(codes)
-    latest, again = await read_dump(bus, 0)
-    assert_dumps_equal([latest], expected[-1:], ignore_sample=True)
-    assert not again
+    assert_dumps_equal([await read_dump(bus, 0)], expected[-1:], ignore_sample=True)
+    assert await bus.read(R.DUMP_PENDING) == 0
     assert await bus.read(R.ch(0, R.DUMP_MISSED)) == len(expected) - 1
 
 
@@ -257,8 +256,11 @@ async def dump_missed_counts_and_values_replace(dut):
     assert len(expected) >= 3
     assert await bus.read(R.ch(0, R.DUMP_MISSED)) == len(expected) - 1
     assert await bus.read(R.DUMP_PENDING) == 0b01
-    assert_dumps_equal([(await read_dump(bus, 0))[0]], expected[-1:], ignore_sample=True)
-    assert await bus.read(R.DUMP_PENDING) == 0
+    # the registers hold the latest dump, and its count says how many came before it
+    latest = await read_dump(bus, 0)
+    assert latest.epoch == len(expected) == await bus.read(R.ch(0, R.DUMP_CNT))
+    assert_dumps_equal([latest], expected[-1:], ignore_sample=True)
+    assert await bus.read(R.DUMP_PENDING) == 0  # acknowledged with that count
 
 
 @cocotb.test()
@@ -454,7 +456,7 @@ async def code_chip_out_of_range_is_ignored(dut):
 
 async def read_measurement(bus, k):
     """The channel's latch as a Measurement, read again if a strobe landed during the read."""
-    words = (R.MEAS_CODE_PHASE_FRAC, R.MEAS_CODE_CHIP, R.MEAS_CARR_PHASE, R.MEAS_EPOCH,
+    words = (R.MEAS_CODE_PHASE_FRAC, R.MEAS_CODE_CHIP, R.MEAS_CARR_PHASE, R.MEAS_DUMP_CNT,
              R.MEAS_SAMPLE_LO, R.MEAS_SAMPLE_HI)
     _, (frac, chip_q, carr, epoch, lo, hi) = await read_bracketed(
         bus, R.MEAS_SEQ, [R.ch(k, w) for w in words]
@@ -660,7 +662,7 @@ async def set_up_fast_channel(bus, k, words, code_step_word=FAST_STEP, integ=Non
 
 
 @cocotb.test()
-async def dump_burst_brackets_epoch(dut):
+async def dump_burst_is_head_sums_tail(dut):
     bus = await start(dut)
     words, codes = random_words(1), random_samples(3 * PERIOD + 100)
     await set_up_fast_channel(bus, 0, words)
@@ -672,7 +674,8 @@ async def dump_burst_brackets_epoch(dut):
     burst = await bus.read_words(R.ch(0, R.DUMP_BURST), R.dump_burst_words(n_sums))
     last = fast_model(dut, words).run(codes)[-1]
     assert last.epoch == 3
-    assert burst[0] == burst[-1] == last.epoch == await bus.read(R.ch(0, R.EPOCH))
+    assert burst[0] == last.epoch == await bus.read(R.ch(0, R.DUMP_CNT))
+    assert burst[-1] == R.dump_tail_word(0, last.epoch)
     assert [signed32(w) for w in burst[1:-1]] == sums_of(last, n_sums)
     assert burst[1:7] == [await bus.read(R.ch(0, off)) for off in (R.IE, R.QE, R.IP, R.QP, R.IL, R.QL)]
 
@@ -688,7 +691,7 @@ async def integ_register_reads_back_and_clamps(dut):
 
 
 @cocotb.test()
-async def meas_epoch_counts_dumps_at_integ_20(dut):
+async def meas_dump_cnt_counts_dumps_at_integ_20(dut):
     bus = await start(dut)
     words, codes = random_words(2), random_samples(45 * PERIOD)
     await set_up_fast_channel(bus, 0, words, integ=20)
@@ -696,9 +699,9 @@ async def meas_epoch_counts_dumps_at_integ_20(dut):
     expected = fast_model(dut, words, integ=20).run(codes)
     assert [d.epoch for d in expected] == [1, 2]
     assert_dumps_equal(dumps, expected, ignore_sample=True)
-    assert await bus.read(R.ch(0, R.EPOCH)) == 2
+    assert await bus.read(R.ch(0, R.DUMP_CNT)) == 2
     await latch_after_strobe(bus, 0)
-    assert await bus.read(R.ch(0, R.MEAS_EPOCH)) == 2  # dumps, not the 45 code periods
+    assert await bus.read(R.ch(0, R.MEAS_DUMP_CNT)) == 2  # dumps, not the 45 code periods
 
 
 @cocotb.test()
@@ -720,7 +723,7 @@ async def sums_at_integ_20_are_sign_extended_from_25_bits(dut):
     assert await bus.read(R.SAMPLE_CNT_LO) == len(codes)
     expected = fast_model(dut, words, step, integ=20, carr_step=0, carr_phase=3 << 29).run(codes)
     assert len(expected) == 1 and expected[0].ip == -6 * expected[0].sample < -(2**23)
-    assert_dumps_equal([(await read_dump(bus, 0))[0]], expected, ignore_sample=True)
+    assert_dumps_equal([await read_dump(bus, 0)], expected, ignore_sample=True)
 
 
 @cocotb.test()
@@ -804,10 +807,10 @@ async def reads_stay_whole_when_a_dump_a_strobe_or_an_event_lands_in_them(dut):
     torn = whole = 0
     for i, offset in enumerate(offsets):
         await until_sample(dut, (i + 2) * PERIOD + offset)
-        dump, _ = await read_dump(bus, 0)
+        dump = await read_dump(bus, 0)
         if dump is None:
             torn += 1
-            dump, _ = await read_dump(bus, 0)
+            dump = await read_dump(bus, 0)
         else:
             whole += 1
         assert dump is not None, offset
@@ -1129,11 +1132,11 @@ def random_channel(dut, seed: int, carr_phase: int = 0):
     return m, words[0], data, step, period
 
 
-async def set_up_random_channel(bus, dut, seed: int) -> tuple[Channel, int]:
-    """Channel 0 set up as `random_channel` and enabled; returns the model in the same
+async def set_up_random_channel(bus, dut, seed: int, k: int = 0) -> tuple[Channel, int]:
+    """Channel k set up as `random_channel` and enabled; returns the model in the same
     state and the period."""
     m, words, data, step, period = random_channel(dut, seed)
-    await program_channel(bus, 0, words, (FAST_CARR, step), data_words=data)
+    await program_channel(bus, k, words, (FAST_CARR, step), data_words=data)
     return m, period
 
 
@@ -1166,39 +1169,43 @@ async def version_and_build_words(dut):
 
 
 @cocotb.test()
-async def dump_block_unused_offsets_read_epoch(dut):
-    # the dump block is EPOCH, the build's sums, and EPOCH at every offset after them up to
-    # its end: a burst of the build's sums plus two words is bracketed by EPOCH, and so is
-    # any longer one
+async def dump_block_unused_offsets_read_the_tail(dut):
+    # the dump block is the head, the build's sums, and the tail at every offset after them
+    # up to its end: a burst of the build's sums plus two words ends on the tail, and so
+    # does any longer one. In slot 1, whose tail differs from its count
     bus = await start(dut)
     _, n_sums = build_of(dut)
-    m, period = await set_up_random_channel(bus, dut, seed=21)
+    m, period = await set_up_random_channel(bus, dut, seed=21, k=1)
     codes = random_samples(3 * period + 100)
     await play(bus, codes)
     last = m.run(codes)[-1]
-    assert last.epoch == 3 == await bus.read(R.ch(0, R.EPOCH))
-    block = await bus.read_words(R.ch(0, R.EPOCH_HEAD), R.DUMP_BLOCK_END - R.EPOCH_HEAD + 1)
+    assert last.epoch == 3 == await bus.read(R.ch(1, R.DUMP_CNT))
+    tail = R.dump_tail_word(1, 3)
+    assert tail == 0x0100_0003 and R.dump_tail(n_sums) == (0x16 if n_sums == 6 else 0x18)
+    block = await bus.read_words(R.ch(1, R.DUMP_HEAD), R.DUMP_BLOCK_END - R.DUMP_HEAD + 1)
     assert len(block) == 0x21 and block[0] == 3
     assert [signed32(w) for w in block[1 : 1 + n_sums]] == sums_of(last, n_sums)
     assert len(set(sums_of(last, n_sums))) > 1 and 3 not in sums_of(last, n_sums)
-    assert block[1 + n_sums :] == [3] * (R.DUMP_BLOCK_END - R.epoch_tail(n_sums) + 1)
+    assert block[1 + n_sums :] == [tail] * (R.DUMP_BLOCK_END - R.dump_tail(n_sums) + 1)
+    assert await bus.read(R.ch(1, R.dump_tail(n_sums))) == tail
     for n_words in (R.dump_burst_words(n_sums), 10, 12, 33):
-        burst = await bus.read_words(R.ch(0, R.DUMP_BURST), n_words)
-        assert burst[0] == burst[-1] == 3, n_words
+        burst = await bus.read_words(R.ch(1, R.DUMP_BURST), n_words)
+        assert (burst[0], burst[-1]) == (3, tail), n_words
     if n_sums == 8:
-        # a burst sized for a build with six sums ends on a sum here, not on EPOCH: the
+        # a burst sized for a build with six sums ends on a sum here, not on the tail: the
         # reader takes the burst's length from N_SUMS
-        short = await bus.read_words(R.ch(0, R.DUMP_BURST), R.dump_burst_words(6))
+        short = await bus.read_words(R.ch(1, R.DUMP_BURST), R.dump_burst_words(6))
         assert signed32(short[-1]) == last.ipd != 3
-    assert await bus.read(R.ch(0, R.DUMP_BLOCK_END + 1)) == 0  # the measurement latch: no strobe yet
+    assert await bus.read(R.ch(1, R.DUMP_BLOCK_END + 1)) == 0  # the measurement latch: no strobe yet
+    assert await bus.read(R.ch(0, R.dump_tail(n_sums))) == 0  # slot 0, which never dumped
 
 
 @cocotb.test()
 async def measurement_block_at_0x30(dut):
     # the latch words follow the dump block; where they were before, 0x18 to 0x1D, is dump
-    # block now and reads EPOCH
+    # block now and reads the tail. In slot 1, whose tail differs from its count
     bus = await start(dut)
-    m, period = await set_up_random_channel(bus, dut, seed=22)
+    m, period = await set_up_random_channel(bus, dut, seed=22, k=1)
     codes = random_samples(2 * period + 600)
     strobe_at = period + 3 * period // 4 + 45  # late in a period: the chip index's high bits
     await bus.write(R.MEAS_PERIOD, strobe_at)  # one strobe: the second would come after the end
@@ -1207,11 +1214,11 @@ async def measurement_block_at_0x30(dut):
     expected = m.measurement()
     assert expected.epoch == 1 and expected.sample == strobe_at
     assert expected.chip_q > 3 * build_of(dut)[0]  # of four quarter chips per chip
-    assert await read_measurement(bus, 0) == expected
-    words = await bus.read_words(R.ch(0, 0x30), 6)
+    assert await read_measurement(bus, 1) == expected
+    words = await bus.read_words(R.ch(1, 0x30), 6)
     assert words == [expected.code_frac, expected.chip_q, expected.carr_phase, 1, strobe_at, 0]
-    assert await bus.read(R.ch(0, R.EPOCH)) == 2
-    assert await bus.read_words(R.ch(0, 0x18), 6) == [2] * 6
+    assert await bus.read(R.ch(1, R.DUMP_CNT)) == 2
+    assert await bus.read_words(R.ch(1, 0x18), 6) == [R.dump_tail_word(1, 2)] * 6
 
 
 @cocotb.test()
@@ -1240,7 +1247,7 @@ async def pilot_dump_burst_matches_model(dut):
     assert await bus.read(R.ch(0, R.DUMP_MISSED)) == 0
     burst = await bus.read_words(R.ch(0, R.DUMP_BURST), R.dump_burst_words(8))
     last = expected[-1]
-    assert len(burst) == 10 and burst[0] == burst[9] == last.epoch
+    assert len(burst) == 10 and burst[0] == last.epoch and burst[9] == R.dump_tail_word(0, last.epoch)
     assert [signed32(w) for w in burst[1:9]] == sums_of(last, 8)
     assert burst[7:9] == [await bus.read(R.ch(0, off)) for off in (R.IPD, R.QPD)]
 
@@ -1291,7 +1298,7 @@ async def soft_reset_in_a_pilot_build(dut):
     assert [signed32(w) for w in sums] == [last.ipd, last.qpd] and 0 not in sums
     await bus.write(R.CTRL, R.CTRL_RESET)
     await ClockCycles(dut.clk, 4)
-    zeroed = (R.EPOCH, R.IE, R.QE, R.IP, R.QP, R.IL, R.QL, R.IPD, R.QPD, R.CODE_WR_ADDR)
+    zeroed = (R.DUMP_CNT, R.IE, R.QE, R.IP, R.QP, R.IL, R.QL, R.IPD, R.QPD, R.CODE_WR_ADDR)
     for off in zeroed:
         assert await bus.read(R.ch(0, off)) == 0, hex(off)
     assert await bus.read(R.INPUT_FMT) == 0  # the sample format too
@@ -1834,6 +1841,188 @@ async def pin_samples_are_registered_once(dut):
         assert len(expected) == 3
         assert_dumps_equal(dumps[k], expected, ignore_sample=True)
         assert await bus.read(R.ch(k, R.DUMP_MISSED)) == 0
+
+
+# ---- the dump service: acknowledgment by count, the tail that names the slot ---------------
+async def play_fast(bus, k_list, words, n_periods: int, seed: int) -> np.ndarray:
+    """The slots of `k_list` as fast channels with the code `words`, and random samples of
+    `n_periods` code periods and a little more played back to the end."""
+    codes = random_samples(n_periods * PERIOD + 100, seed)
+    for k in k_list:
+        await set_up_fast_channel(bus, k, words)
+    await play(bus, codes)
+    return codes
+
+
+async def burst_of(bus, k: int) -> list[int]:
+    return await bus.read_words(R.ch(k, R.DUMP_BURST), R.dump_burst_words(n_sums_of(bus.dut)))
+
+
+@cocotb.test()
+async def ack_with_the_right_count_clears_and_a_stale_count_does_not(dut):
+    bus = await start(dut)
+    await play_fast(bus, [0], random_words(101), 3, seed=102)
+    assert await bus.read(R.DUMP_PENDING) == 0b01
+    assert (await burst_of(bus, 0))[0] == 3 and await bus.read(R.ch(0, R.DUMP_MISSED)) == 2
+    for addr, count in (
+        (R.dump_ack(0), 2),  # a dump that was replaced
+        (R.dump_ack(0), 4),  # one still to come
+        (R.dump_ack(0), 0),
+        (R.dump_ack(0), 3 | (1 << 16)),  # the whole word is compared, not the tail's half
+        (R.dump_ack(0), 3 | (1 << 31)),
+        (R.dump_ack(1), 3),  # the right count at another slot's word
+    ):
+        await bus.write(addr, count)
+        assert await bus.read(R.DUMP_PENDING) == 0b01, (hex(addr), hex(count))
+    assert await bus.read(R.dump_ack(0)) == 0  # write-only
+    assert await bus.read(R.DUMP_PENDING) == 0b01  # and reading it acknowledges nothing
+    await bus.write(R.dump_ack(0), 3)
+    assert await bus.read(R.DUMP_PENDING) == 0
+    # the registers keep the dump; DUMP_PENDING is read-only
+    assert (await burst_of(bus, 0))[0] == 3
+    await bus.write(R.DUMP_PENDING, 1)
+    assert await bus.read(R.DUMP_PENDING) == 0
+
+
+@cocotb.test()
+async def a_dump_between_the_burst_and_the_ack_stays_pending_and_is_read_next(dut):
+    bus = await start(dut)
+    words, codes = random_words(103), random_samples(2 * PERIOD + 100, seed=104)
+    await set_up_fast_channel(bus, 0, words)
+    await load_playback(bus, codes)
+    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK)
+    await start_playback(bus, len(codes))
+    await until_sample(dut, PERIOD + 100)
+    first = await burst_of(bus, 0)  # the first dump, read whole and not acknowledged yet
+    assert (first[0], first[-1]) == (1, 1)
+    await until_sample(dut, 2 * PERIOD + 50)  # the second dump has landed on it
+    await bus.write(R.dump_ack(0), first[0])
+    assert await bus.read(R.DUMP_PENDING) == 0b01  # the count is no longer the registers'
+    # the dump read first was good, and the one that came after it is read next; it counts
+    # as missed, having landed while the bit was set
+    expected = fast_model(dut, words).run(codes)
+    assert [signed32(w) for w in first[1:-1]] == sums_of(expected[0], n_sums_of(dut))
+    assert_dumps_equal(await read_dumps_now(bus, 0, last=1), expected[1:], ignore_sample=True)
+    assert await bus.read(R.DUMP_PENDING) == 0
+    assert await bus.read(R.ch(0, R.DUMP_MISSED)) == 1
+
+
+@cocotb.test()
+async def a_dump_on_the_clock_of_an_ack_wins(dut):
+    # the acknowledgment of dump n written at every clock around the landing of dump n + 1.
+    # Before it, the bit clears and the new dump sets it again; on the clock of the landing
+    # the dump wins, and after it the count is stale: either way the new dump stays pending
+    # and is counted as missed, and at no clock is it left without its bit
+    bus = await start(dut)
+    words = random_words(105)
+    offsets = range(-6, 7)
+    codes = random_samples((len(offsets) + 2) * PERIOD, seed=106)
+    await set_up_fast_channel(bus, 0, words)
+    await bus.write(R.CTRL, R.CTRL_ENABLE)
+    feeder = cocotb.start_soon(feed_pins(dut, codes))
+    slot = dut.g[0].slot
+    outcomes = []
+    for n, offset in enumerate(offsets, start=1):
+        await until_sample(dut, n * PERIOD + 50)
+        assert (await burst_of(bus, 0))[0] == n
+        missed = await bus.read(R.ch(0, R.DUMP_MISSED))
+        await until_sample(dut, (n + 1) * PERIOD + offset)
+        dut.bus_addr.value = R.dump_ack(0)
+        dut.bus_wdata.value = n
+        dut.bus_we.value = 1
+        await RisingEdge(dut.clk)
+        landing = int(slot.dump.value)  # as the edge that took the write saw it
+        dut.bus_we.value = 0
+        await ClockCycles(dut.clk, 12)
+        assert await bus.read(R.DUMP_PENDING) == 0b01, offset
+        assert (await burst_of(bus, 0))[0] == n + 1, offset
+        outcomes.append((landing, await bus.read(R.ch(0, R.DUMP_MISSED)) - missed))
+    await bus.write(R.dump_ack(0), len(offsets) + 1)  # the last one, with its own count
+    assert await bus.read(R.DUMP_PENDING) == 0
+    # one write met the landing itself; before it nothing was missed, from it on one dump
+    assert [landing for landing, _ in outcomes].count(1) == 1, outcomes
+    at = [landing for landing, _ in outcomes].index(1)
+    assert 2 <= at <= len(offsets) - 3
+    assert [missed for _, missed in outcomes] == [0] * at + [1] * (len(offsets) - at), outcomes
+    assert not feeder.done()
+
+
+@cocotb.test()
+async def ack_burst_serves_many_slots_and_spares_the_ones_not_read(dut):
+    # one write burst over all 32 acknowledgment words, in a build of three channels: the
+    # slots read get their counts, the slot not read gets the count acknowledged last (0,
+    # none yet) and keeps its dump, and the words of slots the build lacks land nowhere
+    bus = await start(dut)
+    assert await bus.read(R.N_CHANNELS) == 3
+    await play_fast(bus, [0, 1, 2], random_words(107), 2, seed=108)
+    assert await bus.read(R.DUMP_PENDING) == 0b111
+    counts = [(await burst_of(bus, k))[0] for k in (0, 1, 2)]
+    assert counts == [2, 2, 2]
+    # the words of the 29 slots this build does not have, carrying the count that would
+    # clear a slot they aliased onto
+    for k in range(3, 32):
+        await bus.write(R.dump_ack(k), 2)
+    assert await bus.read(R.DUMP_PENDING) == 0b111
+    for k in range(32):
+        await bus.write(R.dump_ack(k), 0 if k == 1 else 2)
+    assert await bus.read(R.DUMP_PENDING) == 0b010
+    assert (await burst_of(bus, 1))[0] == 2  # still there, to be read
+    assert [d.epoch for d in await read_dumps_now(bus, 1)] == [2]
+    assert await bus.read(R.DUMP_PENDING) == 0
+    await bus.write(R.dump_ack(31) + 1, 2)  # past the last word: nothing there
+    assert await bus.read(R.dump_ack(31) + 1) == 0
+
+
+@cocotb.test()
+async def dump_tail_names_its_slot_in_every_slot(dut):
+    bus = await start(dut)
+    n = await bus.read(R.N_CHANNELS)
+    assert n > 2
+    words = random_words(109)
+    codes = await play_fast(bus, range(n), words, 2, seed=110)
+    (_, last) = fast_model(dut, words).run(codes)
+    n_sums = n_sums_of(dut)
+    for k in range(n):
+        burst = await burst_of(bus, k)
+        assert burst[0] == 2 and burst[-1] == (k << 24) | 2, k
+        assert [signed32(w) for w in burst[1:-1]] == sums_of(last, n_sums), k
+        assert await bus.read(R.ch(k, R.DUMP_BLOCK_END)) == (k << 24) | 2, k
+    # the reader takes each slot's dump by its own tail
+    for k in (n - 1, 0, 1):
+        assert (await read_dump(bus, k)).epoch == 2
+    assert await bus.read(R.DUMP_PENDING) == (1 << n) - 1 - (1 << (n - 1)) - 0b11
+
+
+@cocotb.test()
+async def dump_cnt_restarts_at_0_with_a_soft_reset_and_the_first_dump_is_1(dut):
+    bus = await start(dut)
+    words = random_words(111)
+    assert await burst_of(bus, 1) == [0] * (n_sums_of(dut) + 1) + [1 << 24]  # nothing yet
+    await play_fast(bus, [1], words, 2, seed=112)
+    assert (await burst_of(bus, 1))[0] == 2 == await bus.read(R.ch(1, R.DUMP_CNT))
+    await bus.write(R.CTRL, R.CTRL_RESET)
+    await ClockCycles(dut.clk, 4)
+    assert await bus.read(R.ch(1, R.DUMP_CNT)) == 0 and await bus.read(R.DUMP_PENDING) == 0
+    assert await bus.read(R.ch(1, R.dump_tail(n_sums_of(dut)))) == 1 << 24  # the slot, count 0
+    codes = await play_fast(bus, [1], words, 1, seed=113)
+    assert await bus.read(R.DUMP_PENDING) == 0b10
+    # a count kept from before the reset matches nothing; the first dump after it is 1
+    await bus.write(R.dump_ack(1), 2)
+    assert await bus.read(R.DUMP_PENDING) == 0b10
+    dumps = await read_dumps_now(bus, 1)
+    assert_dumps_equal(dumps, fast_model(dut, words).run(codes), ignore_sample=True)
+    assert [d.epoch for d in dumps] == [1] and await bus.read(R.DUMP_PENDING) == 0
+
+
+@cocotb.test()
+async def dump_clear_is_gone(dut):
+    # 0x07 was DUMP_CLEAR in map 0x0400: it reads 0, and a write there clears nothing
+    bus = await start(dut)
+    await play_fast(bus, [0, 1], random_words(114), 1, seed=115)
+    assert await bus.read(R.DUMP_PENDING) == 0b11
+    await bus.write(0x07, 0xFFFF_FFFF)
+    assert await bus.read(R.DUMP_PENDING) == 0b11 and await bus.read(0x07) == 0
+    assert (await burst_of(bus, 0))[0] == 1
 
 
 # ---- the L1 recording and the L5 band recording through one image ------------------------

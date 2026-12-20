@@ -103,7 +103,7 @@ async def closed_loop_rtl(dut):
             await ClockCycles(dut.clk, 8)  # a dump from the last sample is still in the pipeline
             if not int(dut.dump_irq.value):
                 break  # done, and nothing pending
-        for d in await read_dumps_now(spi, 0, n_sums):
+        for d in await read_dumps_now(spi, 0, n_sums, last=len(dumps)):
             steps = tracker.update(d)
             await spi.write_words(R.ch(0, R.CARR_STEP), list(steps))
             dumps.append(d)
@@ -209,7 +209,7 @@ async def closed_loop_rtl_pilot(dut):
             await ClockCycles(dut.clk, 8)  # a dump from the last sample is still in the pipeline
             if not int(dut.dump_irq.value):
                 break  # done, and nothing pending
-        for d in await read_dumps_now(spi, 0, n_sums):
+        for d in await read_dumps_now(spi, 0, n_sums, last=len(dumps)):
             steps = tracker.update(d)
             assert steps[1] >> 32 == step_hi
             await spi.write_words(R.ch(0, R.CARR_STEP), [steps[0], steps[1] & 0xFFFF_FFFF])

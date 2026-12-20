@@ -8,14 +8,15 @@ module ch_slot #(
     parameter CODE_LEN  = 10230,
     parameter CODE_AW   = ($clog2(CODE_LEN) > 6) ? $clog2(CODE_LEN) : 6,
     parameter ACC_W     = 25,
-    parameter DATA_CODE = 1
+    parameter DATA_CODE = 1,
+    parameter K         = 0      // the slot's number, which its dump tail carries
 ) (
     input  wire        clk,
     input  wire        rst,
     input  wire        sel,         // a bus write addressed to this slot
     input  wire [7:0]  off,         // the offset in the slot, of a write or a read
     input  wire [31:0] wdata,
-    input  wire        dump_clear,  // a DUMP_CLEAR write with this slot's bit set
+    input  wire        ack,         // a write to this slot's DUMP_ACK word, the count in wdata
     input  wire        sample_valid,
     input  wire [1:0]  sample0,     // the two inputs' samples; the slot takes one's
     input  wire [1:0]  sample1,
@@ -39,12 +40,12 @@ module ch_slot #(
     localparam [7:0] C_CH_CTRL = 8'h00, C_CH_START_SAMPLE_LO = 8'h01, C_CH_START_SAMPLE_HI = 8'h02,
                      C_CARR_STEP = 8'h03, C_CODE_STEP = 8'h04, C_CARR_PHASE = 8'h05,
                      C_CODE_PHASE_FRAC = 8'h06, C_CODE_CHIP = 8'h07, C_SPACING_Q = 8'h08,
-                     C_CODE_WR_ADDR = 8'h09, C_CODE_WR_DATA = 8'h0A, C_EPOCH = 8'h0B,
+                     C_CODE_WR_ADDR = 8'h09, C_CODE_WR_DATA = 8'h0A, C_DUMP_CNT = 8'h0B,
                      C_DUMP_MISSED = 8'h0C, C_CH_INTEG = 8'h0D, C_CODE_STEP_HI = 8'h0E,
-                     C_EPOCH_HEAD = 8'h0F, C_IE = 8'h10, C_QE = 8'h11, C_IP = 8'h12, C_QP = 8'h13,
+                     C_DUMP_HEAD = 8'h0F, C_IE = 8'h10, C_QE = 8'h11, C_IP = 8'h12, C_QP = 8'h13,
                      C_IL = 8'h14, C_QL = 8'h15, C_IPD = 8'h16, C_QPD = 8'h17,
                      C_DUMP_BLOCK_END = 8'h2F, C_MEAS_CODE_PHASE_FRAC = 8'h30,
-                     C_MEAS_CODE_CHIP = 8'h31, C_MEAS_CARR_PHASE = 8'h32, C_MEAS_EPOCH = 8'h33,
+                     C_MEAS_CODE_CHIP = 8'h31, C_MEAS_CARR_PHASE = 8'h32, C_MEAS_DUMP_CNT = 8'h33,
                      C_CH_CODE_LEN = 8'h36;
 
     reg        en;
@@ -133,14 +134,15 @@ module ch_slot #(
     wire [CODE_AW+1:0] meas_chip;
     wire [ACC_W-1:0] ie, qe, ip, qp, il, ql, ipd, qpd;
 
-    // a dump sets the pending bit (and counts a miss if it was still set); the clear
-    // register clears it; a dump in the same clock as a clear wins
+    // a dump sets the pending bit (and counts a miss if it was still set); an
+    // acknowledgment clears it if it carries the count of the dump in the holding
+    // registers; a dump in the same clock as an acknowledgment wins
     always @(posedge clk) begin
         if (rst) begin pending <= 1'b0; missed <= 16'd0; end
         else if (dump) begin
             pending <= 1'b1;
             if (pending) missed <= missed + 16'd1;
-        end else if (dump_clear) pending <= 1'b0;
+        end else if (ack && (wdata == epoch)) pending <= 1'b0;
     end
 
     // sample_cnt on the clock the first sample goes in is that sample's index
@@ -176,6 +178,11 @@ module ch_slot #(
         sext = {{(32-ACC_W){v[ACC_W-1]}}, v};
     endfunction
 
+    // DUMP_TAIL: the slot's number and the low half of the dump count, so that a burst is
+    // whole when its two ends agree and is this slot's when the tail says so
+    localparam [7:0] SLOT = K;
+    wire [31:0] tail = {SLOT, 8'd0, epoch[15:0]};
+
     always @* begin
         rdata = 32'd0;
         case (off)
@@ -187,8 +194,8 @@ module ch_slot #(
             // channel's mux
             C_SPACING_Q: rdata = {30'd0, spacing};
             C_CODE_WR_ADDR: rdata = {22'd0, code_addr_r};
-            // EPOCH again on both sides of the sums: one burst brackets them
-            C_EPOCH, C_EPOCH_HEAD: rdata = epoch;
+            // the dump count again right before the sums: the head of a dump burst
+            C_DUMP_CNT, C_DUMP_HEAD: rdata = epoch;
             C_DUMP_MISSED: rdata = {16'd0, missed};
             C_CH_INTEG: rdata = {27'd0, integ};
             C_IE: rdata = sext(ie);
@@ -197,16 +204,16 @@ module ch_slot #(
             C_QP: rdata = sext(qp);
             C_IL: rdata = sext(il);
             C_QL: rdata = sext(ql);
-            C_IPD: rdata = (DATA_CODE != 0) ? sext(ipd) : epoch;
-            C_QPD: rdata = (DATA_CODE != 0) ? sext(qpd) : epoch;
+            C_IPD: rdata = (DATA_CODE != 0) ? sext(ipd) : tail;
+            C_QPD: rdata = (DATA_CODE != 0) ? sext(qpd) : tail;
             C_MEAS_CODE_PHASE_FRAC: rdata = meas_frac;
             C_MEAS_CODE_CHIP: rdata = {{(30-CODE_AW){1'b0}}, meas_chip};
             C_MEAS_CARR_PHASE: rdata = meas_carr;
-            C_MEAS_EPOCH: rdata = meas_epoch;
+            C_MEAS_DUMP_CNT: rdata = meas_epoch;
             C_CH_CODE_LEN: rdata = {{(32-CODE_AW){1'b0}}, code_last} + 32'd1;
-            // the rest of the dump block, after the build's sums, reads EPOCH: a burst
-            // from EPOCH_HEAD that is as long as the build's own, or longer, ends on it
-            default: if (off > C_QPD && off <= C_DUMP_BLOCK_END) rdata = epoch;
+            // the rest of the dump block, after the build's sums, reads the tail: a burst
+            // from DUMP_HEAD that is as long as the build's own, or longer, ends on it
+            default: if (off > C_QPD && off <= C_DUMP_BLOCK_END) rdata = tail;
         endcase
     end
 endmodule

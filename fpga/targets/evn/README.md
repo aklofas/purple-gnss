@@ -216,10 +216,11 @@ wires and no supply wire between the boards.
    0x1007); `CH_CTRL` (0x1000) = 1; `CTRL` = 5 (enable, playback source); `PLAYBACK_LEN` =
    72000 (samples); and `PLAYBACK_CTRL` = 1 last, since playback runs from that write.
 4. Poll `DUMP_PENDING` or watch DUMP_IRQ, and whenever bit 0 is set read eight words (`N_SUMS` + 2 of this L1 C/A build) from 0x100F in one auto-increment
-   burst: `EPOCH`, the sums `IE..QL` (25 bits, sign-extended to 32) and `EPOCH` again. If the two `EPOCH`
-   words differ, a dump landed during the read, so discard what was read and read again
-   without clearing. Otherwise write `DUMP_CLEAR` = 1 and read `EPOCH` (0x100B): if that
-   changed, keep the dump and read again at once. Playback runs one sample per fabric clock, so a dump arrives
+   burst: `DUMP_HEAD` (the dump's count), the sums `IE..QL` (25 bits, sign-extended to 32) and
+   `DUMP_TAIL` (the count's low 16 bits, under a zero for channel 0). If the tail is not the
+   head's low 16 bits, a dump landed during the read, so discard what was read and read again
+   without acknowledging. Otherwise write the head's word to `DUMP_ACK[0]` (0x0040): bit 0 of
+   `DUMP_PENDING` clears unless a newer dump has landed, which the next read then returns. Playback runs one sample per fabric clock, so a dump arrives
    about every 0.64 ms. When `STATUS` bit 2 (done) is set, read `DUMP_PENDING` once more
    (the last dump lands a few clocks after the last sample); when that shows nothing
    pending, `DUMP_MISSED` (0x100C) must read 0 and `SAMPLE_CNT_LO` 72000 (a new run does
