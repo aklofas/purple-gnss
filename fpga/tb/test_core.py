@@ -58,7 +58,7 @@ PILOT_CASES = [
 ]
 
 
-SOURCES = [RTL / "channel.v", RTL / "playback.v", RTL / "event_stamp.v", RTL / "rx_core.v"]
+SOURCES = [RTL / "channel.v", RTL / "ch_slot.v", RTL / "playback.v", RTL / "event_stamp.v", RTL / "rx_core.v"]  # fmt: skip
 
 
 @pytest.fixture(scope="module")
