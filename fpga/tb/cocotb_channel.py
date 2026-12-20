@@ -4,6 +4,7 @@ from dataclasses import replace
 
 import cocotb
 import numpy as np
+from cocotb.triggers import ClockCycles, RisingEdge
 from pyrx.acquisition import acquire_l1ca, acquire_signal
 from pyrx.codes import gps_ca
 from pyrx.samples import read_samples
@@ -829,3 +830,172 @@ async def recording_l5_100ms(dut):
 @cocotb.test()
 async def recording_e5a_100ms(dut):
     await _pilot_recording(dut, E5A, 8, 0.1)
+
+
+# ---- a code shorter than its memory: the length at run time, in the build with ---------
+# ---- 10,230-chip memories and the data code -------------------------------------------
+MIN_LENGTH = 4  # chips: the shortest code the channel takes
+
+
+def _length_model(seed: int, length: int, step: int, phase=(0, 0, 0), spacing_q=1) -> Channel:
+    """The model of a `length`-chip code: the first chips of the random memories."""
+    pilot, data = _random_pilot_codes(seed)
+    m = Channel(pilot, code_len=length, data_bits=data)
+    m.sample_iq = True
+    m.spacing_q = spacing_q
+    m.set_steps(CARR_STEP, step)
+    m.set_phase(*phase)
+    m.enabled = True
+    return m
+
+
+async def _length_run(bench, seed, length, step, phase, codes, spacing_q=1, gap=0) -> list:
+    """Reset, set the length, load the phase, run `codes`: the dumps are the model's."""
+    dut = bench.dut
+    await bench.restart()
+    dut.sample_iq.value = 1
+    dut.spacing_q.value = spacing_q
+    bench.set_steps(CARR_STEP, step)
+    bench.set_code_len(length)
+    await bench.load_phase(*phase)
+    await bench.set_enable(True)
+    await run_all(bench, codes, gap)
+    expected = _length_model(seed, length, step, phase, spacing_q).run(codes)
+    assert_dumps_equal(bench.dumps, expected)
+    return expected
+
+
+async def _length_sweep(dut, length: int, seed: int) -> None:
+    # at one chip per sample less one part in 2^34 and at the two L5 ratios, quarter- and
+    # half-chip spacing, with gaps in the valid signal, from two chips before the code's end
+    rng = np.random.default_rng(seed)
+    bench = await _random_pilot_bench(dut, seed)
+    for step, spacing_q, gap in ((JUST_UNDER_A_CHIP, 2, 0), (L5_AT_38_4_MSPS, 1, 1), (L5_AT_24_MSPS, 2, 0)):
+        period = length * 2**34 // step + 1
+        codes = rng.integers(0, 4, size=3 * period + 50, dtype=np.uint8)
+        phase = (int(rng.integers(0, 2**32)), int(rng.integers(0, 2**32)), 4 * (length - 2) + 1)
+        expected = await _length_run(bench, seed, length, step, phase, codes, spacing_q, gap)
+        # the two chips to the code's end, then three whole periods
+        assert len(expected) == 4 and expected[0].sample < 12, (step, len(expected))
+
+
+@cocotb.test()
+async def ca_length_in_the_long_memory(dut):
+    # GPS L1 C/A as a length: 1,023 chips in the first 32 words of the long memory, real
+    # samples, and whatever the data code's memory holds in the two other sums
+    doppler, n = 1000.0, 20 * 24_000
+    codes = synthetic_codes(PRN, FS, F_IF, doppler, 0, n, 40.0)
+    data = np.random.default_rng(51).integers(0, 2**32, size=32, dtype=np.uint64)
+    bench = ChannelBench(dut)
+    await bench.start()
+    await bench.load_code(code_bits(gps_ca(PRN)))
+    await bench.load_code(data, data=True)
+    bench.set_steps(*channel_steps(doppler))
+    bench.set_code_len(1023)
+    await bench.load_phase(0, 0, 0)
+    await bench.set_enable(True)
+    await run_all(bench, codes)
+    m = Channel(code_bits(gps_ca(PRN)), code_len=1023, data_bits=data)
+    m.set_steps(*channel_steps(doppler))
+    m.enabled = True
+    expected = m.run(codes)
+    assert len(expected) == 20 and all((d.ipd, d.qpd) != (0, 0) for d in expected)
+    # the code is tracked: its prompt sums stand well above the random data code's
+    prompt = np.mean([np.hypot(d.ip, d.qp) for d in expected])
+    assert prompt > 3 * np.mean([np.hypot(d.ipd, d.qpd) for d in expected])
+    assert_dumps_equal(bench.dumps, expected)
+
+
+@cocotb.test()
+async def length_1000_not_a_multiple_of_32(dut):
+    await _length_sweep(dut, 1000, seed=52)
+
+
+@cocotb.test()
+async def length_1024_a_multiple_of_32(dut):
+    await _length_sweep(dut, 1024, seed=53)
+
+
+@cocotb.test()
+async def length_8184_random_code(dut):
+    await _length_sweep(dut, 8184, seed=54)
+
+
+@cocotb.test()
+async def minimum_length(dut):
+    # the shortest code: the chips before, at, after and two after the index are all
+    # different chips, at a chip per sample, with the enable right behind the phase load
+    codes = np.random.default_rng(55).integers(0, 4, size=200 * MIN_LENGTH + 20, dtype=np.uint8)
+    bench = await _random_pilot_bench(dut, seed=56)
+    dut.sample_iq.value = 1
+    bench.set_steps(CARR_STEP, JUST_UNDER_A_CHIP)
+    for spacing_q, phase in ((1, (0, 0x4000_0000, 4 * MIN_LENGTH - 3)), (2, (7, 0xC000_0000, 2))):
+        await bench.restart()
+        dut.spacing_q.value = spacing_q
+        bench.set_code_len(MIN_LENGTH)
+        dut.carr_phase_in.value, dut.code_frac_in.value, dut.chip_q_in.value = phase
+        dut.load_phase.value = 1
+        await RisingEdge(dut.clk)
+        dut.load_phase.value = 0
+        dut.enable.value = 1
+        await ClockCycles(dut.clk, 10)
+        await run_all(bench, codes)
+        expected = _length_model(56, MIN_LENGTH, JUST_UNDER_A_CHIP, phase, spacing_q).run(codes)
+        assert len(expected) >= 200
+        assert_dumps_equal(bench.dumps, expected)
+
+
+@cocotb.test()
+async def length_changed_between_two_runs(dut):
+    # one stream, three lengths on the same memories without a reset between them: 10,230
+    # chips, then 1,023, then 10,230 again, each change made while disabled right after a
+    # dump and followed by a phase load
+    seed, step = 57, JUST_UNDER_A_CHIP
+    codes = np.random.default_rng(58).integers(0, 4, size=50_000, dtype=np.uint8)
+    bench = await _random_pilot_bench(dut, seed)
+    dut.sample_iq.value = 1
+    bench.set_steps(CARR_STEP, step)
+    await bench.load_samples(codes)
+    expected, at = [], 0
+    for length, n_dumps in ((10230, 2), (1023, 3), (10230, 2)):
+        phase = (at, 0x1234_5678, 4 * (length - 100))
+        m = _length_model(seed, length, step, phase)
+        dumps = m.run(codes[at:], max_dumps=n_dumps)
+        assert len(dumps) == n_dumps
+        epoch0 = len(expected)
+        expected += [replace(d, epoch=d.epoch + epoch0, sample=d.sample + at) for d in dumps]
+        bench.set_code_len(length)
+        await bench.load_phase(*phase)
+        await bench.set_enable(True)
+        at += m.sample_count  # the stream holds right after the run's last dump
+        dut.pause_at.value = at
+        dut.pause_en.value = 1
+        bench.stream()
+        await bench.pause_at(at)
+        await ClockCycles(dut.clk, 4)
+        await bench.set_enable(False)
+    assert_dumps_equal(bench.dumps, expected)
+
+
+@cocotb.test()
+async def measurement_latch_at_the_wrap_of_a_short_code(dut):
+    # strobes on the last sample of a 1,000-chip period, on the first of the next and on a
+    # later one: the latched chip index wraps at the length, not at the memory's size
+    seed, length, phase = 59, 1000, (0x0F0F_0F0F, 0x1357_9BDF, 2601)
+    codes = np.random.default_rng(60).integers(0, 4, size=8_000, dtype=np.uint8)
+    bench = await _random_pilot_bench(dut, seed)
+    dut.sample_iq.value = 1
+    bench.set_steps(CARR_STEP, L5_AT_38_4_MSPS)
+    bench.set_code_len(length)
+    await bench.load_phase(*phase)
+    await bench.set_enable(True)
+    await bench.load_samples(codes)
+    bench.stream()
+    wrap = _length_model(seed, length, L5_AT_38_4_MSPS, phase).run(codes)[0].sample - 1
+    m = _length_model(seed, length, L5_AT_38_4_MSPS, phase)
+    for k in (wrap, wrap + 1, wrap + 1001):
+        await bench.strobe_with_sample(k)
+        m.run(codes[m.sample_count : k])  # up to the strobed sample
+        assert await bench.latched() == _latch_of(m.measurement()), k
+    assert m.epoch == 1 and m.chip_q < 4 * length
+    await bench.finish()
