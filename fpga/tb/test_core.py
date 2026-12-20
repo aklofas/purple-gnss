@@ -28,6 +28,7 @@ INPUT_CASES = [
 ACK_CASES = [
     "ack_with_the_right_count_clears_and_a_stale_count_does_not",
     "a_dump_between_the_burst_and_the_ack_stays_pending_and_is_read_next",
+    "ack_of_the_last_dump_around_the_landing_of_the_next_leaves_it_pending",
     "a_dump_on_the_clock_of_an_ack_wins",
     "dump_cnt_restarts_at_0_with_a_soft_reset_and_the_first_dump_is_1",
     "dump_clear_is_gone",
