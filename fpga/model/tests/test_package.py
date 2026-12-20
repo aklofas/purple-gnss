@@ -34,11 +34,12 @@ def test_regmap_names_the_link_and_the_dump_burst():
     assert (R.CH_INTEG, R.CODE_STEP_HI) == (0x0D, 0x0E)
 
 
-def test_regmap_0x0400_sizes_the_dump_burst_by_the_build():
+def test_regmap_0x0500_sizes_the_dump_burst_by_the_build():
     from fpgamodel import regmap as R
 
-    assert R.VERSION_BASE == 0x0400 and R.VERSION_ALL == 0x000F0400
-    assert (R.CODE_LEN, R.N_SUMS, R.CODE_EPOCHS) == (0x10, 0x11, 0x12)
+    assert R.VERSION_BASE == 0x0500 and R.VERSION_ALL == 0x000F0500
+    assert (R.CODE_LEN_MAX, R.N_SUMS, R.CODE_EPOCHS) == (0x10, 0x11, 0x12)
+    assert (R.CH_CODE_LEN, R.CH_CODE_LEN_MIN) == (0x36, 4)
     assert R.CTRL_SAMPLE_IQ == 1 << 3
     # the sums follow the head; a build with a data code has two more, and the tail is the
     # first offset after the build's sums

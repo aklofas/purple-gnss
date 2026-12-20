@@ -9,8 +9,9 @@ ID_VALUE = 0x50474E53  # "PGNS"
 # 0x0100 had readable step and phase words, no MEAS_SEQ, a latched SAMPLE_CNT_HI; 0x0200 an
 # oversampled single-lane slave with unsigned command bytes, a quarter-chip code NCO limited to
 # a quarter chip per sample, and one code period per dump; 0x0300 six sums in every build with
-# EPOCH_TAIL fixed at 0x16 and the measurement latch at 0x18
-VERSION_BASE = 0x0400
+# EPOCH_TAIL fixed at 0x16 and the measurement latch at 0x18; 0x0400 one code length for all
+# channels of a build, read at 0x10 as CODE_LEN
+VERSION_BASE = 0x0500
 VERSION_LATCH = 1 << 16  # measurement latch implemented
 VERSION_START_SAMPLE = 1 << 17  # CH_START_SAMPLE implemented
 VERSION_QUAD_LINK = 1 << 18  # SCK-clocked SPI slave with a four-lane data phase
@@ -39,7 +40,7 @@ PB_DEPTH = 0x0D
 MEAS_SEQ = 0x0E  # measurement strobes since reset: read before and after the MEAS_* words
 LINK_STATUS = 0x0F  # 15:0 frames rejected by signature, 23:16 write overruns, 31:24 read underruns
 # what the build is
-CODE_LEN = 0x10  # chips per code period of every channel
+CODE_LEN_MAX = 0x10  # chips of code memory per code: the largest CH_CODE_LEN
 N_SUMS = 0x11  # correlator sums per dump: 6, or 8 in a build with the data code
 CODE_EPOCHS = 0x12  # epochs per code period; a dump is CH_INTEG epochs
 PB_ADDR = 0x100
@@ -95,6 +96,8 @@ MEAS_CARR_PHASE = 0x32
 MEAS_EPOCH = 0x33
 MEAS_SAMPLE_LO = 0x34
 MEAS_SAMPLE_HI = 0x35
+CH_CODE_LEN = 0x36  # chips per code period, CH_CODE_LEN_MIN to CODE_LEN_MAX; only while disabled
+CH_CODE_LEN_MIN = 4
 CODE_WR_DATA_CODE = 0x200  # the CODE_WR_ADDR bit that selects the data code's memory
 
 

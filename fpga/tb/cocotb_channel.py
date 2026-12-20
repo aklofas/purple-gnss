@@ -10,6 +10,7 @@ from pyrx.codes import gps_ca
 from pyrx.samples import read_samples
 from pyrx.signalspec import E5A, L5
 
+from fpgamodel import regmap as R
 from fpgamodel.channel import (
     Channel,
     Measurement,
@@ -834,7 +835,7 @@ async def recording_e5a_100ms(dut):
 
 # ---- a code shorter than its memory: the length at run time, in the build with ---------
 # ---- 10,230-chip memories and the data code -------------------------------------------
-MIN_LENGTH = 4  # chips: the shortest code the channel takes
+MIN_LENGTH = R.CH_CODE_LEN_MIN  # chips: the shortest code the core lets a channel have
 
 
 def _length_model(seed: int, length: int, step: int, phase=(0, 0, 0), spacing_q=1) -> Channel:

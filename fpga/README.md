@@ -135,7 +135,7 @@ it exactly.
    mix is sample × cos, the quadrature mix is −sample × sin, the replica being exp(−j·phase)
    as in `pyrx.correlator`. A complex sample (I, Q) times the same replica is
    (I·cos + Q·sin, Q·cos − I·sin), each ±1 or ±3 since |cos| and |sin| differ.
-2. The code phase is a chip index, 0 to `CODE_LEN` − 1, and a 34-bit fraction of a chip. The prompt
+2. The code phase is a chip index, 0 to `CH_CODE_LEN` − 1, and a 34-bit fraction of a chip. The prompt
    chip is the code bit at the index; early and late are the chips `SPACING_Q` quarter chips
    ahead and behind (0.25 chip by default, pyrx's spacing; 0.5 chip as the alternative),
    decided on the top two bits of the fraction. A set code bit is a chip of value −1 and
@@ -188,7 +188,7 @@ Global block at `0x0000`:
 | Offset | Name | Access | Notes |
 |---|---|---|---|
 | 0x00 | `ID` | R | `0x50474E53` |
-| 0x01 | `VERSION` | R | `0x000F0400`: bits 15:0 = `0x0400`, the register map's version (`0x0300` had six sums in every build, the dump burst's closing `EPOCH` fixed at 0x16, the measurement latch at 0x18, real samples only and a code write address that wrapped at the code's length; `0x0200` an oversampled single-lane SPI slave whose command bytes carried no signature, a code NCO limited to a quarter chip per sample, one code period per dump and no `CH_START_SAMPLE`); bit 16 = measurement latch, bit 17 = `CH_START_SAMPLE`, bit 18 = SCK-clocked slave with a four-lane data phase, bit 19 = event stamp |
+| 0x01 | `VERSION` | R | `0x000F0500`: bits 15:0 = `0x0500`, the register map's version (`0x0400` had one code length for all channels of a build, read at 0x10 as `CODE_LEN`; `0x0300` had six sums in every build, the dump burst's closing `EPOCH` fixed at 0x16, the measurement latch at 0x18, real samples only and a code write address that wrapped at the code's length; `0x0200` an oversampled single-lane SPI slave whose command bytes carried no signature, a code NCO limited to a quarter chip per sample, one code period per dump and no `CH_START_SAMPLE`); bit 16 = measurement latch, bit 17 = `CH_START_SAMPLE`, bit 18 = SCK-clocked slave with a four-lane data phase, bit 19 = event stamp |
 | 0x02 | `CTRL` | RW | bit0 global enable, bit1 soft reset (self-clearing, resets everything but the RAM contents: playback samples and code chips; the other bits of the write that sets it are cleared with the rest, as is a write on the bus clock right after it, so write the mode again afterwards), bit2 source (0 pins, 1 playback), bit3 `SAMPLE_IQ` (0 real samples, 1 complex, see above; reset 0; write it while the channels are disabled: a change while one runs corrupts that dump, and since a disabled channel keeps its partial sums, discard each channel's first dump after a change) |
 | 0x03 | `STATUS` | R | bit0 pll_lock, bit1 playback running, bit2 playback done |
 | 0x04 | `SAMPLE_CNT_LO` | R | valid samples since reset, counted while `CTRL` bit 0 is set; live |
@@ -203,9 +203,9 @@ Global block at `0x0000`:
 | 0x0D | `PB_DEPTH` | R | playback RAM size in samples |
 | 0x0E | `MEAS_SEQ` | R | measurement strobes since reset; read it before and after a channel's `MEAS_*` words and read again if it changed |
 | 0x0F | `LINK_STATUS` | R | the SPI slave's error counters; each counts frames and saturates (at 0xFFFF, 0xFF and 0xFF). Bits 15:0: frames rejected for a command byte without the signature. Bits 23:16: frames in which a request found no room on its way to the fabric side, a write word or a frame's command and address, a read's included (only a stalled fabric clock does this; from the first request refused, the rest of the frame is dropped too). Bits 31:24: read frames in which a word was due and had not arrived (the frame returns zeros from that word on); the slave takes the next word at the last bit of the one it is sending, so a frame can count here for a word the master did not go on to clock out. A soft reset zeroes all three, on the fabric side: an event still on its way across from the SCK side when the reset is written counts after it |
-| 0x10 | `CODE_LEN` | R | chips per code period of every channel: 1023 or 10230 |
+| 0x10 | `CODE_LEN_MAX` | R | chips of code memory per code, the largest `CH_CODE_LEN` a channel takes: 1023 or 10230 |
 | 0x11 | `N_SUMS` | R | correlator sums per dump: 6, or 8 in a build with the data code |
-| 0x12 | `CODE_EPOCHS` | R | epochs per code period: 1 in every build so far. An epoch is `CODE_LEN` / `CODE_EPOCHS` chips, `CH_INTEG` counts epochs per dump and `EPOCH` counts dumps, so a build for a code that is dumped several times per period needs no other map |
+| 0x12 | `CODE_EPOCHS` | R | epochs per code period: 1 in every build so far. An epoch is `CH_CODE_LEN` / `CODE_EPOCHS` chips, `CH_INTEG` counts epochs per dump and `EPOCH` counts dumps, so a build for a code that is dumped several times per period needs no other map |
 | 0x100 | `PB_ADDR` | RW | playback word index; a `PB_DATA` write at or past the end (`PB_DEPTH` / 16 words) is dropped and leaves it there |
 | 0x101 | `PB_DATA` | W | 16 samples, bits [2i+1:2i] = sample 16·addr+i; auto-increments `PB_ADDR`; burst it with a fixed address (command bit 6 = 0) |
 | 0x200 | `EVT_CTRL` | RW | event stamp: bit0 enable, bit1 edge (0 rising, 1 falling) |
@@ -223,7 +223,7 @@ Channel k at `0x1000 + k·0x100` (up to 16 channels):
 | 0x04 | `CODE_STEP` | W | bits 31:0 of the code NCO step, chips per sample × 2^34; its write commits `CARR_STEP`, `CODE_STEP_HI` and itself together, and they take effect at the end of the code period, or at once while disabled and in the seven clocks after the enable is written |
 | 0x05 | `CARR_PHASE` | W | carrier NCO phase; written only while disabled |
 | 0x06 | `CODE_PHASE_FRAC` | W | bits 31:0 of the code phase's 34-bit chip fraction; written only while disabled |
-| 0x07 | `CODE_CHIP` | W | the code phase in quarter chips, 0 to 4·`CODE_LEN` − 1 (4091 for L1 C/A): the chip index of the prompt tap times four, plus the top two bits of the chip fraction; written only while disabled; a value past the end is ignored |
+| 0x07 | `CODE_CHIP` | W | the code phase in quarter chips, 0 to 4·`CH_CODE_LEN` − 1 (4091 for L1 C/A): the chip index of the prompt tap times four, plus the top two bits of the chip fraction; written only while disabled; a value past the end is ignored |
 | 0x08 | `SPACING_Q` | RW | early/late offset in quarter chips, 1 or 2 (reset 1; 0 and 3 act as 1 and read back as written) |
 | 0x09 | `CODE_WR_ADDR` | RW | code word address, 10 bits: bits 8:0 the word index in a code (0..31 for 1023 chips, 0..319 for 10,230), bit 9 (0x200, `fpgamodel.regmap.CODE_WR_DATA_CODE`) selects the data code's memory. Each `CODE_WR_DATA` write that is taken adds 1 to all ten bits: from 0x1FF the address goes on into the data code's memory, and from 0x3FF back to word 0, so write it before each code |
 | 0x0A | `CODE_WR_DATA` | W | 32 chips, bit i = chip 32·index+i, set = chip value −1 (chip 0 is the first chip of the code's period, the first one a signal definition lists: Galileo E5a-I code 1, listed as 3CEA9D… in hexadecimal, has 0xB9573C in bits 23:0 of word 0); auto-increments `CODE_WR_ADDR`; burst it with a fixed address (command bit 6 = 0). Taken only while the channel is disabled: a write to an enabled channel changes nothing, the address included. A write to a word the build does not have (an index past the code's last word, or the data code in a build without one) is dropped, the address still advancing |
@@ -236,6 +236,7 @@ Channel k at `0x1000 + k·0x100` (up to 16 channels):
 | 0x16, 0x17 | `IPD, QPD` | R | the data code's prompt sums of the last dump, in a build with `N_SUMS` = 8 |
 | the rest of 0x10..0x2F | `EPOCH` again | R | every offset of the dump block that holds no sum in this build reads the same word as 0x0B: an auto-increment read of `N_SUMS` + 2 words from 0x0F is `EPOCH`, the build's sums, `EPOCH` |
 | 0x30..0x35 | `MEAS_CODE_PHASE_FRAC, MEAS_CODE_CHIP, MEAS_CARR_PHASE, MEAS_EPOCH, MEAS_SAMPLE_LO, MEAS_SAMPLE_HI` | R | the measurement latch: the channel's code phase (low 32 fraction bits, and the quarter-chip index as in `CODE_CHIP`), carrier NCO phase and dump count as they stood before the strobed sample (the count includes a dump completed the sample before, which `EPOCH` shows two clocks later), and that sample's count (48 bits, the same in every channel) |
+| 0x36 | `CH_CODE_LEN` | RW | chips per code period of this channel's code, 4 to `CODE_LEN_MAX` (reset: `CODE_LEN_MAX`): the code is the first `CH_CODE_LEN` chips of the code memory, and of the data code's. Taken only while the channel is disabled; a value outside the range is ignored. A write that is taken also sets the code phase to chip 0 with fraction 0, in the channel and in the stored `CODE_CHIP` and `CODE_PHASE_FRAC`, and loads the stored `CARR_PHASE` with them: write the length first, then the phase words |
 
 ### Phase words
 

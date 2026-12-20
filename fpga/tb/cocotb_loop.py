@@ -177,7 +177,7 @@ async def closed_loop_rtl_pilot(dut):
     dut.load.value = 0
 
     n_sums = await spi.read(R.N_SUMS)
-    assert (await spi.read(R.CODE_LEN), n_sums) == (spec.code_length, 8)
+    assert (await spi.read(R.CODE_LEN_MAX), n_sums) == (spec.code_length, 8)
     tracker = PilotTracker(spec, prn, FS, 0.0, seed)
     first_steps = tracker.steps()
     step_hi = first_steps[1] >> 32  # staged once: the loop moves the code step's low word only
