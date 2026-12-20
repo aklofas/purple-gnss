@@ -16,7 +16,7 @@ from pyrx.acquisition import acquire_l1ca, acquire_signal
 from pyrx.codes import CA_CHIP_RATE, gps_ca
 from pyrx.samples import read_samples
 from pyrx.signals import L1_FREQ
-from pyrx.signalspec import E5A, L5
+from pyrx.signalspec import E1, E5A, L5
 from pyrx.synth import synth_l1ca
 
 from fpgamodel import regmap as R
@@ -2328,6 +2328,47 @@ async def recordings(dut, l1_input: int) -> None:
     if l1_input:
         streams.reverse()
     await track_on_inputs(dut, setups, streams, 1 << (1 - l1_input), 24_000)
+
+
+@cocotb.test()
+async def e1_code_period_through_the_core(dut):
+    # Galileo E02 on the L1 recording, E1-C and E1-B as 8,184 entries (two per chip) and
+    # CH_CODE_LEN 8,184. The 4 ms code period is two thirds of the playback memory, so the
+    # block starts 1,200 samples before a code start: the second dump is a whole period, it
+    # is the model's, and it holds the satellite (the model alone measures 29,038)
+    fs, f_if, prn, n = REC_FS, REC_IF, 2, 8184
+    path = captures_dir() / RECORDING
+    acq = acquire_signal(read_samples(path, fs, iq=False, duration=0.020), fs, f_if, E1, prn)
+    assert acq.detected
+    first = (round(acq.code_offset * fs) - 1200) % 96_000
+    block = read_samples(path, fs, iq=False, t_start=first / fs, duration=0.020)
+    acq = acquire_signal(block, fs, f_if, E1, prn)
+    assert acq.detected and 1190 < acq.code_offset * fs < 1210
+    rate = E1.replica_rate * (1 + acq.doppler / E1.carrier)
+    chip_q, frac = start_phase(acq.code_offset, rate, n)
+    pilot, data = code_bits(E1.replica(prn)), code_bits(E1.data_replica(prn))
+    steps_ = nco_step(f_if + acq.doppler, fs), code_step(rate, fs)
+    codes = to_sign_mag(block.real[:PB_DEPTH])
+
+    bus = await start(dut)
+    assert build_of(dut) == (10230, 8)
+    await program_channel(bus, 0, pilot, steps_, data_words=data, phase=(0, frac, chip_q), code_len=n)
+    assert await bus.read(R.ch(0, R.CH_CODE_LEN)) == n
+    await load_playback(bus, codes)
+    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK)
+    await start_playback(bus, PB_DEPTH)
+    dumps = (await collect_dumps(bus, 1))[0]
+
+    m = Channel(pilot, code_len=n, data_bits=data)
+    m.set_steps(*steps_)
+    m.set_phase(0, frac, chip_q)
+    m.enabled = True
+    expected = m.run(codes)
+    assert len(expected) == 2 and expected[1].sample - expected[0].sample == 96_000
+    assert abs(complex(expected[1].ip, expected[1].qp)) > 14_500  # half the measurement
+    assert abs(complex(expected[1].ipd, expected[1].qpd)) > 14_500
+    assert_dumps_equal(dumps, expected, ignore_sample=True)
+    assert await bus.read(R.ch(0, R.DUMP_MISSED)) == 0
 
 
 @cocotb.test()
