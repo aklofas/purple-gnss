@@ -27,6 +27,7 @@ module tb_channel #(
     output reg  [31:0] started_at,
     output reg  [31:0] started_count,
     input  wire        enable,
+    input  wire        restart,
     input  wire        sample_iq,
     input  wire [4:0]  integ,
     input  wire [CODE_AW-1:0] code_last,
@@ -93,7 +94,7 @@ module tb_channel #(
     channel #(.CODE_LEN(CODE_LEN), .CODE_AW(CODE_AW), .ACC_W(ACC_W), .DATA_CODE(DATA_CODE)) ch (
         .clk(clk), .rst(rst),
         .sample_valid(valid), .sample(sample), .sample_iq(sample_iq),
-        .enable(enable), .integ(integ), .code_last(code_last), .started(started),
+        .enable(enable), .restart(restart), .integ(integ), .code_last(code_last), .started(started),
         .carr_step(carr_step), .code_step(code_step), .spacing_q(spacing_q),
         .load_phase(load_phase), .carr_phase_in(carr_phase_in), .code_frac_in(code_frac_in),
         .chip_q_in(chip_q_in),

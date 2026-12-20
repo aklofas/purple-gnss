@@ -6,6 +6,8 @@ builds run and for the builds with 10,230-chip codes and the data code, which ha
 and three; the cases that run in both kinds of build read what the build is from the design.
 """
 
+from dataclasses import replace
+
 import cocotb
 import numpy as np
 from cocotb.clock import Clock
@@ -2163,6 +2165,127 @@ async def slots_16_and_17_are_decoded_and_track(dut):
     assert R.ch(32, 0) == 0x3000
     assert [await bus.read(R.ch(k, R.CH_CTRL)) for k in (0, 2, 16)] == [1, 0, 1]
     assert [await bus.read(R.ch(k, R.CH_INTEG)) for k in (0, 2, 16)] == [1, 1, 1]
+
+
+# ---- the integration restart, CH_CTRL bit 1 -----------------------------------------------
+@cocotb.test()
+async def integ_restart_bit_reads_0_and_keeps_enable_and_input(dut):
+    bus = await start(dut)
+    addr = R.ch(0, R.CH_CTRL)
+    restart = R.CH_CTRL_INTEG_RESTART
+    sequence = (  # the word written, the word read back
+        (R.ch_ctrl(False, 1, restart=True), R.ch_ctrl(False, 1)),  # disabled: the input is taken
+        (R.ch_ctrl(True, 1, restart=True), R.ch_ctrl(True, 1)),
+        (R.ch_ctrl(True, 0, restart=True), R.ch_ctrl(True, 1)),  # enabled: the input stays
+        (restart, R.ch_ctrl(False, 1)),  # a disable, by a write that found it enabled
+        (restart, R.ch_ctrl(False, 0)),
+        (0xFFFF_FFF2, R.ch_ctrl(False, 0)),  # an input out of range: the field alone is ignored
+        (restart | R.CH_CTRL_ENABLE, R.ch_ctrl(True, 0)),
+    )
+    for written, back in sequence:
+        await bus.write(addr, written)
+        assert await bus.read(addr) == back, hex(written)
+        assert await bus.read(R.ch(1, R.CH_CTRL)) == 0
+
+
+async def play_again(bus, codes) -> list:
+    """Another playback run of `codes`; returns channel 0's dumps of it."""
+    await load_playback(bus, codes)
+    await start_playback(bus, len(codes))
+    return (await collect_dumps(bus, N_CHANNELS))[0]
+
+
+@cocotb.test()
+async def restart_written_with_a_disable_and_with_an_enable(dut):
+    # two periods per dump, four runs that each end inside a period with one period counted.
+    # Between them: a disable, then an enable with the restart; the restart with a disable,
+    # then a plain enable; and the restart on the running channel, which waits for the
+    # period's end. The first two zero sums and count at once
+    bus = await start(dut)
+    words = random_words(121)
+    runs = [random_samples(3 * PERIOD + 900, seed=122 + i) for i in range(4)]
+    m = fast_model(dut, words, integ=2)
+    await set_up_fast_channel(bus, 0, words, integ=2)
+    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK)
+    dumps = await play_again(bus, runs[0])
+    await enable_channel(bus, 0, False)
+    await enable_channel(bus, 0, restart=True)
+    dumps += await play_again(bus, runs[1])
+    await enable_channel(bus, 0, False, restart=True)
+    await enable_channel(bus, 0)
+    dumps += await play_again(bus, runs[2])
+    await enable_channel(bus, 0, restart=True)  # enabled before and after
+    dumps += await play_again(bus, runs[3])
+    plain = fast_model(dut, words, integ=2)
+    expected, unrestarted = m.run(runs[0]), plain.run(runs[0])
+    for codes, at_once in zip(runs[1:], (True, True, False), strict=True):
+        m.enabled = not at_once
+        m.restart()
+        m.enabled = True
+        expected += m.run(codes)
+        unrestarted += plain.run(codes)
+    assert [d.epoch for d in expected] == list(range(1, len(expected) + 1))
+    assert len(expected) >= 5 and expected != unrestarted
+    assert_dumps_equal(dumps, expected, ignore_sample=True)
+    assert await bus.read(R.ch(0, R.DUMP_MISSED)) == 0
+
+
+@cocotb.test()
+async def length_change_after_a_run_then_restart_gives_whole_dumps(dut):
+    # a channel that has run with one length is given another: the sums and the count of
+    # periods of the first run are still there. With the restart in the write that enables
+    # it, every dump of the second run is a channel's that never ran before
+    bus = await start(dut)
+    code_len, _ = build_of(dut)
+    assert code_len == 10230
+    words = np.random.default_rng(131).integers(0, 2**32, size=320, dtype=np.uint64)
+    data = np.random.default_rng(132).integers(0, 2**32, size=320, dtype=np.uint64)
+    first, second = 1023, 4001
+    step = round(first / PERIOD * 2**34)
+    a = random_samples(3 * PERIOD + 900, seed=133)
+    b = random_samples(5 * round(second / first * PERIOD) + 500, seed=134)
+    await program_channel(
+        bus, 0, words, (FAST_CARR, step), data_words=data, integ=2, code_len=first
+    )
+    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK)
+    dumps = await play_again(bus, a)
+    assert [d.epoch for d in dumps] == [1]  # and a period counted, and 900 samples summed
+    await enable_channel(bus, 0, False)
+    await bus.write(R.ch(0, R.CH_CODE_LEN), second)
+    await write_phase(bus, 0, (0, 0, 0))
+    await enable_channel(bus, 0, restart=True)
+    dumps = await play_again(bus, b)
+    fresh = Channel(words, code_len=second, data_bits=data)
+    fresh.set_steps(FAST_CARR, step)
+    fresh.set_integ(2)
+    fresh.enabled = True
+    expected = [replace(d, epoch=d.epoch + 1) for d in fresh.run(b)]
+    assert len(expected) == 2
+    assert_dumps_equal(dumps, expected, ignore_sample=True)
+
+
+@cocotb.test()
+async def long_integration_starts_on_a_chosen_period_by_restart(dut):
+    # a channel running at 20 periods per dump: a restart written during period 3 ends the
+    # integration with that period, and the dumps after it are 20 periods apart, from the
+    # start of period 4 on
+    bus = await start(dut)
+    words, codes = random_words(141), random_samples(44 * PERIOD + 100, seed=142)
+    at = 2 * PERIOD + PERIOD // 2
+    m = fast_model(dut, words, integ=20)
+    await set_up_fast_channel(bus, 0, words, integ=20)
+    await load_playback(bus, codes)
+    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK)
+    await start_playback(bus, len(codes))
+    await until_sample(dut, at)
+    await enable_channel(bus, 0, restart=True)
+    dumps = (await collect_dumps(bus, N_CHANNELS))[0]
+    expected = m.run(codes[:at])
+    m.restart()
+    expected += m.run(codes[at:])
+    assert [round(d.sample / PERIOD) for d in expected] == [3, 23, 43]
+    assert_dumps_equal(dumps, expected, ignore_sample=True)
+    assert await bus.read(R.ch(0, R.DUMP_MISSED)) == 0
 
 
 # ---- the L1 recording and the L5 band recording through one image ------------------------

@@ -621,6 +621,251 @@ async def disable_for_one_and_two_clocks(dut):
     assert len(bench.dumps) >= 2
 
 
+# ---- the integration restart -----------------------------------------------------------
+PERIOD_SAMPLES = 24_000  # one C/A period at the bench's sample rate
+
+
+def running_sums(dut) -> list[int]:
+    """The channel's accumulators, the sums of the integration under way."""
+    ch = dut.ch
+    sums = [ch.a_ie, ch.a_qe, ch.a_ip, ch.a_qp, ch.a_il, ch.a_ql]
+    if int(dut.DATA_CODE.value):
+        sums += [ch.g_data.a_ipd, ch.g_data.a_qpd]
+    return [s.value.to_signed() for s in sums]
+
+
+def period_ends(dut, codes, doppler: float) -> list[int]:
+    """The sample count at the end of each code period: `ends[i] - 1` is the index of the
+    sample that ends period i + 1."""
+    return [d.sample for d in model(dut, doppler=doppler).run(codes)]
+
+
+async def restart_bench(dut, n_periods: int, integ: int):
+    """A channel at `integ` periods per dump with its stream running; returns the bench, the
+    samples, the period ends and the model in the same state."""
+    doppler = 1000.0
+    codes = synthetic_codes(PRN, FS, F_IF, doppler, 0, n_periods * PERIOD_SAMPLES + 5000, 45.0)
+    bench = await setup(dut, doppler=doppler, integ=integ)
+    await bench.load_samples(codes)
+    bench.stream()
+    return bench, codes, period_ends(dut, codes, doppler), model_integ(dut, integ, doppler=doppler)
+
+
+def off_restart_on(m: Channel) -> None:
+    """The model's side of a restart on a channel that is disabled or not yet active."""
+    m.enabled = False
+    m.restart()
+    m.enabled = True
+
+
+@cocotb.test()
+async def restart_on_a_running_channel_dumps_at_the_period_end(dut):
+    # three periods per dump. A restart half way through period 2 makes that period's end a
+    # dump of two periods, and the next dump follows three periods later. A restart raised
+    # with the very sample that ends period 6 comes after that end: period 7 is the last
+    bench, codes, ends, m = await restart_bench(dut, 10, integ=3)
+    k_mid, k_wrap = ends[0] + PERIOD_SAMPLES // 2, ends[5] - 1
+    await bench.pause_at(k_mid)
+    await bench.integ_restart()
+    bench.resume()
+    await bench.pause_at(k_wrap)
+    dut.restart.value = 1
+    bench.resume()
+    await RisingEdge(dut.clk)  # sample k_wrap goes in on this edge
+    dut.restart.value = 0
+    await bench.finish()
+    expected = m.run(codes[:k_mid])
+    m.restart()
+    expected += m.run(codes[k_mid : k_wrap + 1])
+    m.restart()
+    expected += m.run(codes[k_wrap + 1 :])
+    assert [d.sample for d in expected] == [ends[1], ends[4], ends[6], ends[9]]
+    assert [d.epoch for d in expected] == [1, 2, 3, 4]
+    assert_dumps_equal(bench.dumps, expected)
+
+
+@cocotb.test()
+async def restart_while_disabled_zeroes_sums_and_period_count(dut):
+    # two periods per dump, stopped half way through period 4: one dump is out, one period
+    # is counted and half a period is in the sums. A restart zeroes sums and count and
+    # leaves the holding registers and the dump count alone; with a phase load the next
+    # dump is a fresh channel's first, two whole periods later
+    bench, codes, ends, m = await restart_bench(dut, 6, integ=2)
+    k = ends[2] + PERIOD_SAMPLES // 2
+    await bench.pause_at(k)
+    await bench.set_enable(False)
+    held = [dut.ie, dut.qe, dut.ip, dut.qp, dut.il, dut.ql, dut.ipd, dut.qpd, dut.epoch]
+    before = [int(s.value) for s in held]
+    assert any(running_sums(dut)) and int(dut.ch.period_cnt.value) == 1 and len(bench.dumps) == 1
+    await bench.integ_restart()
+    await ClockCycles(dut.clk, 4)
+    assert not any(running_sums(dut)) and int(dut.ch.period_cnt.value) == 0
+    assert [int(s.value) for s in held] == before and len(bench.dumps) == 1
+    await bench.load_phase(0, 0, 0)
+    await bench.set_enable(True)
+    bench.resume()
+    await bench.finish()
+    expected = m.run(codes[:k])
+    m.enabled = False
+    m.restart()
+    m.set_phase(0, 0, 0)
+    m.enabled = True
+    expected += m.run(codes[k:])
+    (fresh,) = model_integ(dut, 2, doppler=1000.0).run(codes[k:])
+    assert [d.epoch for d in expected] == [1, 2]
+    assert replace(expected[1], epoch=1, sample=fresh.sample) == fresh
+    assert_dumps_equal(bench.dumps, expected)
+
+
+async def disable_with_restart(dut) -> None:
+    """Enable low and restart high on one edge, as a CH_CTRL write with bit 1 and without
+    bit 0 gives them to the channel."""
+    dut.enable.value = 0
+    dut.restart.value = 1
+    await RisingEdge(dut.clk)
+    dut.restart.value = 0
+    await ClockCycles(dut.clk, 4)
+
+
+@cocotb.test()
+async def restart_within_two_clocks_of_a_disable_waits_for_the_pipeline(dut):
+    # a disable with a restart right behind two samples: they are still on their way to the
+    # sums and are added before the sums are zeroed. The same right behind the sample that
+    # ends an integration: its dump lands, then the sums are zero
+    bench, codes, ends, m = await restart_bench(dut, 6, integ=2)
+    k_mid, k_wrap = PERIOD_SAMPLES // 2, ends[3] - 1
+    await bench.pause_at(k_mid)
+    await bench.take(2)
+    await disable_with_restart(dut)
+    assert not any(running_sums(dut)) and int(dut.ch.period_cnt.value) == 0
+    assert bench.dumps == []
+    await bench.set_enable(True)
+    bench.resume()
+    await bench.pause_at(k_wrap)
+    assert int(dut.ch.period_cnt.value) == 1 and len(bench.dumps) == 1
+    await bench.take(1)
+    await disable_with_restart(dut)
+    assert not any(running_sums(dut)) and int(dut.ch.period_cnt.value) == 0
+    assert len(bench.dumps) == 2
+    await bench.set_enable(True)
+    bench.resume()
+    await bench.finish()
+    expected = m.run(codes[: k_mid + 2])
+    off_restart_on(m)
+    expected += m.run(codes[k_mid + 2 : k_wrap + 1])
+    off_restart_on(m)
+    expected += m.run(codes[k_wrap + 1 :])
+    assert [d.sample for d in expected] == [ends[1], ends[3], ends[5]]
+    assert_dumps_equal(bench.dumps, expected)
+
+
+@cocotb.test()
+async def restart_in_the_clocks_after_an_enable_is_at_once(dut):
+    # three periods per dump. A restart on the edge that raises enable, and one on the last
+    # edge before the channel is active (the eighth with enable high), zero the sums and the
+    # count at once; one edge later the channel is running and the restart waits for the
+    # period's end
+    bench, codes, ends, m = await restart_bench(dut, 8, integ=3)
+    marks = [ends[i] + PERIOD_SAMPLES // 2 for i in (0, 3, 6)]
+    for k, edges_before in zip(marks, (0, 7, 8), strict=True):
+        await bench.pause_at(k)
+        await bench.set_enable(False)
+        assert any(running_sums(dut))
+        dut.enable.value = 1
+        if edges_before:
+            await ClockCycles(dut.clk, edges_before)
+        await bench.integ_restart()
+        await ClockCycles(dut.clk, 10)
+        assert any(running_sums(dut)) == (edges_before == 8), edges_before
+        bench.resume()
+    await bench.finish()
+    expected = m.run(codes[: marks[0]])
+    off_restart_on(m)
+    expected += m.run(codes[marks[0] : marks[1]])
+    off_restart_on(m)
+    expected += m.run(codes[marks[1] : marks[2]])
+    m.restart()  # a running channel's
+    expected += m.run(codes[marks[2] :])
+    assert [d.sample for d in expected] == [ends[3], ends[6], ends[7]]
+    assert_dumps_equal(bench.dumps, expected)
+
+
+@cocotb.test()
+async def restart_at_integ_1_changes_nothing(dut):
+    # every period's end is a dump already: a restart inside a period and one with the
+    # sample that ends a period add no dump and lose none
+    bench, codes, ends, m = await restart_bench(dut, 4, integ=1)
+    await bench.pause_at(ends[0] + PERIOD_SAMPLES // 2)
+    await bench.integ_restart()
+    bench.resume()
+    await bench.pause_at(ends[2] - 1)
+    dut.restart.value = 1
+    bench.resume()
+    await RisingEdge(dut.clk)
+    dut.restart.value = 0
+    await bench.finish()
+    expected = m.run(codes)
+    assert [d.epoch for d in expected] == [1, 2, 3, 4]
+    assert [d.sample for d in expected] == ends
+    assert_dumps_equal(bench.dumps, expected)
+
+
+@cocotb.test()
+async def restart_twice_in_a_period_is_once(dut):
+    # two restarts in period 2, the second held for two clocks: one dump at that period's
+    # end and the next three periods later, the dump count stepping by one
+    bench, codes, ends, m = await restart_bench(dut, 5, integ=3)
+    k = ends[0] + PERIOD_SAMPLES // 3
+    await bench.pause_at(k)
+    await bench.integ_restart()
+    bench.resume()
+    await bench.pause_at(k + PERIOD_SAMPLES // 3)
+    dut.restart.value = 1
+    bench.resume()
+    await ClockCycles(dut.clk, 2)
+    dut.restart.value = 0
+    await bench.finish()
+    expected = m.run(codes[:k])
+    m.restart()
+    expected += m.run(codes[k:])
+    assert [d.sample for d in expected] == [ends[1], ends[4]]
+    assert [d.epoch for d in expected] == [1, 2]
+    assert_dumps_equal(bench.dumps, expected)
+
+
+@cocotb.test()
+async def pending_restart_survives_a_disable_and_an_at_once_restart_drops_it(dut):
+    # three periods per dump. A restart in period 1, then a disable and an enable: period 1
+    # still ends the integration. A restart in period 2, then a disable with a restart of
+    # the other kind: nothing ends with period 2, and the next dump is three periods on
+    bench, codes, ends, m = await restart_bench(dut, 4, integ=3)
+    marks = [PERIOD_SAMPLES // 3, PERIOD_SAMPLES // 2, ends[0] + PERIOD_SAMPLES // 3,
+             ends[0] + PERIOD_SAMPLES // 2]  # fmt: skip
+    for k, running in zip(marks, (True, False, True, False), strict=True):
+        await bench.pause_at(k)
+        if running:
+            await bench.integ_restart()
+        else:
+            await bench.set_enable(False)
+            if k == marks[3]:
+                await bench.integ_restart()
+            await bench.set_enable(True)
+        bench.resume()
+    await bench.finish()
+    expected = m.run(codes[: marks[0]])
+    m.restart()
+    expected += m.run(codes[marks[0] : marks[1]])
+    m.enabled = False
+    m.enabled = True
+    expected += m.run(codes[marks[1] : marks[2]])
+    m.restart()
+    expected += m.run(codes[marks[2] : marks[3]])
+    off_restart_on(m)
+    expected += m.run(codes[marks[3] :])
+    assert [d.sample for d in expected] == [ends[0], ends[3]]
+    assert_dumps_equal(bench.dumps, expected)
+
+
 # ---- 1-bit I/Q samples and the data code ----------------------------------------------
 
 

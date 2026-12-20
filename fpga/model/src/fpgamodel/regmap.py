@@ -71,7 +71,9 @@ EVT_FALLING = 1 << 1
 CH_BASE = 0x1000
 CH_STRIDE = 0x100
 N_SLOTS = 32  # channel slots of the map; a build has N_CHANNELS of them
-CH_CTRL = 0x00  # bit0 enable; bits 3:2 the sample input, taken from a write that finds it disabled
+# bit0 enable; bit1 integration restart (write 1, reads 0); bits 3:2 the sample input, taken
+# from a write that finds the channel disabled
+CH_CTRL = 0x00
 CH_START_SAMPLE_LO = 0x01  # global sample count of the first sample accepted after the enable
 CH_START_SAMPLE_HI = 0x02
 CARR_STEP = 0x03
@@ -107,12 +109,14 @@ CH_CODE_LEN = 0x36  # chips per code period, CH_CODE_LEN_MIN to CODE_LEN_MAX; on
 CH_CODE_LEN_MIN = 4
 CODE_WR_DATA_CODE = 0x200  # the CODE_WR_ADDR bit that selects the data code's memory
 CH_CTRL_ENABLE = 1 << 0
+CH_CTRL_INTEG_RESTART = 1 << 1
 CH_CTRL_INPUT_SHIFT = 2
 
 
-def ch_ctrl(enable: bool = True, input: int = 0) -> int:
-    """The CH_CTRL word for an enable bit and a sample input."""
-    return (CH_CTRL_ENABLE if enable else 0) | (input << CH_CTRL_INPUT_SHIFT)
+def ch_ctrl(enable: bool = True, input: int = 0, restart: bool = False) -> int:
+    """The CH_CTRL word for an enable bit, a sample input and the integration restart."""
+    word = (CH_CTRL_ENABLE if enable else 0) | (input << CH_CTRL_INPUT_SHIFT)
+    return word | (CH_CTRL_INTEG_RESTART if restart else 0)
 
 
 def pb_addr(input: int) -> int:
