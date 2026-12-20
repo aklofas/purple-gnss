@@ -12,6 +12,18 @@ LENGTH_CASES = [
     "soft_reset_returns_ch_code_len_to_the_memory_size",
 ]
 
+# two sample inputs, a format bit each, a playback memory each
+INPUT_CASES = [
+    "input_words_read_back_and_reset",
+    "input_select_is_taken_only_from_a_write_that_finds_the_channel_disabled",
+    "input_select_out_of_range_keeps_the_input_and_takes_the_enable",
+    "two_inputs_two_formats_one_start",
+    "the_same_with_the_inputs_exchanged",
+    "a_channel_moves_to_the_other_input_between_two_runs",
+    "playback_rams_have_their_own_cursors",
+    "pin_samples_are_registered_once",
+]
+
 CASES = [
     "id_version_and_constants",
     "unmapped_reads_zero_writes_ignored",
@@ -50,7 +62,6 @@ CASES = [
     "event_stamp_counts_samples_not_clocks",
     "link_status_reads_the_slave_counters",
     "version_and_build_words",
-    "sample_iq_bit_reads_back_and_resets_to_0",
     "dump_block_unused_offsets_read_epoch",
     "measurement_block_at_0x30",
     *LENGTH_CASES,
@@ -59,6 +70,7 @@ CASES = [
     "both_code_memories_load_over_the_bus",
     "soft_reset_in_a_pilot_build",
     "ca_channel_in_the_long_memory_over_the_bus",
+    *INPUT_CASES,
 ]
 
 # with 1,023-chip memories and no data code

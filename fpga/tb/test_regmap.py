@@ -9,8 +9,9 @@ from tb.conftest import FPGA, RTL
 GLOBAL = [
     "ID", "VERSION", "CTRL", "STATUS", "SAMPLE_CNT_LO", "SAMPLE_CNT_HI", "DUMP_PENDING",
     "DUMP_CLEAR", "MEAS_TRIG", "MEAS_PERIOD", "N_CHANNELS", "PLAYBACK_CTRL", "PLAYBACK_LEN",
-    "PB_DEPTH", "MEAS_SEQ", "LINK_STATUS", "PB_ADDR", "PB_DATA", "EVT_CTRL", "EVT_SEQ",
-    "EVT_SAMPLE_LO", "EVT_SAMPLE_HI", "EVT_MISSED", "CODE_LEN_MAX", "N_SUMS", "CODE_EPOCHS",
+    "PB_DEPTH", "MEAS_SEQ", "LINK_STATUS", "PB_ADDR0", "PB_DATA0", "PB_ADDR1", "PB_DATA1",
+    "EVT_CTRL", "EVT_SEQ", "EVT_SAMPLE_LO", "EVT_SAMPLE_HI", "EVT_MISSED", "CODE_LEN_MAX", "N_SUMS",
+    "CODE_EPOCHS", "N_INPUTS", "INPUT_FMT",
 ]  # fmt: skip
 CHANNEL = [
     "CH_CTRL", "CH_START_SAMPLE_LO", "CH_START_SAMPLE_HI", "CARR_STEP", "CODE_STEP", "CARR_PHASE",
@@ -25,8 +26,9 @@ CHANNEL = [
 NOT_OFFSETS = {
     "ID_VALUE", "VERSION_BASE", "VERSION_LATCH", "VERSION_START_SAMPLE", "VERSION_QUAD_LINK",
     "VERSION_EVENT_STAMP", "VERSION_ALL", "CTRL_ENABLE", "CTRL_RESET", "CTRL_SOURCE_PLAYBACK",
-    "CTRL_SAMPLE_IQ", "STATUS_PLL_LOCK", "STATUS_PB_RUNNING", "STATUS_PB_DONE", "EVT_ENABLE",
-    "EVT_FALLING", "CH_BASE", "CH_STRIDE", "DUMP_BURST", "CODE_WR_DATA_CODE", "CH_CODE_LEN_MIN",
+    "STATUS_PLL_LOCK", "STATUS_PB_RUNNING", "STATUS_PB_DONE", "EVT_ENABLE", "EVT_FALLING",
+    "CH_BASE", "CH_STRIDE", "DUMP_BURST", "CODE_WR_DATA_CODE", "CH_CODE_LEN_MIN", "CH_CTRL_ENABLE",
+    "CH_CTRL_INPUT_SHIFT",
 }  # fmt: skip
 
 # the global block is the core's, a channel's block its slot's
@@ -81,7 +83,10 @@ def test_control_bits_and_the_data_code_select_match_regmap():
     assert _bit(r"\bg_enable <= bus_wdata\[(\d+)\]") == R.CTRL_ENABLE
     assert _bit(r"\bsoft_rst <= wr_g && \(g_off == A_CTRL\) && bus_wdata\[(\d+)\]") == R.CTRL_RESET
     assert _bit(r"\bsource <= bus_wdata\[(\d+)\]") == R.CTRL_SOURCE_PLAYBACK
-    assert _bit(r"\bsample_iq <= bus_wdata\[(\d+)\]") == R.CTRL_SAMPLE_IQ
+    # the channel's enable, and the input select above it, two bits in the map
+    assert _bit(r"\ben <= wdata\[(\d+)\]") == R.CH_CTRL_ENABLE
+    assert _bit(r"\binsel <= wdata\[(\d+)\]") == 1 << R.CH_CTRL_INPUT_SHIFT
+    assert _bit(r"!wdata\[(\d+)\]\) insel <=") == 2 << R.CH_CTRL_INPUT_SHIFT
     assert _bit(r"\bevt_enable <= bus_wdata\[(\d+)\]") == R.EVT_ENABLE
     assert _bit(r"\bevt_falling <= bus_wdata\[(\d+)\]") == R.EVT_FALLING
     # the memory select of a code write, where it is latched and where a word is refused

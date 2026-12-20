@@ -144,8 +144,9 @@ as it is on this board (TN-02099, Table 4.4), and the persistence settings of a 
 keep further ones. Whether a board that uses those four for the link after configuration can
 still hand them to a debugger is not decided and has not been tried.
 
-J17 (PMOD0) pins 3 and 4 (D7, D8) are the live sample input: the sign and magnitude of a real
-sample, or with `SAMPLE_IQ` set the signs of the real and imaginary parts (a front end's Q
+J17 (PMOD0) pins 3 and 4 (D7, D8) are the live sample pins of input 0 and pins 7 and 8 (D6,
+D5) those of input 1: the sign and magnitude of a real sample, or for an input whose
+`INPUT_FMT` bit is set the signs of the real and imaginary parts (a front end's Q
 can have the other sense, see the main README). Nothing drives them on the EVN, so they are
 pulled down, and `pin_valid` is tied high, so select the playback source before enabling.
 
@@ -208,8 +209,8 @@ wires and no supply wire between the boards.
    SPI and in this order: `CODE_WR_ADDR` (0x1009) = 0 and the PRN's 32 code words
    (`fpgamodel.quantize.code_bits(pyrx.codes.gps_ca(prn))`, also what `Channel` takes) to
    `CODE_WR_DATA` (0x100A) as two bursts of 16, reading `CODE_WR_ADDR` between them (expect
-   16); `PB_ADDR` (0x0100) = 0 and the 4,500 sample words (`fpgamodel.quantize.pack_words`) to
-   `PB_DATA` (0x0101), then read `PB_ADDR` (expect 4500); both data bursts use a fixed address
+   16); `PB_ADDR0` (0x0100) = 0 and the 4,500 sample words (`fpgamodel.quantize.pack_words`) to
+   `PB_DATA0` (0x0101), then read `PB_ADDR0` (expect 4500); both data bursts use a fixed address
    (command bit 6 = 0), and the read-backs show how many words the link delivered. Then
    `CARR_STEP`, `CODE_STEP`, `CARR_PHASE` = 0, `CODE_PHASE_FRAC`, `CODE_CHIP` (0x1003 to
    0x1007); `CH_CTRL` (0x1000) = 1; `CTRL` = 5 (enable, playback source); `PLAYBACK_LEN` =
@@ -237,7 +238,7 @@ The default build (`./build.sh`, `build/n1/top.bit`) takes the same steps for a 
 with these differences: `CODE_LEN_MAX` (0x0010) reads 10230 and `N_SUMS` (0x0011) reads 8; both
 codes are loaded, the pilot's 320 words from `CODE_WR_ADDR` = 0 and the data code's from
 0x200; the samples are 1-bit I/Q (`fpgamodel.quantize.to_iq_sign` on `pyrx`'s samples of
-`L5_20211226_082401_24MHz_IQ.bin`) and `CTRL` = 0xD selects them; `CODE_STEP_HI` (0x100E) is
+`L5_20211226_082401_24MHz_IQ.bin`) and `INPUT_FMT` (0x0015) = 1 says so; `CODE_STEP_HI` (0x100E) is
 written before `CODE_STEP`; and a dump is a burst of ten words.
 `pilot_dump_read_on_four_lanes_and_on_one` in the same bench file exercises these differences
 in simulation. On the board, with the builds of register map 0x0400, these steps returned the

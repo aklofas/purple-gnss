@@ -1,7 +1,8 @@
 `timescale 1ns/1ps
 // The receiver core: N tracking channels behind a 16-bit-address / 32-bit-data register
-// bus, with the global registers, the sample source mux (front-end pins or the playback
-// RAM), a 48-bit count of the valid samples and an event input stamped with that count. The
+// bus, with the global registers, two sample inputs behind the source mux (front-end pins or
+// the playback RAMs), a 48-bit count of the valid samples and an event input stamped with
+// that count. Each channel takes the samples of one input, and each input has its format. The
 // link_* inputs are the SPI slave's error counters, read back as LINK_STATUS. The register
 // map is documented in
 // fpga/README.md and mirrored by fpgamodel.regmap.
@@ -26,7 +27,8 @@ module rx_core #(
     input  wire        clk,
     input  wire        rst,
     input  wire        pin_valid,
-    input  wire [1:0]  pin_sample,
+    input  wire [1:0]  pin_sample0,
+    input  wire [1:0]  pin_sample1,
     input  wire        pll_lock,
     input  wire        evt_in,
     input  wire [15:0] link_bad_frames,
@@ -61,10 +63,12 @@ module rx_core #(
                       A_DUMP_PENDING = 12'h006, A_DUMP_CLEAR = 12'h007, A_MEAS_TRIG = 12'h008,
                       A_MEAS_PERIOD = 12'h009, A_N_CHANNELS = 12'h00A, A_PLAYBACK_CTRL = 12'h00B,
                       A_PLAYBACK_LEN = 12'h00C, A_PB_DEPTH = 12'h00D, A_MEAS_SEQ = 12'h00E,
-                      A_LINK_STATUS = 12'h00F, A_PB_ADDR = 12'h100, A_PB_DATA = 12'h101,
+                      A_LINK_STATUS = 12'h00F, A_PB_ADDR0 = 12'h100, A_PB_DATA0 = 12'h101,
+                      A_PB_ADDR1 = 12'h110, A_PB_DATA1 = 12'h111,
                       A_EVT_CTRL = 12'h200, A_EVT_SEQ = 12'h201, A_EVT_SAMPLE_LO = 12'h202,
                       A_EVT_SAMPLE_HI = 12'h203, A_EVT_MISSED = 12'h204,
-                      A_CODE_LEN_MAX = 12'h010, A_N_SUMS = 12'h011, A_CODE_EPOCHS = 12'h012;
+                      A_CODE_LEN_MAX = 12'h010, A_N_SUMS = 12'h011, A_CODE_EPOCHS = 12'h012,
+                      A_N_INPUTS = 12'h014, A_INPUT_FMT = 12'h015;
     // a slot's offsets are in ch_slot.v; the core answers the measurement's sample count
     localparam [7:0] C_CODE_WR_DATA = 8'h0A, C_MEAS_SAMPLE_LO = 8'h34, C_MEAS_SAMPLE_HI = 8'h35;
 
@@ -82,36 +86,42 @@ module rx_core #(
     reg soft_rst;
     wire rst_i = rst | soft_rst;
     assign link_clear = soft_rst;
-    reg g_enable, source, sample_iq, evt_enable, evt_falling;
-    reg [31:0] meas_period, pb_len, pb_addr;
+    reg g_enable, source, evt_enable, evt_falling;
+    reg [1:0] input_fmt;  // bit i: input i carries complex samples
+    reg [31:0] meas_period, pb_len, pb_addr0, pb_addr1;
     reg trig_pending;
-    reg pb_start, pb_we;
+    reg pb_start;
+    reg [1:0] pb_we;  // one write lands per clock: the word and its address serve both RAMs
     reg [31:0] pb_wdata;
     reg [PB_AW-1:0] pb_waddr;
     wire pb_running, pb_done, pb_valid;
-    wire [1:0] pb_sample;
+    wire [1:0] pb_sample0, pb_sample1;
 
     always @(posedge clk) begin
         soft_rst <= wr_g && (g_off == A_CTRL) && bus_wdata[1];
         pb_start <= 1'b0;
-        pb_we    <= 1'b0;
+        pb_we    <= 2'b00;
         if (rst_i) begin
-            g_enable <= 1'b0; source <= 1'b0; sample_iq <= 1'b0;
+            g_enable <= 1'b0; source <= 1'b0; input_fmt <= 2'b00;
             evt_enable <= 1'b0; evt_falling <= 1'b0;
-            meas_period <= 32'd0; pb_len <= 32'd0; pb_addr <= 32'd0;
+            meas_period <= 32'd0; pb_len <= 32'd0; pb_addr0 <= 32'd0; pb_addr1 <= 32'd0;
         end else if (wr_g) begin
             case (g_off)
-                A_CTRL: begin
-                    g_enable <= bus_wdata[0]; source <= bus_wdata[2]; sample_iq <= bus_wdata[3];
-                end
+                A_CTRL: begin g_enable <= bus_wdata[0]; source <= bus_wdata[2]; end
+                A_INPUT_FMT: input_fmt <= bus_wdata[1:0];
                 A_MEAS_PERIOD: meas_period <= bus_wdata;
                 A_PLAYBACK_CTRL: pb_start <= bus_wdata[0];
                 A_PLAYBACK_LEN: pb_len <= bus_wdata;
-                A_PB_ADDR: pb_addr <= bus_wdata;
+                A_PB_ADDR0: pb_addr0 <= bus_wdata;
+                A_PB_ADDR1: pb_addr1 <= bus_wdata;
                 A_EVT_CTRL: begin evt_enable <= bus_wdata[0]; evt_falling <= bus_wdata[1]; end
-                A_PB_DATA: if (pb_addr < PB_DEPTH / 16) begin  // past the RAM: dropped
-                    pb_we <= 1'b1; pb_wdata <= bus_wdata; pb_waddr <= pb_addr[PB_AW-1:0];
-                    pb_addr <= pb_addr + 32'd1;
+                A_PB_DATA0: if (pb_addr0 < PB_DEPTH / 16) begin  // past the RAM: dropped
+                    pb_we <= 2'b01; pb_wdata <= bus_wdata; pb_waddr <= pb_addr0[PB_AW-1:0];
+                    pb_addr0 <= pb_addr0 + 32'd1;
+                end
+                A_PB_DATA1: if (pb_addr1 < PB_DEPTH / 16) begin
+                    pb_we <= 2'b10; pb_wdata <= bus_wdata; pb_waddr <= pb_addr1[PB_AW-1:0];
+                    pb_addr1 <= pb_addr1 + 32'd1;
                 end
                 default: ;
             endcase
@@ -122,12 +132,23 @@ module rx_core #(
         .clk(clk), .rst(rst_i),
         .wr_we(pb_we), .wr_addr(pb_waddr), .wr_data(pb_wdata),
         .start(pb_start), .len(pb_len),
-        .out_valid(pb_valid), .out_sample(pb_sample), .running(pb_running), .done(pb_done)
+        .out_valid(pb_valid), .out_sample0(pb_sample0), .out_sample1(pb_sample1),
+        .running(pb_running), .done(pb_done)
     );
 
     // ---- sample source and count ---------------------------------------------------------
-    wire       src_valid  = g_enable && (source ? pb_valid : pin_valid);
-    wire [1:0] src_sample = source ? pb_sample : pin_sample;
+    // the pins pass one register here, so that one flip-flop samples each pin and every
+    // channel sees its value: a sample on the pins is counted, and taken, a clock later
+    reg       pin_valid_r;
+    reg [1:0] pin_sample0_r, pin_sample1_r;
+    always @(posedge clk) begin
+        pin_valid_r   <= pin_valid;
+        pin_sample0_r <= pin_sample0;
+        pin_sample1_r <= pin_sample1;
+    end
+    wire       src_valid   = g_enable && (source ? pb_valid : pin_valid_r);
+    wire [1:0] src_sample0 = source ? pb_sample0 : pin_sample0_r;
+    wire [1:0] src_sample1 = source ? pb_sample1 : pin_sample1_r;
     reg [47:0] sample_cnt;
     always @(posedge clk) begin
         if (rst_i) sample_cnt <= 48'd0;
@@ -191,7 +212,8 @@ module rx_core #(
             .clk(clk), .rst(rst_i),
             .sel(wr_c && (ch_k == k)), .off(ch_off), .wdata(bus_wdata),
             .dump_clear(wr_g && (g_off == A_DUMP_CLEAR) && bus_wdata[k]),
-            .sample_valid(src_valid), .sample(src_sample), .sample_iq(sample_iq),
+            .sample_valid(src_valid), .sample0(src_sample0), .sample1(src_sample1),
+            .input_fmt(input_fmt),
             .sample_cnt(sample_cnt), .meas_strobe(meas_strobe),
             .code_wsel(code_wsel_r), .code_waddr(code_waddr_r), .code_wdata(code_wdata_r),
             .code_addr(slot_code_addr[k*10 +: 10]),
@@ -211,7 +233,7 @@ module rx_core #(
                 case (g_off)
                     A_ID: bus_rdata <= ID_VALUE;
                     A_VERSION: bus_rdata <= VERSION;
-                    A_CTRL: bus_rdata <= {28'd0, sample_iq, source, 1'b0, g_enable};
+                    A_CTRL: bus_rdata <= {29'd0, source, 1'b0, g_enable};
                     A_STATUS: bus_rdata <= {29'd0, pb_done, pb_running, pll_lock};
                     A_SAMPLE_CNT_LO: bus_rdata <= sample_cnt[31:0];
                     A_SAMPLE_CNT_HI: bus_rdata <= {16'd0, sample_cnt[47:32]};
@@ -222,7 +244,8 @@ module rx_core #(
                     A_PB_DEPTH: bus_rdata <= PB_DEPTH;
                     A_MEAS_SEQ: bus_rdata <= meas_seq;
                     A_LINK_STATUS: bus_rdata <= {link_underruns, link_overruns, link_bad_frames};
-                    A_PB_ADDR: bus_rdata <= pb_addr;
+                    A_PB_ADDR0: bus_rdata <= pb_addr0;
+                    A_PB_ADDR1: bus_rdata <= pb_addr1;
                     A_EVT_CTRL: bus_rdata <= {30'd0, evt_falling, evt_enable};
                     A_EVT_SEQ: bus_rdata <= evt_seq;
                     A_EVT_SAMPLE_LO: bus_rdata <= evt_stamp[31:0];
@@ -231,6 +254,8 @@ module rx_core #(
                     A_CODE_LEN_MAX: bus_rdata <= CODE_LEN;
                     A_N_SUMS: bus_rdata <= N_SUMS;
                     A_CODE_EPOCHS: bus_rdata <= 32'd1;  // an epoch is a whole code period
+                    A_N_INPUTS: bus_rdata <= 32'd2;
+                    A_INPUT_FMT: bus_rdata <= {30'd0, input_fmt};
                     default: ;
                 endcase
             end else if (ch_valid) begin

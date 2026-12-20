@@ -38,7 +38,7 @@ at the master. LUT4 counts move by a few percent from one version of the tools t
 and with an unrelated small change (each build's `report.txt` names the versions); the
 flip-flop and EBR counts do not.
 
-The playback RAM takes 18 of each build's EBR: a 32-bit word only fits the block's 512 × 36 geometry,
+Each of the two playback RAMs takes 18 EBR (the builds in the table had one): a 32-bit word only fits the block's 512 × 36 geometry,
 so 9,216 words need 18 blocks (packing 18 samples into 36-bit words would hold 165,888 samples
 in the same 18 blocks; 16 blocks hold 131,072 samples as 32-bit words). Each L1 C/A channel adds about 1,360 LUT4, 925
 flip-flops and one EBR (its code), several times the correlator alone: the per-channel control and measurement
@@ -96,10 +96,11 @@ The whole `fpga` run takes about fifteen minutes; the two channel cases on
 
 ## Sample encoding and channel arithmetic
 
-A sample is two bits, in one of two formats chosen at run time for every channel (`CTRL`
-bit 3, `SAMPLE_IQ`):
+The core has two sample inputs (`N_INPUTS`), and each channel takes the samples of the one
+its `CH_CTRL` names. A sample is two bits, in one of two formats chosen at run time for each
+input (`INPUT_FMT`, bit i for input i):
 
-| `SAMPLE_IQ` | Bit 1 | Bit 0 | Sample value |
+| `INPUT_FMT` bit | Bit 1 | Bit 0 | Sample value |
 |---|---|---|---|
 | 0 | sign: set means negative | magnitude: set means 3, clear 1 | real, ±1 or ±3, the MAX2771's 2-bit output |
 | 1 | the real part is negative | the imaginary part is negative | complex, each part ±1 |
@@ -112,7 +113,14 @@ samples, and a board turns the pin at the top level. With the other sense a chan
 conjugate signal, which turns at minus its Doppler: in a second of the recording the 1 ms
 prompts are 9.3 dB (GPS L5) and 10.5 dB (Galileo E5a) down and the pilot loop below coasts on
 nearly every 20 ms sum (49 and 48 of 50; `fpga/model/tests/test_pilot_loop.py`). Samples count
-only while valid, so a channel fed from the playback RAM freezes when the RAM ends.
+only while valid, so a channel fed from a playback RAM freezes when the run ends.
+
+One valid serves both inputs: their samples come in pairs, on the pins and from the two
+playback RAMs, which play together. The pins of both inputs and the valid pass one register
+in the core before the source select, so that one flip-flop samples each pin and every
+channel sees its value. A sample on the pins is therefore counted, and taken in by the
+channels, one clock after the edge that sampled the pins; `SAMPLE_CNT`, the measurement
+strobe and the event stamp count the registered samples, the ones the channels see.
 
 Real samples need a nonzero IF. At zero IF a real stream holds one projection of the signal
 only, so at some carrier phases a component is absent from the samples altogether: a pilot,
@@ -191,8 +199,8 @@ Global block at `0x0000`:
 | Offset | Name | Access | Notes |
 |---|---|---|---|
 | 0x00 | `ID` | R | `0x50474E53` |
-| 0x01 | `VERSION` | R | `0x000F0500`: bits 15:0 = `0x0500`, the register map's version (`0x0400` had one code length for all channels of a build, read at 0x10 as `CODE_LEN`; `0x0300` had six sums in every build, the dump burst's closing `EPOCH` fixed at 0x16, the measurement latch at 0x18, real samples only and a code write address that wrapped at the code's length; `0x0200` an oversampled single-lane SPI slave whose command bytes carried no signature, a code NCO limited to a quarter chip per sample, one code period per dump and no `CH_START_SAMPLE`); bit 16 = measurement latch, bit 17 = `CH_START_SAMPLE`, bit 18 = SCK-clocked slave with a four-lane data phase, bit 19 = event stamp |
-| 0x02 | `CTRL` | RW | bit0 global enable, bit1 soft reset (self-clearing, resets everything but the RAM contents: playback samples and code chips; the other bits of the write that sets it are cleared with the rest, as is a write on the bus clock right after it, so write the mode again afterwards), bit2 source (0 pins, 1 playback), bit3 `SAMPLE_IQ` (0 real samples, 1 complex, see above; reset 0; write it while the channels are disabled: a change while one runs corrupts that dump, and since a disabled channel keeps its partial sums, discard each channel's first dump after a change) |
+| 0x01 | `VERSION` | R | `0x000F0500`: bits 15:0 = `0x0500`, the register map's version (`0x0400` had one code length for all channels of a build, read at 0x10 as `CODE_LEN`, and one sample input with its format in `CTRL` bit 3 and its playback RAM at 0x100; `0x0300` had six sums in every build, the dump burst's closing `EPOCH` fixed at 0x16, the measurement latch at 0x18, real samples only and a code write address that wrapped at the code's length; `0x0200` an oversampled single-lane SPI slave whose command bytes carried no signature, a code NCO limited to a quarter chip per sample, one code period per dump and no `CH_START_SAMPLE`); bit 16 = measurement latch, bit 17 = `CH_START_SAMPLE`, bit 18 = SCK-clocked slave with a four-lane data phase, bit 19 = event stamp |
+| 0x02 | `CTRL` | RW | bit0 global enable, bit1 soft reset (self-clearing, resets everything but the RAM contents: playback samples and code chips; the other bits of the write that sets it are cleared with the rest, as is a write on the bus clock right after it, so write the mode again afterwards), bit2 source of both inputs (0 pins, 1 playback); bit 3 reads 0 and is ignored (the sample format is `INPUT_FMT`) |
 | 0x03 | `STATUS` | R | bit0 pll_lock, bit1 playback running, bit2 playback done |
 | 0x04 | `SAMPLE_CNT_LO` | R | valid samples since reset, counted while `CTRL` bit 0 is set; live |
 | 0x05 | `SAMPLE_CNT_HI` | R | bits 47:32 of the same count, live: for a coherent 48-bit value use `MEAS_SAMPLE_LO/HI` after a `MEAS_TRIG`, or read `LO`, `HI`, `LO` and retry when `LO` wrapped |
@@ -201,16 +209,20 @@ Global block at `0x0000`:
 | 0x08 | `MEAS_TRIG` | W | write 1: measurement strobe on the next valid sample after the write; a write on the clock of a periodic strobe gets its own strobe one valid sample later |
 | 0x09 | `MEAS_PERIOD` | RW | valid samples between periodic strobes, counted from the write: `MEAS_PERIOD` valid samples pass after it without a periodic strobe and the next one is latched (its `MEAS_SAMPLE` is the sample count after the write plus `MEAS_PERIOD`); 0 = off |
 | 0x0A | `N_CHANNELS` | R | |
-| 0x0B | `PLAYBACK_CTRL` | W | bit0 start, one-shot from sample 0 |
+| 0x0B | `PLAYBACK_CTRL` | W | bit0 start, one-shot from sample 0 of both playback RAMs |
 | 0x0C | `PLAYBACK_LEN` | RW | samples to play; a run plays at most `PB_DEPTH` of them, and the register reads back what was written, not the clamped length. 0 is done at once, and 0 is its reset value |
-| 0x0D | `PB_DEPTH` | R | playback RAM size in samples |
+| 0x0D | `PB_DEPTH` | R | size of each playback RAM in samples |
 | 0x0E | `MEAS_SEQ` | R | measurement strobes since reset; read it before and after a channel's `MEAS_*` words and read again if it changed |
 | 0x0F | `LINK_STATUS` | R | the SPI slave's error counters; each counts frames and saturates (at 0xFFFF, 0xFF and 0xFF). Bits 15:0: frames rejected for a command byte without the signature. Bits 23:16: frames in which a request found no room on its way to the fabric side, a write word or a frame's command and address, a read's included (only a stalled fabric clock does this; from the first request refused, the rest of the frame is dropped too). Bits 31:24: read frames in which a word was due and had not arrived (the frame returns zeros from that word on); the slave takes the next word at the last bit of the one it is sending, so a frame can count here for a word the master did not go on to clock out. A soft reset zeroes all three, on the fabric side: an event still on its way across from the SCK side when the reset is written counts after it |
 | 0x10 | `CODE_LEN_MAX` | R | chips of code memory per code, the largest `CH_CODE_LEN` a channel takes: 1023 or 10230 |
 | 0x11 | `N_SUMS` | R | correlator sums per dump: 6, or 8 in a build with the data code |
 | 0x12 | `CODE_EPOCHS` | R | epochs per code period: 1 in every build so far. An epoch is `CH_CODE_LEN` / `CODE_EPOCHS` chips, `CH_INTEG` counts epochs per dump and `EPOCH` counts dumps, so a build for a code that is dumped several times per period needs no other map |
-| 0x100 | `PB_ADDR` | RW | playback word index; a `PB_DATA` write at or past the end (`PB_DEPTH` / 16 words) is dropped and leaves it there |
-| 0x101 | `PB_DATA` | W | 16 samples, bits [2i+1:2i] = sample 16·addr+i; auto-increments `PB_ADDR`; burst it with a fixed address (command bit 6 = 0) |
+| 0x14 | `N_INPUTS` | R | sample inputs: 2 |
+| 0x15 | `INPUT_FMT` | RW | bit i: the format of input i's samples (0 real, 1 complex, see above; reset 0; write it while the channels on that input are disabled: a change while one runs corrupts that dump, and since a disabled channel keeps its partial sums, discard the first dump of each of them after a change) |
+| 0x100 | `PB_ADDR0` | RW | word index into input 0's playback RAM; a `PB_DATA0` write at or past the end (`PB_DEPTH` / 16 words) is dropped and leaves it there |
+| 0x101 | `PB_DATA0` | W | 16 samples of input 0, bits [2i+1:2i] = sample 16·addr+i; auto-increments `PB_ADDR0`; burst it with a fixed address (command bit 6 = 0) |
+| 0x110 | `PB_ADDR1` | RW | the same for input 1's playback RAM, with its own index |
+| 0x111 | `PB_DATA1` | W | 16 samples of input 1, as `PB_DATA0`; auto-increments `PB_ADDR1` |
 | 0x200 | `EVT_CTRL` | RW | event stamp: bit0 enable, bit1 edge (0 rising, 1 falling) |
 | 0x201 | `EVT_SEQ` | R | events stamped since reset |
 | 0x202, 0x203 | `EVT_SAMPLE_LO/HI` | R | the 48-bit sample count at the latest event, the count `MEAS_SAMPLE` uses |
@@ -220,7 +232,7 @@ Channel k at `0x1000 + k·0x100` (up to 16 channels):
 
 | Offset | Name | Access | Notes |
 |---|---|---|---|
-| 0x00 | `CH_CTRL` | RW | bit0 enable |
+| 0x00 | `CH_CTRL` | RW | bit0 enable; bits 3:2 the sample input the channel takes, 0 or 1 (reset 0). The input is taken from a write that finds the channel disabled, so the write that enables a channel can name its input; a write to an enabled channel, the one that disables it included, leaves the input as it is, and so does a 2 or a 3, whose enable bit is taken all the same |
 | 0x01, 0x02 | `CH_START_SAMPLE_LO/HI` | R | the 48-bit sample count of the first sample the channel accepted after its latest enable (the n0 of the carrier-phase formula below). 0 after a reset; a disabled channel keeps its last value, and so does an enabled one until it accepts its first sample |
 | 0x03 | `CARR_STEP` | W | carrier NCO step, cycles per sample × 2^32; staged until `CODE_STEP` is written |
 | 0x04 | `CODE_STEP` | W | bits 31:0 of the code NCO step, chips per sample × 2^34; its write commits `CARR_STEP`, `CODE_STEP_HI` and itself together, and they take effect at the end of the code period, or at once while disabled and in the seven clocks after the enable is written |
@@ -304,7 +316,8 @@ The event stamp ties an outside edge to the sample count: an IMU's data-ready li
 per second, on the bench a timer output of the MCU. The `evt_in` pin passes a two-flop
 synchronizer, and the chosen edge latches the sample count as it stands two to three clocks
 after the pin changed, depending on where in a clock period it did: the index of the sample
-going in on that clock, or of the next one to come when none is. A pulse must last longer than
+going in on that clock, or of the next one to come when none is. With the pins as the source
+that sample was on them a clock earlier, one to two clocks after the event pin changed. A pulse must last longer than
 a fabric clock period to be seen. `EVT_SEQ` counts the stamps. Read `EVT_SEQ`, the two sample
 words and `EVT_SEQ` again, and read again when it changed: that check is what keeps a read
 whole, since a stamp can be replaced 16 samples after it was taken. An edge that comes before

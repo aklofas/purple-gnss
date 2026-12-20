@@ -17,7 +17,8 @@ module rx_spi #(
     output wire [3:0] spi_io_o,
     output wire [3:0] spi_io_oe,
     input  wire       pin_valid,
-    input  wire [1:0] pin_sample,
+    input  wire [1:0] pin_sample0,
+    input  wire [1:0] pin_sample1,
     input  wire       pll_lock,
     input  wire       evt_in,
     output wire       dump_irq
@@ -43,7 +44,8 @@ module rx_spi #(
         .DATA_CODE(DATA_CODE)
     ) core (
         .clk(clk), .rst(rst),
-        .pin_valid(pin_valid), .pin_sample(pin_sample), .pll_lock(pll_lock), .evt_in(evt_in),
+        .pin_valid(pin_valid), .pin_sample0(pin_sample0), .pin_sample1(pin_sample1),
+        .pll_lock(pll_lock), .evt_in(evt_in),
         .link_bad_frames(bad_frames), .link_overruns(overruns), .link_underruns(underruns),
         .bus_addr(bus_addr), .bus_wdata(bus_wdata), .bus_we(bus_we), .bus_re(bus_re),
         .bus_rdata(bus_rdata), .link_clear(link_clear), .dump_irq(dump_irq)

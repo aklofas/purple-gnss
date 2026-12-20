@@ -311,10 +311,11 @@ async def load_code(
         await write_code_words(bus, k, R.CODE_WR_DATA_CODE, code_bits(data_chips))
 
 
-async def load_playback(bus: RegAccess, codes: np.ndarray) -> None:
-    await bus.write(R.PB_ADDR, 0)
+async def load_playback(bus: RegAccess, codes: np.ndarray, input: int = 0) -> None:
+    """Write samples into an input's playback memory from its first word on."""
+    await bus.write(R.pb_addr(input), 0)
     for word in pack_words(codes):
-        await bus.write(R.PB_DATA, int(word))
+        await bus.write(R.pb_data(input), int(word))
 
 
 async def configure_channel(bus: RegAccess, k: int, carr_step: int, code_step: int,
@@ -329,9 +330,10 @@ async def configure_channel(bus: RegAccess, k: int, carr_step: int, code_step: i
     await bus.write(R.ch(k, R.SPACING_Q), spacing_q)
 
 
-async def enable_channel(bus: RegAccess, k: int, on: bool = True) -> None:
-    """Write the channel's enable bit; it takes effect eight clocks later."""
-    await bus.write(R.ch(k, R.CH_CTRL), int(on))
+async def enable_channel(bus: RegAccess, k: int, on: bool = True, input: int = 0) -> None:
+    """Write the channel's enable bit, with its sample input (taken if the write finds the
+    channel disabled); the enable takes effect eight clocks later."""
+    await bus.write(R.ch(k, R.CH_CTRL), R.ch_ctrl(on, input))
     await ClockCycles(bus.dut.clk, 10)
 
 
@@ -347,13 +349,15 @@ async def program_channel(
     integ: int | None = None,
     enable: bool = True,
     code_len: int | None = None,
+    input: int = 0,
 ) -> None:
     """Program channel k, the way every bench does unless the order of the writes is what
     it tests: the code's length when given (first: it zeroes the code phase), the code
     words (and the data code's) into their memories, the step words (carrier, code), the
     phase words (carrier phase, code fraction, quarter-chip index), the spacing, the
-    integration length when given, and the enable. `code_words` None leaves the code
-    memories as they are."""
+    integration length when given, and the enable with the sample input (the input alone
+    when the channel is left disabled). `code_words` None leaves the code memories as they
+    are."""
     if code_len is not None:
         await bus.write(R.ch(k, R.CH_CODE_LEN), code_len)
     if code_words is not None:
@@ -364,7 +368,9 @@ async def program_channel(
     if integ is not None:
         await bus.write(R.ch(k, R.CH_INTEG), integ)
     if enable:
-        await enable_channel(bus, k)
+        await enable_channel(bus, k, input=input)
+    else:
+        await bus.write(R.ch(k, R.CH_CTRL), R.ch_ctrl(False, input))
 
 
 async def start_playback(bus: RegAccess, n_samples: int) -> None:

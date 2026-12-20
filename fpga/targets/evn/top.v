@@ -25,8 +25,10 @@ module top #(
     inout  wire [3:0] spi_io,             // lane 0 MOSI, lane 1 MISO of a single-lane master
     output wire       dump_irq,
     input  wire       evt_in,
-    input  wire       sample_sign,
+    input  wire       sample_sign,        // input 0
     input  wire       sample_mag,
+    input  wire       sample1_sign,       // input 1
+    input  wire       sample1_mag,
     output wire [4:0] led_n
 );
     // ---- clocks -------------------------------------------------------------------------
@@ -94,7 +96,8 @@ module top #(
         .clk(clk), .rst(rst),
         .spi_sck(spi_sck), .spi_cs_n(spi_cs_n),
         .spi_io_i(spi_io), .spi_io_o(spi_io_o), .spi_io_oe(spi_io_oe),
-        .pin_valid(1'b1), .pin_sample({sample_sign, sample_mag}),
+        .pin_valid(1'b1), .pin_sample0({sample_sign, sample_mag}),
+        .pin_sample1({sample1_sign, sample1_mag}),
         .pll_lock(lock_q[1]), .evt_in(evt_in), .dump_irq(dump_irq)
     );
 
