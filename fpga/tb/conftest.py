@@ -41,16 +41,15 @@ needs_pilot_captures = pytest.mark.needs_captures(PILOT_RECORDING)  # on the L5 
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_setup(item):
-    # before any fixture: a build is not worth making for a case that cannot run
-    marker = item.get_closest_marker("needs_captures")
-    if marker is None:
-        return
-    recording = marker.args[0] if marker.args else RECORDING
-    if not (CAPTURES and (Path(CAPTURES) / recording).is_file()):
-        reason = f"PYRX_CAPTURES does not name the directory holding the recording {recording}"
-        if os.environ.get("PYRX_REQUIRE_CAPTURES"):
-            pytest.fail(f"{reason} (PYRX_REQUIRE_CAPTURES is set)")
-        pytest.skip(reason)
+    # before any fixture: a build is not worth making for a case that cannot run. A case can
+    # carry the marker once per recording it needs
+    for marker in item.iter_markers("needs_captures"):
+        recording = marker.args[0] if marker.args else RECORDING
+        if not (CAPTURES and (Path(CAPTURES) / recording).is_file()):
+            reason = f"PYRX_CAPTURES does not name the directory holding the recording {recording}"
+            if os.environ.get("PYRX_REQUIRE_CAPTURES"):
+                pytest.fail(f"{reason} (PYRX_REQUIRE_CAPTURES is set)")
+            pytest.skip(reason)
 
 _built: dict[Path, Runner] = {}
 BUILT_FROM = "built-from"  # in a build directory: the digest of the sources it was built from

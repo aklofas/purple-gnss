@@ -1,6 +1,6 @@
 import pytest
 
-from tb.conftest import SMALL, run_scheduled, schedule
+from tb.conftest import SMALL, needs_captures, needs_pilot_captures, run_scheduled, schedule
 
 # the code's length per channel
 LENGTH_CASES = [
@@ -84,11 +84,18 @@ SMALL_CASES = [
     *LENGTH_CASES,
 ]
 
+# the L1 recording on one input and the L5 band recording on the other, three channels
+both_recordings = [needs_captures, needs_pilot_captures]
+RECORDING_CASES = [
+    pytest.param("recording_l1_on_input_0_l5_and_e5a_on_input_1", marks=both_recordings),
+    pytest.param("recording_inputs_exchanged", marks=both_recordings),
+]
+
 # build name: (top level, parameters, cases)
 BUILDS = {
     "n2": ("rx_core", {"N_CHANNELS": 2}, CASES),  # the board's playback RAM depth
     "small": ("rx_core", {"N_CHANNELS": 2, **SMALL}, SMALL_CASES),
-    "n3": ("rx_core", {"N_CHANNELS": 3}, ["pilot_channels_share_the_code_write_path"]),
+    "n3": ("rx_core", {"N_CHANNELS": 3}, ["pilot_channels_share_the_code_write_path", *RECORDING_CASES]),
     "n12": ("rx_core", {"N_CHANNELS": 12}, ["last_channel_tracks_like_the_first"]),
     # the map's ceiling, four channel-index bits: channel 15 is decoded and read back
     "n16": ("rx_core", {"N_CHANNELS": 16}, ["last_channel_tracks_like_the_first"]),
