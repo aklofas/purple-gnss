@@ -70,6 +70,7 @@ EVT_FALLING = 1 << 1
 # channel block
 CH_BASE = 0x1000
 CH_STRIDE = 0x100
+N_SLOTS = 32  # channel slots of the map; a build has N_CHANNELS of them
 CH_CTRL = 0x00  # bit0 enable; bits 3:2 the sample input, taken from a write that finds it disabled
 CH_START_SAMPLE_LO = 0x01  # global sample count of the first sample accepted after the enable
 CH_START_SAMPLE_HI = 0x02

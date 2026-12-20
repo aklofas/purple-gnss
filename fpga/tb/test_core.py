@@ -115,8 +115,14 @@ BUILDS = {
     "small": ("rx_core", {"N_CHANNELS": 2, **SMALL}, SMALL_CASES),
     "n3": ("rx_core", {"N_CHANNELS": 3}, N3_CASES),
     "n12": ("rx_core", {"N_CHANNELS": 12}, ["last_channel_tracks_like_the_first"]),
-    # the map's ceiling, four channel-index bits: channel 15 is decoded and read back
+    # the last slot of the map's first half: channel 15 is decoded and read back
     "n16": ("rx_core", {"N_CHANNELS": 16}, ALL_SLOTS),
+    # two slots of the second half, at 0x2000 and 0x2100
+    "n18": (
+        "rx_core",
+        {"N_CHANNELS": 18, **SMALL},
+        ["slots_16_and_17_are_decoded_and_track"],
+    ),
     # a memory of exactly 2^CODE_AW chips: its size does not fit the chip index
     "len1024": (
         "rx_core",

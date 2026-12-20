@@ -9,8 +9,8 @@ N=${1:-1}
 KIND=${2:-}
 # checked before anything is removed: the count names the output directory
 case "$N" in
-    [1-9]|1[0-6]) ;;
-    *) echo "channel count '$N' is not a number from 1 to 16" >&2; exit 1 ;;
+    [1-9]|[12][0-9]|3[0-2]) ;;
+    *) echo "channel count '$N' is not a number from 1 to 32" >&2; exit 1 ;;
 esac
 case "$KIND" in
     "") OUT=build/n$N; PARAMS="" ;;

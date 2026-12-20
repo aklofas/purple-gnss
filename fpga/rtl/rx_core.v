@@ -8,7 +8,7 @@
 // fpga/README.md and mirrored by fpgamodel.regmap.
 //
 // Bus: a write lands on the clock edge where bus_we is high; a read presents bus_rdata on
-// the edge after bus_re. Unmapped addresses read zero and ignore writes. Up to 16 channels
+// the edge after bus_re. Unmapped addresses read zero and ignore writes. Up to 32 channels
 // at 0x1000 + k * 0x100.
 // Every channel is built alike: a code memory of CODE_LEN chips and, with DATA_CODE = 1, a
 // second code with its two prompt sums; each channel's code has its own length, up to the
@@ -47,10 +47,10 @@ module rx_core #(
     localparam [31:0] VERSION  = 32'h000F0500;  // map 5.0; bits 16 to 19: measurement latch,
                                                 // CH_START_SAMPLE, quad SPI link, event stamp
     localparam N_SUMS     = (DATA_CODE != 0) ? 8 : 6;  // correlator sums per dump
-    // the map has 16 channel slots, and CODE_WR_ADDR addresses 512 words of a code
+    // the map has 32 channel slots, and CODE_WR_ADDR addresses 512 words of a code
     generate
-        if (N_CHANNELS > 16) begin : g_n_channels_guard
-            $error("N_CHANNELS above 16 is not supported: the map has 16 channel slots");
+        if (N_CHANNELS > 32) begin : g_n_channels_guard
+            $error("N_CHANNELS above 32 is not supported: the map has 32 channel slots");
         end
         if (CODE_LEN > 16384) begin : g_code_len_guard
             $error("CODE_LEN above 16384 is not supported: CODE_WR_ADDR addresses 512 words");
@@ -74,11 +74,12 @@ module rx_core #(
 
     // ---- decode ----------------------------------------------------------------------
     wire        glob     = bus_addr[15:12] == 4'h0;
-    wire        chsel    = bus_addr[15:12] == 4'h1;
-    wire [3:0]  ch_k     = bus_addr[11:8];
+    // 32 slots of 0x100 words: 0 to 15 at 0x1000 to 0x1FFF, 16 to 31 at 0x2000 to 0x2FFF
+    wire        chsel    = (bus_addr[15:12] == 4'h1) || (bus_addr[15:12] == 4'h2);
+    wire [4:0]  ch_k     = {bus_addr[13], bus_addr[11:8]};
     wire [7:0]  ch_off   = bus_addr[7:0];
     wire [11:0] g_off    = bus_addr[11:0];
-    wire        ch_valid = chsel && ({28'd0, ch_k} < N_CHANNELS);
+    wire        ch_valid = chsel && ({27'd0, ch_k} < N_CHANNELS);
     wire        wr_g     = bus_we && glob;
     wire        wr_c     = bus_we && ch_valid;
     // DUMP_ACK[k] at A_DUMP_ACK + k, 32 words: a slot the build lacks takes none
@@ -196,7 +197,7 @@ module rx_core #(
     // one write lands per clock, so the code word and its address are shared by all slots
     wire [10*N_CHANNELS-1:0] slot_code_addr;
     wire [32*N_CHANNELS-1:0] slot_rdata;
-    wire [N_CHANNELS-1:0]    pending_vec;
+    wire [31:0]              pending_vec;  // bit k = slot k; 0 for a slot the build lacks
     reg [31:0] code_wdata_r;
     reg [CODE_AW-6:0] code_waddr_r;
     reg        code_wsel_r;
@@ -223,6 +224,9 @@ module rx_core #(
         );
     end endgenerate
 
+    generate if (N_CHANNELS < 32) begin : g_no_slot
+        assign pending_vec[31:N_CHANNELS] = {(32-N_CHANNELS){1'b0}};
+    end endgenerate
     assign dump_irq = |pending_vec;
 
     // ---- readback ---------------------------------------------------------------------------
@@ -239,7 +243,7 @@ module rx_core #(
                     A_STATUS: bus_rdata <= {29'd0, pb_done, pb_running, pll_lock};
                     A_SAMPLE_CNT_LO: bus_rdata <= sample_cnt[31:0];
                     A_SAMPLE_CNT_HI: bus_rdata <= {16'd0, sample_cnt[47:32]};
-                    A_DUMP_PENDING: bus_rdata <= {{(32-N_CHANNELS){1'b0}}, pending_vec};
+                    A_DUMP_PENDING: bus_rdata <= pending_vec;
                     A_MEAS_PERIOD: bus_rdata <= meas_period;
                     A_N_CHANNELS: bus_rdata <= N_CHANNELS;
                     A_PLAYBACK_LEN: bus_rdata <= pb_len;

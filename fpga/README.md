@@ -132,8 +132,8 @@ second one for a data component's code, as a signal tracked on its pilot needs (
 Galileo E5a), and takes a shorter code by its `CH_CODE_LEN` (1,023 for L1 C/A). With
 `CODE_LEN` = 1023 and `DATA_CODE` = 0 the channels hold an L1 C/A code and nothing more
 (`build.sh N ca`). The sample format does not depend on the build. The core does not elaborate with more
-than 16 channels (the map's slots) or with a code longer than 16,384 chips (the 512 words
-`CODE_WR_ADDR` addresses), and `targets/evn/build.sh` takes a channel count from 1 to 16.
+than 32 channels (the map's slots) or with a code longer than 16,384 chips (the 512 words
+`CODE_WR_ADDR` addresses), and `targets/evn/build.sh` takes a channel count from 1 to 32.
 
 Per sample, a channel (`rtl/channel.v`, `fpgamodel.channel.Channel`) does the following, all
 in integers; the model's `step` method is the definition and the cocotb benches hold the RTL to
@@ -228,7 +228,7 @@ Global block at `0x0000`:
 | 0x202, 0x203 | `EVT_SAMPLE_LO/HI` | R | the 48-bit sample count at the latest event, the count `MEAS_SAMPLE` uses |
 | 0x204 | `EVT_MISSED` | R | events dropped because they came before 16 samples had passed since the last stamp (32 bits; wraps to 0) |
 
-Channel k at `0x1000 + k·0x100` (up to 16 channels):
+Channel k at `0x1000 + k·0x100` (up to 32 channels):
 
 | Offset | Name | Access | Notes |
 |---|---|---|---|
