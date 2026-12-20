@@ -1,6 +1,6 @@
 import pytest
 
-from tb.conftest import RTL, build, run_cocotb
+from tb.conftest import PILOT, run_scheduled, schedule
 
 CASES = [
     "id_version_and_constants",
@@ -57,41 +57,17 @@ PILOT_CASES = [
     "soft_reset_in_a_pilot_build",
 ]
 
-
-SOURCES = [RTL / "channel.v", RTL / "ch_slot.v", RTL / "playback.v", RTL / "event_stamp.v", RTL / "rx_core.v"]  # fmt: skip
-
-
-@pytest.fixture(scope="module")
-def core_build():
-    return build("rx_core", SOURCES, {"N_CHANNELS": 2})  # the board's playback RAM depth
-
-
-@pytest.fixture(scope="module")
-def pilot_core_build():
-    return build("rx_core", SOURCES, {"N_CHANNELS": 1, "CODE_LEN": 10230, "DATA_CODE": 1})
-
-
-@pytest.mark.parametrize("case", CASES)
-def test_core(core_build, case):
-    run_cocotb(core_build, "rx_core", "tb.cocotb_core", case)
-
-
-@pytest.mark.parametrize("case", PILOT_CASES)
-def test_pilot_core(pilot_core_build, case):
-    run_cocotb(pilot_core_build, "rx_core", "tb.cocotb_core", case)
-
-
-def test_pilot_core_3_channels():
-    runner = build("rx_core", SOURCES, {"N_CHANNELS": 3, "CODE_LEN": 10230, "DATA_CODE": 1})
-    run_cocotb(runner, "rx_core", "tb.cocotb_core", "pilot_channels_share_the_code_write_path")
-
-
-def test_core_12_channels():
-    runner = build("rx_core", SOURCES, {"N_CHANNELS": 12})
-    run_cocotb(runner, "rx_core", "tb.cocotb_core", "last_channel_tracks_like_the_first")
-
-
-def test_core_16_channels():
+# build name: (top level, parameters, cases)
+BUILDS = {
+    "n2": ("rx_core", {"N_CHANNELS": 2}, CASES),  # the board's playback RAM depth
+    "pilot": ("rx_core", {"N_CHANNELS": 1, **PILOT}, PILOT_CASES),
+    "pilot3": ("rx_core", {"N_CHANNELS": 3, **PILOT}, ["pilot_channels_share_the_code_write_path"]),
+    "n12": ("rx_core", {"N_CHANNELS": 12}, ["last_channel_tracks_like_the_first"]),
     # the map's ceiling, four channel-index bits: channel 15 is decoded and read back
-    runner = build("rx_core", SOURCES, {"N_CHANNELS": 16})
-    run_cocotb(runner, "rx_core", "tb.cocotb_core", "last_channel_tracks_like_the_first")
+    "n16": ("rx_core", {"N_CHANNELS": 16}, ["last_channel_tracks_like_the_first"]),
+}
+
+
+@pytest.mark.parametrize(("build", "case"), schedule(BUILDS))
+def test_core(build, case):
+    run_scheduled(BUILDS, "tb.cocotb_core", build, case)

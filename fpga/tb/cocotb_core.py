@@ -28,12 +28,14 @@ from tb.support import (
     enable_channel,
     load_code,
     load_playback,
+    program_channel,
     read_bracketed,
     read_dump,
     read_dumps_now,
     read_event,
     signed32,
     start_playback,
+    write_code_words,
 )
 
 FS, F_IF = 8e6, 2e6
@@ -84,9 +86,8 @@ async def start(dut) -> BusDriver:
 
 async def set_up_channel(bus, k, prn, doppler, code_offset=0, spacing_q=1):
     chip_q, frac = phase_of(code_offset, doppler)
-    await load_code(bus, k, gps_ca(prn))
-    await configure_channel(bus, k, *steps(doppler), 0, frac, chip_q, spacing_q)
-    await enable_channel(bus, k)
+    words = code_bits(gps_ca(prn))
+    await program_channel(bus, k, words, steps(doppler), phase=(0, frac, chip_q), spacing_q=spacing_q)
 
 
 async def run_playback(bus, codes):
@@ -152,8 +153,7 @@ async def soft_reset_mid_run_keeps_only_the_rams(dut):
     assert await bus.read(R.STATUS) == R.STATUS_PLL_LOCK  # neither running nor done
     # both RAMs kept their contents: steps, phase and enable alone track the samples again
     chip_q, frac = phase_of(0, 1000.0)
-    await configure_channel(bus, 0, *steps(1000.0), 0, frac, chip_q)
-    await enable_channel(bus, 0)
+    await program_channel(bus, 0, None, steps(1000.0), phase=(0, frac, chip_q))
     await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK)
     await start_playback(bus, len(codes))
     dumps = await collect_dumps(bus, N_CHANNELS)
@@ -555,12 +555,6 @@ async def measurement_periodic(dut):
     assert last.epoch == mdl.epoch >= 1
 
 
-async def write_code_words(bus, k, addr, words) -> None:
-    await bus.write(R.ch(k, R.CODE_WR_ADDR), addr)
-    for word in words:
-        await bus.write(R.ch(k, R.CODE_WR_DATA), int(word))
-
-
 @cocotb.test()
 async def code_write_past_the_code_is_dropped(dut):
     # a write to a word past the code's last one changes no word of any memory, and the
@@ -643,14 +637,9 @@ def fast_model(words, code_step_word=FAST_STEP, integ=1, carr_step=FAST_CARR, ca
 
 async def set_up_fast_channel(bus, k, words, code_step_word=FAST_STEP, integ=None,
                               carr_step=FAST_CARR, carr_phase=0, enable=True):
-    await bus.write(R.ch(k, R.CODE_WR_ADDR), 0)
-    for word in words:
-        await bus.write(R.ch(k, R.CODE_WR_DATA), int(word))
-    await configure_channel(bus, k, carr_step, code_step_word, carr_phase)
-    if integ is not None:
-        await bus.write(R.ch(k, R.CH_INTEG), integ)
-    if enable:
-        await enable_channel(bus, k)
+    await program_channel(
+        bus, k, words, (carr_step, code_step_word), phase=(carr_phase, 0, 0), integ=integ, enable=enable
+    )  # fmt: skip
 
 
 @cocotb.test()
@@ -1125,11 +1114,7 @@ async def set_up_random_channel(bus, dut, seed: int) -> tuple[Channel, int]:
     """Channel 0 set up as `random_channel` and enabled; returns the model in the same
     state and the period."""
     m, words, data, step, period = random_channel(dut, seed)
-    await write_code_words(bus, 0, 0, words)
-    if data is not None:
-        await write_code_words(bus, 0, R.CODE_WR_DATA_CODE, data)
-    await configure_channel(bus, 0, FAST_CARR, step)
-    await enable_channel(bus, 0)
+    await program_channel(bus, 0, words, (FAST_CARR, step), data_words=data)
     return m, period
 
 
@@ -1234,9 +1219,8 @@ async def pilot_dump_burst_matches_model(dut):
     fs, doppler = 24e6, 1500.0
     codes = synthetic_pilot_codes(L5, 18, fs, doppler, 0, 144_000, 45.0)
     steps_ = nco_step(doppler, fs), code_step(L5.chip_rate * (1 + doppler / L5.carrier), fs)
-    await load_code(bus, 0, L5.code(18), L5.data_code(18))
-    await configure_channel(bus, 0, *steps_)
-    await enable_channel(bus, 0)
+    pilot, data = code_bits(L5.code(18)), code_bits(L5.data_code(18))
+    await program_channel(bus, 0, pilot, steps_, data_words=data)
     await load_playback(bus, codes)
     await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK | R.CTRL_SAMPLE_IQ)
     await start_playback(bus, len(codes))
@@ -1267,8 +1251,7 @@ async def both_code_memories_load_over_the_bus(dut):
     samples = random_samples(14 * 10_230 + 500, seed=32)
     await load_code(bus, 0, chips[0], chips[1])
     assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == R.CODE_WR_DATA_CODE + 320
-    await configure_channel(bus, 0, FAST_CARR, JUST_UNDER_A_CHIP)
-    await enable_channel(bus, 0)
+    await program_channel(bus, 0, None, (FAST_CARR, JUST_UNDER_A_CHIP))
     await load_playback(bus, samples)
     await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK | R.CTRL_SAMPLE_IQ)
     await start_playback(bus, len(samples))
@@ -1308,8 +1291,7 @@ async def soft_reset_in_a_pilot_build(dut):
     assert await bus.read(R.CTRL) == 0  # the sample format too
     fresh, _, _, step, _ = random_channel(dut, 23)
     fresh.sample_iq = True
-    await configure_channel(bus, 0, FAST_CARR, step)
-    await enable_channel(bus, 0)
+    await program_channel(bus, 0, None, (FAST_CARR, step))
     await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK | R.CTRL_SAMPLE_IQ)
     await start_playback(bus, len(codes))
     dumps = (await collect_dumps(bus, 1, n_sums=8))[0]

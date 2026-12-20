@@ -1,6 +1,11 @@
 """cocotb benches as pytest tests: build once per (toplevel, sources, parameters), then run
 one cocotb test case per pytest function. SIM selects the simulator (icarus, verilator).
 
+A bench declares its schedule once, as BUILDS in its test file: build name to (top level,
+parameters, cases). `schedule` turns it into pytest parameters and `run_scheduled` runs one;
+`test_cases_listed.py` checks that every cocotb case of the bench is in it. The RTL files
+are listed once too, in rtl/sources.txt, for the benches and the board build.
+
 Cases on the recordings are skipped here, at the pytest level, unless PYRX_CAPTURES names
 their directory (failed instead when PYRX_REQUIRE_CAPTURES is set, so that a gate run
 cannot pass by skipping them): a case must not skip inside the simulator (cocotb runs a
@@ -20,6 +25,9 @@ TB = Path(__file__).resolve().parent
 FPGA = TB.parent
 RTL = FPGA / "rtl"
 SIM = os.environ.get("SIM", "icarus")
+# every RTL file, a module after the ones it instantiates
+RTL_SOURCES = [RTL / name for name in (RTL / "sources.txt").read_text().split()]
+PILOT = {"CODE_LEN": 10230, "DATA_CODE": 1}  # 10,230-chip codes and the data code
 
 CAPTURES = os.environ.get("PYRX_CAPTURES")
 if CAPTURES:
@@ -119,3 +127,24 @@ def run_cocotb(runner: Runner, toplevel: str, module: str, testcase: str) -> Non
     assert n_tests == 1 and n_failed == 0, f"{testcase}: {n_failed} of {n_tests} failed, see {xml}"
     skipped = ElementTree.parse(xml).getroot().iter("skipped")
     assert not list(skipped), f"{testcase} skipped inside the simulator: gate it with needs_captures"
+
+
+def case_name(case) -> str:
+    """The cocotb case a schedule entry names: a string, or a `pytest.param` with its marks."""
+    return case if isinstance(case, str) else case.values[0]
+
+
+def schedule(builds: dict) -> list:
+    """One pytest parameter per (build, case) of a bench's BUILDS, carrying the case's marks."""
+    return [
+        pytest.param(name, case_name(case), marks=getattr(case, "marks", ()), id=f"{name}-{case_name(case)}")
+        for name, (_, _, cases) in builds.items()
+        for case in cases
+    ]  # fmt: skip
+
+
+def run_scheduled(builds: dict, module: str, name: str, case: str, wrappers: tuple = ()) -> None:
+    """Run `case` of the cocotb `module` in the build `name` of `builds`; `wrappers` are the
+    bench's own Verilog files, after the RTL."""
+    toplevel, parameters, _ = builds[name]
+    run_cocotb(build(toplevel, [*RTL_SOURCES, *wrappers], parameters), toplevel, module, case)

@@ -45,9 +45,7 @@ from tb.support import (
     SpiMaster,
     assert_dumps_equal,
     captures_dir,
-    configure_channel,
-    enable_channel,
-    load_code,
+    program_channel,
     read_dumps_now,
 )
 
@@ -81,9 +79,8 @@ async def closed_loop_rtl(dut):
     dut.load.value = 0
 
     tracker = Tracker(FS, F_IF, best.doppler, best.cn0, skip_first=True)  # starts mid-period
-    await load_code(spi, 0, gps_ca(best.prn))
-    await configure_channel(spi, 0, *tracker.steps(), 0, frac, chip_q)
-    await enable_channel(spi, 0)
+    words = code_bits(gps_ca(best.prn))
+    await program_channel(spi, 0, words, tracker.steps(), phase=(0, frac, chip_q))
     await spi.write(R.CTRL, R.CTRL_ENABLE)
     dut.stream_en.value = 1
 
@@ -184,9 +181,8 @@ async def closed_loop_rtl_pilot(dut):
     tracker = PilotTracker(spec, prn, FS, 0.0, seed)
     first_steps = tracker.steps()
     step_hi = first_steps[1] >> 32  # staged once: the loop moves the code step's low word only
-    await load_code(spi, 0, spec.code(prn), spec.data_code(prn))
-    await configure_channel(spi, 0, *first_steps, carr_phase, frac, chip_q)
-    await enable_channel(spi, 0)
+    pilot, data = code_bits(spec.code(prn)), code_bits(spec.data_code(prn))
+    await program_channel(spi, 0, pilot, first_steps, data_words=data, phase=(carr_phase, frac, chip_q))
     await spi.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SAMPLE_IQ)
     dut.stream_en.value = 1
 

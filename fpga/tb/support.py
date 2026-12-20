@@ -269,18 +269,21 @@ def signed32(v: int) -> int:
     return v - (1 << 32) if v & (1 << 31) else v
 
 
+async def write_code_words(bus: RegAccess, k: int, addr: int, words) -> None:
+    """Write code words into channel k from the code write address `addr` on, one write each."""
+    await bus.write(R.ch(k, R.CODE_WR_ADDR), addr)
+    for word in words:
+        await bus.write(R.ch(k, R.CODE_WR_DATA), int(word))
+
+
 async def load_code(
     bus: RegAccess, k: int, chips: np.ndarray, data_chips: np.ndarray | None = None
 ) -> None:
     """Write a code's chips (+1/-1) into channel k's code memory and, in a build that has
     one, the data code's chips into its own."""
-    await bus.write(R.ch(k, R.CODE_WR_ADDR), 0)
-    for word in code_bits(chips):
-        await bus.write(R.ch(k, R.CODE_WR_DATA), int(word))
+    await write_code_words(bus, k, 0, code_bits(chips))
     if data_chips is not None:
-        await bus.write(R.ch(k, R.CODE_WR_ADDR), R.CODE_WR_DATA_CODE)
-        for word in code_bits(data_chips):
-            await bus.write(R.ch(k, R.CODE_WR_DATA), int(word))
+        await write_code_words(bus, k, R.CODE_WR_DATA_CODE, code_bits(data_chips))
 
 
 async def load_playback(bus: RegAccess, codes: np.ndarray) -> None:
@@ -305,6 +308,34 @@ async def enable_channel(bus: RegAccess, k: int, on: bool = True) -> None:
     """Write the channel's enable bit; it takes effect eight clocks later."""
     await bus.write(R.ch(k, R.CH_CTRL), int(on))
     await ClockCycles(bus.dut.clk, 10)
+
+
+async def program_channel(
+    bus: RegAccess,
+    k: int,
+    code_words,
+    steps: tuple[int, int],
+    *,
+    data_words=None,
+    phase: tuple[int, int, int] = (0, 0, 0),
+    spacing_q: int = 1,
+    integ: int | None = None,
+    enable: bool = True,
+) -> None:
+    """Program channel k, the way every bench does unless the order of the writes is what
+    it tests: the code words (and the data code's) into their memories, the step words
+    (carrier, code), the phase words (carrier phase, code fraction, quarter-chip index), the
+    spacing, the integration length when given, and the enable. `code_words` None leaves
+    the code memories as they are."""
+    if code_words is not None:
+        await write_code_words(bus, k, 0, code_words)
+    if data_words is not None:
+        await write_code_words(bus, k, R.CODE_WR_DATA_CODE, data_words)
+    await configure_channel(bus, k, *steps, *phase, spacing_q)
+    if integ is not None:
+        await bus.write(R.ch(k, R.CH_INTEG), integ)
+    if enable:
+        await enable_channel(bus, k)
 
 
 async def start_playback(bus: RegAccess, n_samples: int) -> None:

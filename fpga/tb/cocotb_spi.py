@@ -28,8 +28,7 @@ from tb.support import (
     captures_dir,
     channel_steps,
     collect_dumps,
-    configure_channel,
-    enable_channel,
+    program_channel,
     read_dump,
     start_playback,
 )
@@ -864,8 +863,7 @@ async def board_sequence_setup(spi, prn: int, doppler: float, code_offset_s: flo
     await spi.write(R.PB_ADDR, 0)
     await spi.write_words(R.PB_DATA, packed, increment=False)
     assert await spi.read(R.PB_ADDR) == len(packed)
-    await configure_channel(spi, 0, carr_step, code_step, 0, frac, chip_q)
-    await enable_channel(spi, 0)
+    await program_channel(spi, 0, None, (carr_step, code_step), phase=(0, frac, chip_q))
     await spi.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK)
     await start_playback(spi, len(codes))
     return carr_step, code_step, frac, chip_q
@@ -932,8 +930,7 @@ async def pilot_dump_read_on_four_lanes_and_on_one(dut):
         assert await spi.read(R.ch(0, R.CODE_WR_ADDR)) == addr + 320
     await spi.write(R.PB_ADDR, 0)
     await spi.write_words(R.PB_DATA, pack_words(codes), increment=False)
-    await configure_channel(spi, 0, *steps)
-    await enable_channel(spi, 0)
+    await program_channel(spi, 0, None, steps)
     await spi.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK | R.CTRL_SAMPLE_IQ)
     await start_playback(spi, len(codes))
     await ClockCycles(dut.clk, len(codes) + 50)
