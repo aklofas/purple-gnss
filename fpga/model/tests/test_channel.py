@@ -373,7 +373,7 @@ def _state(ch: Channel) -> tuple:
     return (
         ch.carr_acc, ch.code_acc, ch.chip_q, ch.epoch, ch.sample_count, ch.carr_step,
         ch.code_step, ch.dump_code_frac, ch.measurement(), tuple(ch._acc), ch._shadow,
-        ch.integ, ch._integ_shadow, ch._periods, ch.dump_chip_q,
+        ch.integ, ch._integ_shadow, ch._periods, ch.dump_chip_q, ch._restart,
     )  # fmt: skip
 
 
@@ -382,7 +382,8 @@ def _state(ch: Channel) -> tuple:
 def test_run_matches_step_under_random_schedules(seed, pilot):
     # `run` must equal `step` sample for sample whatever the code length, spacing, phase,
     # step words (including a code step of 0), block boundaries, mid-run step and
-    # integration-length writes, disable/phase/enable sequences and `max_dumps` stops:
+    # integration-length writes, restarts (running and disabled), disable/phase/enable
+    # sequences and `max_dumps` stops:
     # dumps and the whole state. On real samples with one code, and on I/Q samples with a
     # data code beside the pilot's
     rng = np.random.default_rng(seed)
@@ -392,7 +393,7 @@ def test_run_matches_step_under_random_schedules(seed, pilot):
     else:
         code_len = int(rng.choice([1023, 1024, 37]))
         words, data = rng.integers(0, 2**32, size=32, dtype=np.uint64), None
-    codes = rng.integers(0, 4, size=20_000, dtype=np.uint8)
+    codes = rng.integers(0, 4, size=40_000, dtype=np.uint8)
     n_q = 4 * code_len
 
     def random_steps():
@@ -425,7 +426,7 @@ def test_run_matches_step_under_random_schedules(seed, pilot):
         assert _state(a) == _state(b)
         data_sums |= any((d.ipd, d.qpd) != (0, 0) for d in got)
         i += consumed
-        action = rng.integers(0, 5)
+        action = rng.integers(0, 6)
         if action == 4:
             n = int(rng.integers(0, 4))
             a.set_integ(n)
@@ -436,10 +437,16 @@ def test_run_matches_step_under_random_schedules(seed, pilot):
             b.set_steps(*steps)
         elif action == 1:
             phase = random_phase()
+            at_once = rng.random() < 0.5
             for ch in (a, b):
                 ch.enabled = False
+                if at_once:
+                    ch.restart()
                 ch.set_phase(*phase)
                 ch.enabled = True
+        elif action == 5:
+            a.restart()
+            b.restart()
         assert _state(a) == _state(b)
     assert a.sample_count == len(codes) and data_sums == pilot
 
@@ -573,3 +580,140 @@ def test_data_chip_follows_the_closed_form(step, iq):
         chip = ((phase0 + n * step) >> 34) % 10230
         assert after - before == mix_i * data_sign[chip], n
     assert wraps == 1
+
+
+# ---- a code shorter than its memory, and the integration restart ------------------------
+PERIOD = 2000  # samples per code period of the channels below
+SUMS = ("ie", "qe", "ip", "qp", "il", "ql")
+
+
+def _fast_channel(integ=1, seed=72):
+    ch = _random_code_channel(seed)
+    ch.set_steps(round(0.3 * 2**32), round(1023 / PERIOD * 2**34))
+    ch.set_phase(0, 0, 0)
+    ch.set_integ(integ)
+    ch.enabled = True
+    return ch
+
+
+def _samples(n, seed=73):
+    return np.random.default_rng(seed).integers(0, 4, size=n, dtype=np.uint8)
+
+
+def _sums(dumps):
+    return [sum(getattr(d, name) for d in dumps) for name in SUMS]
+
+
+def test_a_code_shorter_than_its_memory_is_the_channel_of_that_length():
+    # memories of 320 words holding a 1,023-chip code in their first 32: whatever the rest
+    # holds, bit 1,023 of the 32nd word included, the dumps are those of the 32 words alone
+    rng = np.random.default_rng(71)
+    words = rng.integers(0, 2**32, size=(2, 320), dtype=np.uint64)
+    other = words.copy()
+    other[:, 32:] = rng.integers(0, 2**32, size=(2, 288), dtype=np.uint64)
+    other[:, 31] ^= np.uint64(1 << 31)
+    codes = _samples(60_000)
+    dumps = []
+    for memory in (words, other, words[:, :32]):
+        ch = Channel(memory[0], code_len=1023, data_bits=memory[1])
+        ch.set_steps(*_steps(DOPPLER))
+        ch.set_phase(0, 0, 0)
+        ch.enabled = True
+        dumps.append(ch.run(codes))
+    assert dumps[0] == dumps[1] == dumps[2] and len(dumps[0]) == 2
+    assert all((d.ipd, d.qpd) != (0, 0) for d in dumps[0])
+
+
+def test_restart_on_a_running_channel_ends_the_integration_with_the_period_under_way():
+    codes = _samples(30 * PERIOD)
+    ones = _fast_channel().run(codes)  # a dump at every period's end
+    ch = _fast_channel(integ=20)
+    assert ch.run(codes[: 3 * PERIOD + PERIOD // 2]) == []
+    ch.restart()
+    first, second = ch.run(codes[ch.sample_count :])
+    # the fourth period, under way at the restart, ends the integration: four periods
+    assert (first.epoch, first.sample) == (1, ones[3].sample)
+    assert _sums([first]) == _sums(ones[:4])
+    # and the next one is twenty whole periods
+    assert (second.epoch, second.sample) == (2, ones[23].sample)
+    assert _sums([second]) == _sums(ones[4:24])
+
+
+def test_restart_takes_a_new_integ_at_its_dump():
+    codes = _samples(15 * PERIOD)
+    ones = _fast_channel().run(codes)
+    ch = _fast_channel(integ=20)
+    ch.run(codes[: PERIOD + PERIOD // 2])
+    ch.set_integ(5)
+    ch.restart()
+    dumps = ch.run(codes[ch.sample_count :])
+    assert [d.sample for d in dumps] == [ones[i].sample for i in (1, 6, 11)]
+    assert _sums(dumps[1:2]) == _sums(ones[2:7])
+
+
+def test_restart_on_a_disabled_channel_zeroes_the_sums_and_the_period_count():
+    codes = _samples(12 * PERIOD)
+    ran = 2 * PERIOD + PERIOD // 2
+    rest = codes[ran:]
+    fresh = _fast_channel(integ=4).run(rest)
+
+    def again(restart: bool):
+        ch = _fast_channel(integ=4)
+        assert ch.run(codes[:ran]) == []
+        ch.enabled = False
+        if restart:
+            ch.restart()
+        ch.set_phase(0, 0, 0)
+        ch.enabled = True
+        return ch.run(rest)
+
+    dumps = again(restart=True)
+    assert len(dumps) == len(fresh) == 2
+    # four whole periods from the enable, as a channel that never ran
+    assert [(d.epoch, d.sample - ran, _sums([d])) for d in dumps] == [
+        (d.epoch, d.sample, _sums([d])) for d in fresh
+    ]
+    # without it the two and a half periods before are still counted and summed
+    carried = again(restart=False)
+    assert carried[0].sample - ran < fresh[0].sample and _sums(carried[:1]) != _sums(fresh[:1])
+
+
+@pytest.mark.parametrize("integ", [1, 20])
+def test_restart_twice_in_a_period_is_once_and_at_integ_1_changes_nothing(integ):
+    codes = _samples(25 * PERIOD)
+    once, twice = _fast_channel(integ), _fast_channel(integ)
+    once.run(codes[: PERIOD // 4])
+    twice.run(codes[: PERIOD // 4])
+    once.restart()
+    twice.restart()
+    twice.run(codes[PERIOD // 4 : PERIOD // 2])
+    twice.restart()
+    once.run(codes[PERIOD // 4 : PERIOD // 2])
+    dumps = once.run(codes[PERIOD // 2 :])
+    assert dumps == twice.run(codes[PERIOD // 2 :])
+    plain = _fast_channel(integ).run(codes)
+    if integ == 1:
+        assert dumps == plain  # every period ends an integration anyway
+    else:
+        assert dumps[0].sample < plain[0].sample and len(dumps) == 2
+
+
+def test_a_pending_restart_survives_a_disable_and_an_at_once_restart_clears_it():
+    codes = _samples(24 * PERIOD)
+    ones = _fast_channel().run(codes)
+    ran = PERIOD + PERIOD // 2
+
+    def resume(at_once: bool):
+        ch = _fast_channel(integ=20)
+        ch.run(codes[:ran])
+        ch.restart()  # waits for the end of the second period
+        ch.enabled = False
+        if at_once:
+            ch.restart()  # disabled: zeroes now, and nothing is left waiting
+        ch.enabled = True
+        return ch.run(codes[ran:])
+
+    assert resume(at_once=False)[0].sample == ones[1].sample
+    # zeroed in the second period, so twenty period ends from there: the 21st of the run
+    (dump,) = resume(at_once=True)
+    assert (dump.epoch, dump.sample) == (1, ones[20].sample)
