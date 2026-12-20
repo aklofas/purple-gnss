@@ -3,6 +3,8 @@
 # Every channel has code memories of 10,230 chips and the data code. With a second argument
 # ca the memories hold 1,023 chips and there is no data code (GPS L1 C/A alone):
 # build.sh [N_CHANNELS] ca -> build/ca<N>/
+# SEED=s in the environment gives nextpnr another placement seed than 1; the output
+# directory of such a build ends in -s<s>.
 set -euo pipefail
 cd "$(dirname "$0")"
 N=${1:-1}
@@ -16,6 +18,12 @@ case "$KIND" in
     "") OUT=build/n$N; PARAMS="" ;;
     ca) OUT=build/ca$N; PARAMS="chparam -set CODE_LEN 1023 -set DATA_CODE 0 top;" ;;
     *)  echo "unknown build kind '$KIND' (only ca)" >&2; exit 1 ;;
+esac
+SEED=${SEED:-1}
+case "$SEED" in
+    1) ;;
+    [1-9]|[1-9][0-9]|[1-9][0-9][0-9]) OUT=$OUT-s$SEED ;;
+    *) echo "placement seed '$SEED' is not a number from 1 to 999" >&2; exit 1 ;;
 esac
 # the image's BUILD_ID word: the commit's first seven hexadecimal digits above four bits,
 # the lowest of them set when tracked files differ from the commit; 0 outside a checkout
@@ -41,7 +49,7 @@ yosys -q -l "$OUT/yosys.log" -p "
 # nextpnr can abort while writing the PLL's FASM section and leave a truncated file that
 # prjoxide would pack without complaint: its exit code (set -e), its closing log line and the
 # FASM's PLL and oscillator sections are all checked.
-nextpnr-nexus --device LIFCL-40-9BG400C --json "$OUT/top.json" --pdc evn.pdc \
+nextpnr-nexus --device LIFCL-40-9BG400C --json "$OUT/top.json" --pdc evn.pdc --seed "$SEED" \
     --fasm "$OUT/top.fasm" --report "$OUT/report.json" -l "$OUT/nextpnr.log" -q
 grep -q "Program finished normally" "$OUT/nextpnr.log" || {
     echo "nextpnr did not finish normally, see $OUT/nextpnr.log" >&2; exit 1; }
@@ -74,6 +82,7 @@ prjoxide pack --compress "$OUT/top.fasm" "$OUT/top.bit"
 {
     echo "source $(git describe --always --dirty --tags 2>/dev/null || echo unknown)"
     echo "build id 0x$BUILD_ID"
+    echo "placement seed $SEED"
     echo "top.bit sha256 $(sha256sum "$OUT/top.bit" | cut -d' ' -f1)"
     echo "tools $(yosys -V | cut -d' ' -f1-2), $(nextpnr-nexus --version 2>&1 |
         sed -n 's/.*(Version \(.*\))/\1/p'), $(prjoxide --version)"

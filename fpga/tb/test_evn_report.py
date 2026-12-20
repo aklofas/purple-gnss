@@ -48,3 +48,13 @@ def test_a_pin_on_another_site_or_a_missing_one_is_refused():
     for sites in (SITES[:-1], [*SITES[:-1], "A1"], [*SITES, "A1"]):
         found = evn_report.problems(*run(sites=sites), PDC)
         assert len(found) == 1 and found[0].startswith("evn.pdc names the sites"), sites
+
+
+def test_the_line_gives_each_clock_s_margin_over_its_constraint():
+    report, _ = run()
+    line = evn_report.line(report, "1", "")
+    assert "fmax 141.6 MHz on clk (constraint 40.1 MHz, +253 %)" in line
+    assert "228.5 MHz on spi_sck (constraint 25.0 MHz, +814 %)" in line
+    # a clock that misses its constraint shows by how much
+    report["fmax"]["clk$glb_clk"]["achieved"] = 38.0
+    assert "38.0 MHz on clk (constraint 40.1 MHz, -5 %)" in evn_report.line(report, "1", "")
