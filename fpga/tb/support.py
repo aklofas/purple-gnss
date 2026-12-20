@@ -68,6 +68,7 @@ class ChannelBench:
             getattr(dut, name).value = 0
         dut.spacing_q.value = 1
         dut.integ.value = 1
+        self.set_code_len(int(dut.CODE_LEN.value))  # the whole memory
         dut.rst.value = 1
         await ClockCycles(dut.clk, 4)
         dut.rst.value = 0
@@ -128,6 +129,11 @@ class ChannelBench:
 
     def set_integ(self, n: int) -> None:
         self.dut.integ.value = n
+
+    def set_code_len(self, n: int) -> None:
+        """The code's length in chips, for a code shorter than the memory; only while
+        disabled, and a phase load must follow before the enable."""
+        self.dut.code_last.value = n - 1
 
     def started(self) -> tuple[int, int]:
         """(pulses so far, index of the sample the latest one came with) of the channel's

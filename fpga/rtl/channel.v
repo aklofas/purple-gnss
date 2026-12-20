@@ -14,8 +14,11 @@
 // spends them re-reading the chips around its code phase, so a phase load or code write
 // followed at once by enable is still exact. A code write while enabled would leave those
 // cached chips stale, so the core only passes code writes to a disabled channel. The code is
-// held as CODE_LEN bits in 32-bit words (bit set = chip value -1), written over code_we. The
-// code phase is a chip index (0 to CODE_LEN - 1) and a 34-bit fraction of a chip; each sample
+// held in a memory of CODE_LEN bits in 32-bit words (bit set = chip value -1), written over
+// code_we. The code itself is the memory's first code_last + 1 chips: code_last, the code's
+// last chip index, may change only while the channel is disabled, and a phase load must
+// follow it before the next enable; after a reset the channel counts on CODE_LEN - 1. The
+// code phase is a chip index (0 to code_last) and a 34-bit fraction of a chip; each sample
 // adds code_step, chips per sample x 2^34, so the index advances at most once per sample and
 // the sample rate must exceed the chip rate. On the ports the phase is split as the register
 // map has it: the quarter-chip index {chip index, top two fraction bits} and the low 32
@@ -50,6 +53,7 @@ module channel #(
     input  wire        sample_iq,
     input  wire        enable,
     input  wire [4:0]  integ,             // code periods per dump
+    input  wire [CODE_AW-1:0] code_last,  // chips per code period, less one
     output wire        started,
     input  wire [31:0] carr_step,
     input  wire [33:0] code_step,         // chips per sample, x 2^34
@@ -95,22 +99,23 @@ module channel #(
     reg [31:0] epoch0;  // dumps so far, counted where the wrap happens (epoch lags it by the pipeline)
     reg [4:0]  integ_a, period_cnt;  // active periods per dump; periods done since the last dump
     wire [4:0] integ_c = (integ == 5'd0) ? 5'd1 : (integ > 5'd20) ? 5'd20 : integ;
-    // the code's last chip indices at the index's width, so that the arithmetic below has
+    // the memory's last chip index at the index's width, so that the arithmetic below has
     // one width whatever width a parameter override gives CODE_LEN
     localparam [31:0] LEN = CODE_LEN;
-    localparam [CODE_AW-1:0] IDX_LAST  = LEN[CODE_AW-1:0] - 1'b1,  // CODE_LEN - 1
-                             IDX_LAST1 = IDX_LAST - 1'b1,          // CODE_LEN - 2
-                             IDX_LAST2 = IDX_LAST1 - 1'b1;         // CODE_LEN - 3
+    localparam [CODE_AW-1:0] IDX_LAST = LEN[CODE_AW-1:0] - 1'b1;  // CODE_LEN - 1
     localparam [CODE_AW-1:0] IDX_0 = {CODE_AW{1'b0}}, IDX_1 = IDX_0 + 1'b1, IDX_2 = IDX_1 + 1'b1,
                              IDX_3 = IDX_2 + 1'b1;
-    wire [CODE_AW-1:0] idx_prev  = (chip_idx == IDX_0) ? IDX_LAST : chip_idx - IDX_1;
-    wire [CODE_AW-1:0] idx_next  = (chip_idx == IDX_LAST) ? IDX_0 : chip_idx + IDX_1;
-    wire [CODE_AW-1:0] idx_next2 = (chip_idx >= IDX_LAST1) ? chip_idx - IDX_LAST1 : chip_idx + IDX_2;
-    wire [CODE_AW-1:0] idx_next3 = (chip_idx >= IDX_LAST2) ? chip_idx - IDX_LAST2 : chip_idx + IDX_3;
+    // chips left in the period after the one at the index: code_last - chip_idx, counted down
+    // beside the index, so the code's end is a comparison with a constant
+    reg  [CODE_AW-1:0] left;
+    wire [CODE_AW-1:0] idx_prev  = (chip_idx == IDX_0) ? code_last : chip_idx - IDX_1;
+    wire [CODE_AW-1:0] idx_next  = (left == IDX_0) ? IDX_0 : chip_idx + IDX_1;
+    wire [CODE_AW-1:0] idx_next2 = (left <= IDX_1) ? IDX_1 - left : chip_idx + IDX_2;
+    wire [CODE_AW-1:0] idx_next3 = (left <= IDX_2) ? IDX_2 - left : chip_idx + IDX_3;
 
     wire [34:0] code_sum = {1'b0, code_frac} + {1'b0, code_step_a};
     wire chip_inc = code_sum[34];
-    wire wrap     = chip_inc && (chip_idx == IDX_LAST);
+    wire wrap     = chip_inc && (left == IDX_0);
     wire dump_now = wrap && (period_cnt + 5'd1 >= integ_a);
 
     // enable is honored READY_CLOCKS after it rises; until then the chip neighbors refresh
@@ -177,6 +182,7 @@ module channel #(
         s1_dump <= 1'b0;
         if (rst) begin
             carr_acc <= 32'd0; code_frac <= 34'd0; chip_idx <= {CODE_AW{1'b0}};
+            left <= IDX_LAST;
             carr_step_a <= 32'd0; code_step_a <= 34'd0; epoch0 <= 32'd0;
             integ_a <= 5'd1; period_cnt <= 5'd0;
         end else begin
@@ -189,6 +195,7 @@ module channel #(
                 carr_acc <= carr_phase_in;
                 code_frac <= {chip_q_in[1:0], code_frac_in};
                 chip_idx  <= chip_q_in[CODE_AW+1:2];
+                left      <= code_last - chip_q_in[CODE_AW+1:2];
             end else if (v0) begin
                 s1_v      <= 1'b1;
                 s1_dump   <= dump_now;
@@ -200,7 +207,10 @@ module channel #(
                 s1_l      <= tap_l;
                 carr_acc  <= carr_acc + carr_step_a;
                 code_frac <= code_sum[33:0];
-                if (chip_inc) chip_idx <= idx_next;
+                if (chip_inc) begin
+                    chip_idx <= idx_next;
+                    left     <= (left == IDX_0) ? code_last : left - IDX_1;
+                end
                 if (wrap) begin
                     carr_step_a <= carr_step;
                     code_step_a <= code_step;

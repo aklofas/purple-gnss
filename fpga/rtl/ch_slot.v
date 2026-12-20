@@ -29,6 +29,8 @@ module ch_slot #(
     output reg  [31:0] rdata
 );
     localparam CODE_WORDS = (CODE_LEN + 31) / 32;
+    localparam [31:0] LEN = CODE_LEN;
+    localparam [CODE_AW-1:0] CODE_LAST = LEN[CODE_AW-1:0] - 1'b1;  // the code fills its memory
 
     // register offsets, named as in fpgamodel.regmap (the bench checks the two agree); the
     // two MEAS_SAMPLE words, one value for all slots, are the core's
@@ -130,7 +132,7 @@ module ch_slot #(
         .clk(clk), .rst(rst),
         .sample_valid(sample_valid), .sample(sample), .sample_iq(sample_iq),
         .enable(en),  // the global enable gates sample_valid instead, so it never restarts the channel's enable guard
-        .integ(integ), .started(started),
+        .integ(integ), .code_last(CODE_LAST), .started(started),
         .carr_step(carr_step), .code_step(code_step), .spacing_q(spacing),
         .load_phase(load), .carr_phase_in(carr_ph), .code_frac_in(code_frac),
         .chip_q_in(chip_q),
