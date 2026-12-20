@@ -30,7 +30,7 @@ needs_yosys = pytest.mark.skipif(shutil.which("yosys") is None, reason="yosys is
 
 @pytest.mark.parametrize("tool", [icarus, pytest.param(yosys, marks=needs_yosys)])
 @pytest.mark.parametrize(
-    ("name", "highest"), [("N_CHANNELS", 32), ("CODE_LEN", 16384)], ids=["channels", "code"]
+    ("name", "highest"), [("N_CHANNELS", 32), ("CODE_LEN", 16352)], ids=["channels", "code"]
 )
 def test_a_parameter_past_the_map_does_not_elaborate(tool, name, highest):
     assert tool(name, highest).returncode == 0

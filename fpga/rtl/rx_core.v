@@ -47,13 +47,14 @@ module rx_core #(
     localparam [31:0] VERSION  = 32'h000F0500;  // map 5.0; bits 16 to 19: measurement latch,
                                                 // CH_START_SAMPLE, quad SPI link, event stamp
     localparam N_SUMS     = (DATA_CODE != 0) ? 8 : 6;  // correlator sums per dump
-    // the map has 32 channel slots, and CODE_WR_ADDR addresses 512 words of a code
+    // the map has 32 channel slots, and CODE_WR_ADDR's word index, nine bits, stops one
+    // past a code's last word: 511 words at most
     generate
         if (N_CHANNELS > 32) begin : g_n_channels_guard
             $error("N_CHANNELS above 32 is not supported: the map has 32 channel slots");
         end
-        if (CODE_LEN > 16384) begin : g_code_len_guard
-            $error("CODE_LEN above 16384 is not supported: CODE_WR_ADDR addresses 512 words");
+        if (CODE_LEN > 16352) begin : g_code_len_guard
+            $error("CODE_LEN above 16352 is not supported: CODE_WR_ADDR addresses 511 words");
         end
     endgenerate
 

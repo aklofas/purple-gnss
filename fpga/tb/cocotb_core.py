@@ -573,25 +573,34 @@ async def measurement_periodic(dut):
     assert last.epoch == mdl.epoch >= 1
 
 
-@cocotb.test()
-async def code_write_past_the_code_is_dropped(dut):
-    # a write to a word past the code's last one changes no word of any memory, and the
-    # address still counts on; so does a write to the data code in a build without one
-    bus = await start(dut)
-    code_len, n_sums = build_of(dut)
-    n_words = (code_len + 31) // 32
+async def count_code_writes(dut) -> list[int]:
+    """A one-element list that counts the code words the core hands to channel 0: a dropped
+    word never gets there."""
     ch = dut.g[0].slot.ch
-    passed_on = [0]  # code words the core hands to the channel: a dropped one never gets there
+    passed_on = [0]
 
-    async def count_code_writes():
+    async def count():
         while True:
             await RisingEdge(dut.clk)
             passed_on[0] += int(ch.code_we.value)
 
-    cocotb.start_soon(count_code_writes())
+    cocotb.start_soon(count())
+    return passed_on
+
+
+@cocotb.test()
+async def code_write_past_the_code_is_dropped(dut):
+    # a write to a word past the memory's last one changes no word of any memory, and the
+    # address stops one past that word; a write to the data code in a build without one is
+    # dropped where it stands
+    bus = await start(dut)
+    code_len, n_sums = build_of(dut)
+    n_words = (code_len + 31) // 32
+    ch = dut.g[0].slot.ch
+    passed_on = await count_code_writes(dut)
     await write_code_words(bus, 0, 0, [0xAAAA_0000, 0xAAAA_0001])
     await write_code_words(bus, 0, n_words - 1, [0x1111_0000 + i for i in range(33)])
-    assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == n_words + 32
+    assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == n_words
     await ClockCycles(dut.clk, 3)
     assert int(ch.code_mem[n_words - 1].value) == 0x1111_0000  # the first of the 33
     assert [int(ch.code_mem[i].value) for i in (0, 1)] == [0xAAAA_0000, 0xAAAA_0001]
@@ -599,13 +608,13 @@ async def code_write_past_the_code_is_dropped(dut):
         data_mem = ch.g_data.data_mem
         await write_code_words(bus, 0, R.CODE_WR_DATA_CODE, [0xDDDD_0000, 0xDDDD_0001])
         await write_code_words(bus, 0, R.CODE_WR_DATA_CODE + n_words - 1, [0x2222_0000, 0x2222_0001])
-        assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == R.CODE_WR_DATA_CODE + n_words + 1
+        assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == R.CODE_WR_DATA_CODE + n_words
         await ClockCycles(dut.clk, 3)
         assert int(data_mem[n_words - 1].value) == 0x2222_0000
         assert [int(data_mem[i].value) for i in (0, 1)] == [0xDDDD_0000, 0xDDDD_0001]
     else:
         await write_code_words(bus, 0, R.CODE_WR_DATA_CODE, [0x3333_0000, 0x3333_0001])
-        assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == R.CODE_WR_DATA_CODE + 2
+        assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == R.CODE_WR_DATA_CODE
         await ClockCycles(dut.clk, 3)
     # the code's own words are as they were, the last one included
     assert int(ch.code_mem[n_words - 1].value) == 0x1111_0000
@@ -613,21 +622,69 @@ async def code_write_past_the_code_is_dropped(dut):
     # the address is ten bits in every build: nine of word index and the memory select
     await bus.write(R.ch(0, R.CODE_WR_ADDR), 0xFFFF_FFFF)
     assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == 0x3FF
-    await bus.write(R.ch(0, R.CODE_WR_DATA), 0x4444_0000)  # dropped; the address wraps to 0
-    assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == 0
-    await ClockCycles(dut.clk, 3)
-    assert int(ch.code_mem[0].value) == 0xAAAA_0000
-    # the word index carries into the memory select: a burst begun at the code memory's last
-    # address (a word no code has) runs on into the data code's first word
+    await bus.write(R.ch(0, R.CODE_WR_DATA), 0x4444_0000)  # dropped: no wrap to word 0
+    assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == 0x3FF
+    # nor does the word index carry into the memory select: a burst begun at the code
+    # memory's last address (a word no code has) stays there
     await write_code_words(bus, 0, 0x1FF, [0x5555_0000, 0x5555_0001])
-    assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == R.CODE_WR_DATA_CODE + 1
+    assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == 0x1FF
     await ClockCycles(dut.clk, 3)
     assert int(ch.code_mem[0].value) == 0xAAAA_0000
     if n_sums == 8:
-        assert [int(data_mem[i].value) for i in (0, 1)] == [0x5555_0001, 0xDDDD_0001]
-    # only the words that exist reached the channel: two and the last one of each memory,
-    # and the one the carry put into the data code
-    assert passed_on[0] == (7 if n_sums == 8 else 3)
+        assert [int(data_mem[i].value) for i in (0, 1)] == [0xDDDD_0000, 0xDDDD_0001]
+    # only the words that exist reached the channel: two and the last one of each memory
+    assert passed_on[0] == (6 if n_sums == 8 else 3)
+
+
+@cocotb.test()
+async def code_write_address_past_the_end_drops_and_stays(dut):
+    # an address written past the end of a memory takes no word and does not move, in the
+    # code's memory and in the data code's; written back to a word the build has, it takes
+    # the next write and counts on
+    bus = await start(dut)
+    code_len, n_sums = build_of(dut)
+    n_words = (code_len + 31) // 32
+    ch = dut.g[0].slot.ch
+    passed_on = await count_code_writes(dut)
+    await write_code_words(bus, 0, 0, [0xAAAA_0000 + i for i in range(3)])
+    past = [n_words, n_words + 5, 0x1FF, 0x200 + n_words, 0x200 + n_words + 7, 0x3FF]
+    for addr in past:
+        await write_code_words(bus, 0, addr, [0x6666_0000, 0x6666_0001])
+        assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == addr, hex(addr)
+    await ClockCycles(dut.clk, 3)
+    assert passed_on[0] == 3
+    await write_code_words(bus, 0, 1, [0x7777_0001])
+    assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == 2
+    await ClockCycles(dut.clk, 3)
+    assert [int(ch.code_mem[i].value) for i in range(3)] == [0xAAAA_0000, 0x7777_0001, 0xAAAA_0002]
+    assert passed_on[0] == 4
+    if n_sums == 8:
+        await write_code_words(bus, 0, 0x200 + n_words - 1, [0x8888_0000, 0x8888_0001])
+        assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == 0x200 + n_words
+        await ClockCycles(dut.clk, 3)
+        assert int(ch.g_data.data_mem[n_words - 1].value) == 0x8888_0000 and passed_on[0] == 5
+
+
+@cocotb.test()
+async def code_write_to_the_absent_data_memory_is_dropped_and_stays(dut):
+    # a build without the data code: every address with the memory select set takes
+    # nothing and stays, and the code that was loaded tracks as before
+    bus = await start(dut)
+    assert build_of(dut) == (1023, 6)
+    codes = to_sign_mag(signal(PRN, 1000.0, 0, 3))
+    await set_up_channel(bus, 0, PRN, 1000.0)
+    assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == 32  # one past the code's last word
+    await enable_channel(bus, 0, on=False)
+    passed_on = await count_code_writes(dut)
+    for addr in (R.CODE_WR_DATA_CODE, R.CODE_WR_DATA_CODE + 5, R.CODE_WR_DATA_CODE + 31):
+        await write_code_words(bus, 0, addr, [0xFFFF_FFFF] * 40)
+        assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == addr, hex(addr)
+    await ClockCycles(dut.clk, 3)
+    assert passed_on[0] == 0
+    await enable_channel(bus, 0)
+    dumps = await run_playback(bus, codes)
+    assert_dumps_equal(dumps[0], model(dut, PRN, 1000.0).run(codes), ignore_sample=True)
+    assert len(dumps[0]) >= 2
 
 
 # ---- integration length, dump burst, first-sample latch, wide code step ------------------
@@ -1281,6 +1338,40 @@ async def both_code_memories_load_over_the_bus(dut):
     swapped.set_steps(FAST_CARR, JUST_UNDER_A_CHIP)
     swapped.enabled = True
     assert swapped.run(samples) != expected
+
+
+@cocotb.test()
+async def code_write_cursor_stops_one_past_the_last_word_in_both_memories(dut):
+    # each memory written with its 320 words and more: the address stops at 320 and at
+    # 0x200 + 320. The code memory's excess is long enough that a word index carrying into
+    # the memory select would put words into the data code, and the dumps are those of the
+    # first 320 words of each
+    bus = await start(dut)
+    assert build_of(dut) == (10230, 8)
+    rng = np.random.default_rng(41)
+    chips = 1 - 2 * rng.integers(0, 2, size=(2, 10230))
+    excess = [int(w) for w in rng.integers(0, 2**32, size=197, dtype=np.uint64)]
+    samples = random_samples(3 * 10_230 + 500, seed=42)
+    for addr, code in ((R.CODE_WR_DATA_CODE, chips[1]), (0, chips[0])):
+        await write_code_words(bus, 0, addr, code_bits(code))
+        assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == addr + 320
+        for word in excess[:5]:
+            await bus.write(R.ch(0, R.CODE_WR_DATA), word)
+        assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == addr + 320
+    for word in excess[5:]:  # 0x200 lies 192 words past the code memory's end
+        await bus.write(R.ch(0, R.CODE_WR_DATA), word)
+        assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == 320
+    await program_channel(bus, 0, None, (FAST_CARR, JUST_UNDER_A_CHIP))
+    await load_playback(bus, samples)
+    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK)
+    await start_playback(bus, len(samples))
+    dumps = (await collect_dumps(bus, 1, n_sums=8))[0]
+    m = Channel(code_bits(chips[0]), code_len=10230, data_bits=code_bits(chips[1]))
+    m.set_steps(FAST_CARR, JUST_UNDER_A_CHIP)
+    m.enabled = True
+    expected = m.run(samples)
+    assert len(expected) == 3
+    assert_dumps_equal(dumps, expected, ignore_sample=True)
 
 
 @cocotb.test()

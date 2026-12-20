@@ -75,7 +75,9 @@ module ch_slot #(
     assign code_addr = code_addr_r;
 
     // a code word is passed on if the build has the word: within the code's length, and
-    // in the data code's memory only where there is one
+    // in the data code's memory only where there is one. Only a word passed on advances the
+    // address, so the word index stops one past a memory's last word; that is at most 511
+    // (the core's guard on CODE_LEN), so it never carries into the memory select
     wire code_word_ok = ({23'd0, code_addr[8:0]} < CODE_WORDS) &&
                         ((DATA_CODE != 0) || !code_addr[9]);
     always @(posedge clk) begin
@@ -120,8 +122,9 @@ module ch_slot #(
                 end
                 C_SPACING_Q: spacing <= wdata[1:0];
                 C_CODE_WR_ADDR: code_addr_r <= wdata[9:0];
-                C_CODE_WR_DATA: if (!en) begin  // the chip cache refreshes while disabled
-                    code_we <= code_word_ok;  // a word the build lacks: dropped
+                // the chip cache refreshes while disabled; a word the build lacks is dropped
+                C_CODE_WR_DATA: if (!en && code_word_ok) begin
+                    code_we <= 1'b1;
                     code_addr_r <= code_addr_r + 10'd1;
                 end
                 default: ;

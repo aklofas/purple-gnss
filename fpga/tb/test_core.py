@@ -56,6 +56,7 @@ CASES = [
     "meas_period_written_mid_run_counts_from_the_write",
     "meas_seq_counts_strobes_and_guards_the_latch_read",
     "code_write_past_the_code_is_dropped",
+    "code_write_address_past_the_end_drops_and_stays",
     "dump_burst_is_head_sums_tail",
     "integ_register_reads_back_and_clamps",
     "meas_dump_cnt_counts_dumps_at_integ_20",
@@ -78,6 +79,7 @@ CASES = [
     # whole 10,230-chip codes with a data code
     "pilot_dump_burst_matches_model",
     "both_code_memories_load_over_the_bus",
+    "code_write_cursor_stops_one_past_the_last_word_in_both_memories",
     "soft_reset_in_a_pilot_build",
     "ca_channel_in_the_long_memory_over_the_bus",
     *INPUT_CASES,
@@ -91,7 +93,9 @@ SMALL_CASES = [
     "two_channels_track_two_prns",
     "dump_block_unused_offsets_read_the_tail",
     "code_write_past_the_code_is_dropped",
+    "code_write_address_past_the_end_drops_and_stays",
     "measurement_block_at_0x30",
+    "code_write_to_the_absent_data_memory_is_dropped_and_stays",
     *LENGTH_CASES,
 ]
 
