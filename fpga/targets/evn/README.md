@@ -12,6 +12,7 @@ From this directory (`fpga/targets/evn`):
 ./build.sh            # one channel: build/n1/top.bit, report.txt
 ./build.sh 8          # eight channels: build/n8/
 ./build.sh 12 ca      # twelve channels with 1,023-chip code memories and no data code: build/ca12/
+SEED=2 ./build.sh 8   # the same design placed from another seed: build/n8-s2/
 openFPGALoader -b crosslinknx_evn build/n1/top.bit
 ```
 
@@ -31,7 +32,9 @@ nothing without a warning, it counts the pull-ups and pull-downs in the FASM aga
 names and the constraint SCK was timed against with the file's `create_clock` (a
 `create_clock` that names no net is only a warning to nextpnr, which then times SCK against
 12 MHz), and prints the utilization and the fmax of the fabric clock and of the SPI clock
-domain. Every check comes before the bitstream is packed, so a failed one leaves no `top.bit`.
+domain, each with its margin over the constraint in percent. Place and route start from
+nextpnr's seed 1 unless `SEED` says otherwise: a design near the device's capacity can route
+from one seed and not from another, so a channel count is judged on several. Every check comes before the bitstream is packed, so a failed one leaves no `top.bit`.
 `report.txt` also records the source commit, the image's `BUILD_ID` word (the commit's first
 seven digits and a bit for uncommitted changes, which the loaded image reads back at 0x0013),
 the SHA-256 of `top.bit` (two images of the same
