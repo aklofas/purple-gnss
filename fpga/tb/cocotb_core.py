@@ -2001,11 +2001,11 @@ async def a_dump_between_the_burst_and_the_ack_stays_pending_and_is_read_next(du
 
 
 @cocotb.test()
-async def a_dump_on_the_clock_of_an_ack_wins(dut):
+async def ack_of_the_last_dump_around_the_landing_of_the_next_leaves_it_pending(dut):
     # the acknowledgment of dump n written at every clock around the landing of dump n + 1.
-    # Before it, the bit clears and the new dump sets it again; on the clock of the landing
-    # the dump wins, and after it the count is stale: either way the new dump stays pending
-    # and is counted as missed, and at no clock is it left without its bit
+    # Before it, the bit clears and the new dump sets it again; from the clock of the landing
+    # on the count is stale (DUMP_CNT moves with the sums): the new dump stays pending and
+    # is counted as missed, and at no clock is it left without its bit
     bus = await start(dut)
     words = random_words(105)
     offsets = range(-6, 7)
@@ -2037,6 +2037,43 @@ async def a_dump_on_the_clock_of_an_ack_wins(dut):
     at = [landing for landing, _ in outcomes].index(1)
     assert 2 <= at <= len(offsets) - 3
     assert [missed for _, missed in outcomes] == [0] * at + [1] * (len(offsets) - at), outcomes
+    assert not feeder.done()
+
+
+@cocotb.test()
+async def a_dump_on_the_clock_of_an_ack_wins(dut):
+    # a master that guessed: the count of dump n + 1 written at every clock around that
+    # dump's landing, dump n served before. Before the landing the count names no dump yet;
+    # after it, it names the dump in the holding registers and clears its bit; on the clock
+    # of the landing the count is right as well, and the dump wins: its bit stays
+    bus = await start(dut)
+    words = random_words(109)
+    offsets = range(-6, 7)
+    codes = random_samples((len(offsets) + 2) * PERIOD, seed=110)
+    await set_up_fast_channel(bus, 0, words)
+    await bus.write(R.CTRL, R.CTRL_ENABLE)
+    feeder = cocotb.start_soon(feed_pins(dut, codes))
+    slot = dut.g[0].slot
+    outcomes = []
+    for n, offset in enumerate(offsets, start=1):
+        await until_sample(dut, n * PERIOD + 50)
+        assert (await burst_of(bus, 0))[0] == n
+        await bus.write(R.dump_ack(0), n)
+        assert await bus.read(R.DUMP_PENDING) == 0
+        await until_sample(dut, (n + 1) * PERIOD + offset)
+        dut.bus_addr.value = R.dump_ack(0)
+        dut.bus_wdata.value = n + 1
+        dut.bus_we.value = 1
+        await RisingEdge(dut.clk)
+        landing = int(slot.dump.value)  # as the edge that took the write saw it
+        dut.bus_we.value = 0
+        await ClockCycles(dut.clk, 12)
+        outcomes.append((landing, await bus.read(R.DUMP_PENDING)))
+    assert [landing for landing, _ in outcomes].count(1) == 1, outcomes
+    at = [landing for landing, _ in outcomes].index(1)
+    assert 2 <= at <= len(offsets) - 3
+    assert [pending for _, pending in outcomes] == [1] * (at + 1) + [0] * (len(offsets) - at - 1), outcomes
+    assert await bus.read(R.ch(0, R.DUMP_MISSED)) == 0
     assert not feeder.done()
 
 
