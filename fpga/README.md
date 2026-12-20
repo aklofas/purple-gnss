@@ -26,10 +26,9 @@ cells as nextpnr counts them, each a LUT4 site, and 84 EBR):
 
 | Channels | LUT4 | FF | EBR | fmax, fabric clock | fmax, SCK | Bitstream (compressed) |
 |---|---|---|---|---|---|---|
-| 1, L1 C/A (`build.sh 1 ca`) | 3,281 | 1,987 | 19 | 144.2 MHz | 290.6 MHz | 261 KB |
-| 12, L1 C/A (`build.sh 12 ca`) | 18,235 | 12,162 | 30 | 99.3 MHz | 184.7 MHz | 569 KB |
-| 1, L5 / E5a (`build.sh`) | 3,592 | 2,108 | 20 | 149.8 MHz | 251.8 MHz | 270 KB |
-| 8, L5 / E5a (`build.sh 8`) | 14,282 | 9,395 | 34 | 104.8 MHz | 156.8 MHz | 518 KB |
+| 1 (`build.sh`) | 4,210 | 2,178 | 38 | 123.1 MHz | 263.3 MHz | 339 KB |
+| 11 (`build.sh 11`) | 21,201 | 12,908 | 58 | 83.1 MHz | 164.5 MHz | 693 KB |
+| 12 with 1,023-chip code memories and no data code (`build.sh 12 ca`) | 19,612 | 12,488 | 48 | 77.2 MHz | 237.2 MHz | 660 KB |
 
 The LUT4 column is nextpnr's count of logic cells in use, carry and wide-function cells
 included, the unit of the device's 32,256. The SCK column is its figure for the paths inside
@@ -38,17 +37,35 @@ at the master. LUT4 counts move by a few percent from one version of the tools t
 and with an unrelated small change (each build's `report.txt` names the versions); the
 flip-flop and EBR counts do not.
 
-Each of the two playback RAMs takes 18 EBR (the builds in the table had one): a 32-bit word only fits the block's 512 × 36 geometry,
+Eleven channels are what the device takes with this toolchain. The count stated is the
+largest that places and routes from three placement seeds (`SEED=1`, `2`, `3`) with the
+fabric clock at least 20 % above its 40.1 MHz constraint and the SCK domain at least 20 %
+above its 25 MHz. Eleven channels fill 66 % of the logic cells and route from all three
+in five to seven minutes, at 76.0 to 83.1 MHz and 154.3 to 164.5 MHz. Twelve
+(22,782 cells, 71 %) route from seeds 2 and 3, at 62.6 and 69.1 MHz,
+and not from seed 1: its router ran 418 iterations in 45 minutes and never had fewer than 191
+overused wires. Thirteen (25,015 cells, 78 %) did not route from any of the three in 45
+minutes. A build that routes from one seed is a valid image, so a twelve-channel one can
+be had by trying seeds; it is not a count to plan on.
+
+Each of the two playback RAMs takes 18 EBR: a 32-bit word only fits the block's 512 × 36 geometry,
 so 9,216 words need 18 blocks (packing 18 samples into 36-bit words would hold 165,888 samples
-in the same 18 blocks; 16 blocks hold 131,072 samples as 32-bit words). Each L1 C/A channel adds about 1,360 LUT4, 925
-flip-flops and one EBR (its code), several times the correlator alone: the per-channel control and measurement
-registers (step, phase, latch and first-sample words) and the readback mux of the dump and
-latch words are most of it. Holding the phase words only in the channel's NCOs (the stored copies
-serve the three-way reload) is the remaining trim when channel count matters.
-A channel for GPS L5 or Galileo E5a, with 10,230-chip codes, the data code and its two sums,
-adds about 1,530 LUT4, 1,040 flip-flops and two EBR (one per code): an eighth more logic than
-an L1 C/A channel ((8 channels − 1 channel) / 7 against (12 − 1) / 11). Eight of them take
-44 % of the device's LUT4 with the fabric clock at 105 MHz.
+in the same 18 blocks; 16 blocks hold 131,072 samples as 32-bit words). A channel adds about
+1,700 LUT4, 1,073 flip-flops and two EBR, one per code memory ((11 channels − 1
+channel) / 10). In a synthesis that keeps the modules apart, with a carry or wide-function
+cell counted as two logic cells, three fifths of a channel's logic and 792 of its
+flip-flops are the correlator (`rtl/channel.v`: the NCOs, the code lookup, the eight
+accumulators, their holding registers and the measurement latch), and two fifths and 281
+flip-flops the channel's slot of the register map (`rtl/ch_slot.v`: the step, phase, length
+and first-sample words, the pending and missed logic and the slot's share of the readback
+mux). The stored copies of the three phase words are 80 of the slot's flip-flops. They serve the three-way reload: a write to one phase word loads all
+three into the NCOs, the other two as they were last written. Without the copies a phase
+write would load its own word only, so a master that rewrites one phase word after a run
+would find the other two where the run left them; one that writes all three, as
+[Phase words](#phase-words) asks, would see no difference. That is the remaining trim
+when the channel count matters. With 1,023-chip code memories and no data code
+(`build.sh 12 ca`) a channel has one EBR and six sums, and twelve route from seed 1, the
+only one tried, with the fabric clock at 77.2 MHz.
 The fabric clock on the EVN is 37.5 MHz; the target design's is 38.4 MHz. The SPI slave's frame
 logic is a second clock domain, clocked by SCK and constrained at its rated 25 MHz.
 
@@ -75,8 +92,8 @@ it, so a gate run, `PYRX_CAPTURES=… PYRX_REQUIRE_CAPTURES=1 .venv/bin/pytest f
 pass by skipping them. That check comes first: with it set and a recording missing, the
 closed-loop runs fail too, whether or not `FPGA_SLOW` asks for them.
 The closed-loop RTL runs are skipped unless `FPGA_SLOW=1` is set as well; run them with
-`PYRX_CAPTURES=… FPGA_SLOW=1 SIM=verilator .venv/bin/pytest fpga/tb/test_loop.py` (about two
-and a half minutes for L1 C/A and one for the L5 pilot). Lint: `verilator --lint-only -Wall fpga/rtl/*.v --top-module rx_spi` is clean,
+`PYRX_CAPTURES=… FPGA_SLOW=1 SIM=verilator .venv/bin/pytest fpga/tb/test_loop.py` (about three
+minutes for L1 C/A, one for the L5 pilot and five for the two bands at common latches). Lint: `verilator --lint-only -Wall fpga/rtl/*.v --top-module rx_spi` is clean,
 and so is the build with 1,023-chip code memories and no data code (add
 `-GCODE_LEN=1023 -GDATA_CODE=0`); the
 board top adds the Lattice primitives, see the target README.
@@ -91,7 +108,7 @@ build missing or older than its sources fails its cases and says so. A case that
 numbers logs its seed, and `COCOTB_RANDOM_SEED=N` with the same case repeats the run (cocotb
 derives each case's numbers from the seed and the case's name, so another case, or a copy of
 the bench under another module name, draws other numbers).
-The whole `fpga` run takes about fifteen minutes; the two channel cases on
+The whole `fpga` run takes about twenty-five minutes; the two channel cases on
 200 ms of the L1 recording are 90 s each, the two on 100 ms of the L5 band recording 45 s each.
 
 ## Sample encoding and channel arithmetic
@@ -126,12 +143,27 @@ Real samples need a nonzero IF. At zero IF a real stream holds one projection of
 only, so at some carrier phases a component is absent from the samples altogether: a pilot,
 which is in quadrature to its data component, can vanish from them.
 
-A core is built with one kind of channel (`rtl/channel.v`'s parameters). By default
+Every channel of a core is the same (`rtl/channel.v`'s parameters), and what a channel
+tracks is set at run time: its input, its code and the code's length. By default
 `CODE_LEN` = 10230 with `DATA_CODE` = 1: each channel has a code memory of 10,230 chips and a
 second one for a data component's code, as a signal tracked on its pilot needs (GPS L5,
 Galileo E5a), and takes a shorter code by its `CH_CODE_LEN` (1,023 for L1 C/A). With
 `CODE_LEN` = 1023 and `DATA_CODE` = 0 the channels hold an L1 C/A code and nothing more
-(`build.sh N ca`). The sample format does not depend on the build. The core does not elaborate with more
+(`build.sh N ca`). The sample format does not depend on the build.
+
+A code is whatever its memory holds, entry by entry, so the entries need not be chips.
+Galileo E1's 4,092-chip codes with their square subcarrier load as 8,184 half chips
+(`pyrx.signalspec.E1.replica`; E1-C in the code memory, E1-B in the data code's), with
+`CH_CODE_LEN` = 8184 and a code step for 2.046 MHz: a code period is then 4 ms. On the L1
+recording's Galileo E02 (46.7 dB-Hz), with the NCOs fixed where `pyrx`'s acquisition found the
+satellite, the model's prompt sums over four whole periods are 29,001 to 33,311 in magnitude
+on the code and 527 to 2,837 four chips away. `recording_e1_one_code_period` in
+`fpga/tb/cocotb_channel.py` holds the RTL to the model's dumps over two periods, with the
+sums on the code above 14,500 and the ones four chips away below 4,644, and
+`e1_code_period_through_the_core` in `fpga/tb/cocotb_core.py` holds one period through the
+register map. That is a correlation, not a tracking loop (see "Not built" below).
+
+The core does not elaborate with more
 than 32 channels (the map's slots) or with a code longer than 16,352 chips (511 words:
 the word index of `CODE_WR_ADDR` has nine bits and stops one past a code's last word), and `targets/evn/build.sh` takes a channel count from 1 to 32.
 
@@ -153,8 +185,9 @@ it exactly.
    negates the mix.
 3. Six accumulators, early/prompt/late × I/Q, 25 bits wide, wrapping on overflow: a dump
    of up to 2,796,202 samples at ±6 each cannot wrap them, and 20 code periods of 38,400
-   samples are 768,000. Nothing checks the count, and a code step far below the code's rate
-   makes a dump that long. A channel with the
+   samples (1 ms at 38.4 MHz) are 768,000. Of a 4 ms code at that rate, 153,600 samples a
+   period, 18 periods are inside the bound and 19 are not. Nothing checks the count, and a
+   code step far below the code's rate makes a dump that long. A channel with the
    data code has two more, `IPD` and `QPD`: the same mix times the data code's chip at the
    chip index, the prompt position, on the pilot's code phase (the two codes of a satellite
    are chip-aligned). That makes eight sums per dump.
@@ -175,15 +208,26 @@ it exactly.
 
 The carrier step word is `round(f / f_sample × 2^32)` modulo 2^32 (a negative frequency is its
 two's complement) with `f` the IF plus Doppler
-(`fpgamodel.channel.nco_step`). The code step word is `round(chip rate / f_sample × 2^34)`,
+(`fpgamodel.channel.nco_step`). The sign of the IF is the sign of `f`, and nothing else in
+the core knows it. A complex input carries a signal below zero frequency as it is. A real
+input holds both signs of every frequency, and the step's sign chooses the one the channel
+follows: with the opposite step the sums are the conjugate ones (to a count or two, the
+NCO's phase being a two's-complement word). A front end whose oscillator is above the band
+delivers the signal at IF − Doppler with its phase reversed; a negative IF, `f` = −IF +
+Doppler, follows the image whose phase is the signal's, so Doppler and carrier phase keep
+their sense. The code step word is `round(chip rate / f_sample × 2^34)`,
 chips per sample with 34 fraction bits (`fpgamodel.channel.code_step`), so the chip index
 advances at most once per sample and the sample rate only has to exceed the chip rate: L1 C/A
 at 38.4 MHz is 0.027 chips per sample, a 10.23 Mchip/s code 0.266 (0.426 at the 24 MHz of the
 L5 band recording). The cost of the sample formats and the 3-level oscillator against a float
 correlator is measured below.
 
-Not built: anything for secondary codes in the FPGA, the search for them, and a core with
-channels of both kinds (two sample streams, a band per channel).
+Not built: anything for secondary codes in the FPGA and the search for them; tracking of
+Galileo E1, which wants dumps at the 1 ms epochs inside its 4 ms code (`CODE_EPOCHS` is in
+the map for that and reads 1) and a check against the side peaks of its correlation; a
+check on the link's frames (a word corrupted on the wires is taken as it arrives); and
+sixteen channels, eight satellites on two bands, which this device does not hold with this
+toolchain ([Boards](#boards)).
 
 ## Register map
 
@@ -487,8 +531,9 @@ returned the model's eight sums from recorded GPS L5 samples, one bit per part: 
 on four lanes at the same rates and on one lane at 4.27 and 21.3 MHz, the first and last
 channel of an eight-channel build on four lanes at 21.3 MHz and at 32 MHz sampled late, and
 those two channels at 21.3 MHz with a Galileo E5a signal as well. Those runs were of the
-builds with register map 0x0400; the pin timing that follows was measured on the slave of
-map 0x0300. Read data changed 14 to 18 ns after the falling edge of SCK, measured at the master's
+builds with register map 0x0400, which had one kind of channel per build; the builds of
+map 0x0500 have run in simulation only. The pin timing that follows was measured on the
+slave of map 0x0300. Read data changed 14 to 18 ns after the falling edge of SCK, measured at the master's
 end of the wires, so a master that samples on the next rising edge needs SCK low for that long
 plus its own setup time: above about 20 MHz, sample half a clock late (the OCTOSPI's SSHIFT).
 
@@ -538,7 +583,7 @@ second after it is a transient that says nothing about tracking.
 | Loop around | Doppler compared with pyrx's | Doppler, RMS difference | Code-period start, largest difference |
 |---|---|---|---|
 | the model (`fpga/model/tests/test_loop.py`) | the loop's own value, `Tracker.doppler` | 0.072 Hz | 0.0005 chips |
-| the RTL over SPI (`fpga/tb/test_loop.py`, `FPGA_SLOW=1 SIM=verilator`, two and a half minutes) | the value the carrier step word written after each dump implies (one step is 0.0056 Hz at 24 Msps) | 0.072 Hz | 0.0005 chips |
+| the RTL over SPI (`fpga/tb/test_loop.py`, `FPGA_SLOW=1 SIM=verilator`, three minutes) | the value the carrier step word written after each dump implies (one step is 0.0056 Hz at 24 Msps) | 0.072 Hz | 0.0005 chips |
 
 Both rows were measured with the integrator hold in the loop. Bounds: 0.1 Hz RMS and 0.001
 chips, set from measured failures (a PLL gain of twice or half
@@ -603,6 +648,44 @@ still agrees with pyrx's to 0.002 chips, so no finer spacing was added.
 Not in the model: the pull-in, the secondary code's search, what pyrx's observations make of
 an outage the loop coasted through (the loop itself coasts on a sum without signal, as above,
 and `PilotTracker.coasting` says when), and symbol decoding; those are the firmware's.
+
+### At 38.4 MHz
+
+The same pilot loop at the target design's sample rate, on a synthetic GPS L5 signal (PRN 18
+at 45 dB-Hz, `pyrx.synth.synth_pilot`) in both sample formats. `pyrx.tracking.track` works
+on the quantized samples, the values the channel takes, and the loop is closed on the model
+channel's dumps from 500 epochs after the sync, for 1.05 s
+(`fpga/model/tests/test_pilot_loop_38m4.py`):
+
+| Samples | Doppler, RMS difference | Code-period start, largest difference |
+|---|---|---|
+| 1-bit I/Q at zero IF | 0.023 Hz | 0.0009 chips |
+| 2-bit real at an IF of 8.7 MHz | 0.032 Hz | 0.0012 chips |
+
+In both the loop stayed locked and took every 20 ms sum; the bounds are 1.5 times the rows.
+At 10.23 / 38.4 chips per sample `CODE_STEP_HI` is 1. This is the model alone: nothing in
+the RTL knows the sample rate, and the benches hold it to the model at 24 MHz and 8 MHz.
+
+### Two bands at common latches
+
+GPS PRN 18 is on both recordings, two channels of one front end on one sample clock
+(L1 C/A at 41.3 dB-Hz, L5 at 45.5 dB-Hz). A C/A channel on input 0 runs the L1 loop from the
+start of the recording and a pilot channel on input 1 the pilot loop from 2000 epochs after
+its sync, each closed on its own dumps, and a measurement strobe every 240,000 samples
+(10 ms) latches both channels on the same sample. Each latch is compared with pyrx's track
+of its file at that sample, and the two bands with each other, over 114 latches in 1.13 s
+(`fpga/model/tests/test_common_latch.py`):
+
+| Between the bands, each taken against pyrx | Largest | Bound |
+|---|---|---|
+| the code phase at the latch, as time | 0.98 ns | 1.47 ns |
+| the carrier phase's change since the first latch | 0.0038 cycles | 0.0057 cycles |
+
+An L5 latch taken one sample late reads 42 ns. The RTL run (`common_latch_rtl` in
+`fpga/tb/test_loop.py`, with `FPGA_SLOW=1 SIM=verilator`, five minutes) drives a
+two-channel core over SPI the same way, one lane serving both channels: 4,700 C/A dumps,
+1,185 pilot dumps and 118 common latches, every dump, step word and latch equal to what the
+model's two loops give on the same samples.
 
 ## Quantization loss
 

@@ -10,9 +10,9 @@ From this directory (`fpga/targets/evn`):
 
 ```
 ./build.sh            # one channel: build/n1/top.bit, report.txt
-./build.sh 8          # eight channels: build/n8/
+./build.sh 11         # eleven channels, the most that route from every seed tried: build/n11/
 ./build.sh 12 ca      # twelve channels with 1,023-chip code memories and no data code: build/ca12/
-SEED=2 ./build.sh 8   # the same design placed from another seed: build/n8-s2/
+SEED=2 ./build.sh 11  # the same design placed from another seed: build/n11-s2/
 openFPGALoader -b crosslinknx_evn build/n1/top.bit
 ```
 
@@ -191,8 +191,8 @@ wires and no supply wire between the boards.
    and a prescaler for a CLK of up to 25 MHz (kernel clock / (PRESCALER + 1)). Every other
    OCTOSPI field stays at its reset value of 0 (DQSE, CSBOUND, REFRESH, MAXTRAN, DMM: do not
    start from a flash memory's configuration). Do not go
-   much below 1 MHz: a dump's service in step 4 is a burst of eight words, a write and a
-   read, about 410 CLK cycles on one line (470 with a poll of `DUMP_PENDING`) plus the host's
+   much below 1 MHz: a dump's service in step 4 is a burst of eight words and a write,
+   about 345 CLK cycles on one line (410 with a poll of `DUMP_PENDING`) plus the host's
    turnaround, against 0.64 ms between
    dumps (`DUMP_MISSED` counts up when it no longer fits). The OCTOSPI holds NCS high for at
    least a CLK cycle between commands; the slave wants five fabric clocks, 143 ns at the
@@ -233,8 +233,9 @@ wires and no supply wire between the boards.
    run, soft-reset or press SW2 and start again at step 3).
 5. Run `fpgamodel.channel.Channel` on the same code words and 2-bit samples with the same steps and phase
    (`set_steps`, `set_phase(0, CODE_PHASE_FRAC, CODE_CHIP)`, `enabled = True`, `run`): the
-   board returns as many dumps as the model, and each dump's epoch and six sums equal the
-   model's (the board reports no sample index, so the model's `sample` field is not compared).
+   board returns as many dumps as the model, and each dump's count (the model's `epoch`
+   field) and six sums equal the model's (the board reports no sample index, so the model's
+   `sample` field is not compared).
    In `fpga/tb/cocotb_spi.py`, `board_sequence_over_spi` is this sequence in simulation on
    one lane with synthetic samples, `board_sequence_over_spi_quad` the same on four lanes and
    `board_sequence_over_spi_recording` on one lane with the recording. At the end
@@ -247,7 +248,21 @@ codes are loaded, the pilot's 320 words from `CODE_WR_ADDR` = 0 and the data cod
 `L5_20211226_082401_24MHz_IQ.bin`) and `INPUT_FMT` (0x0015) = 1 says so; `CODE_STEP_HI` (0x100E) is
 written before `CODE_STEP`; and a dump is a burst of ten words.
 `pilot_dump_read_on_four_lanes_and_on_one` in the same bench file exercises these differences
-in simulation. On the board, with the builds of register map 0x0400, these steps returned the
-model's eight sums in every dump: from the one-channel build with a GPS L5 signal of the
-recording, and from the first and last channel of the eight-channel build with a GPS L5 and a
-Galileo E5a signal.
+in simulation.
+
+An L1 C/A channel in the default build takes one more write, `CH_CODE_LEN` (0x1036) = 1023
+before the phase words, since a channel's length is `CODE_LEN_MAX` after a reset. Its dump
+is ten words too, and `IPD`/`QPD` are then sums against whatever the data code's memory
+holds: load known words there to compare them, or leave them out. Both bands at once: the
+L1 samples to `PB_DATA0` and the 1-bit I/Q samples to `PB_DATA1` (0x0111, after `PB_ADDR1`
+(0x0110) = 0), `INPUT_FMT` = 2, the C/A channel enabled with `CH_CTRL` = 1 and the pilot
+channel with `CH_CTRL` = 5 (input 1); one `PLAYBACK_CTRL` write starts both streams.
+`recording_l1_on_input_0_l5_and_e5a_on_input_1` in `fpga/tb/cocotb_core.py` is that in
+simulation.
+
+What has run on a board: with the builds of register map 0x0400, whose channels were of one
+kind per build, these steps returned the model's sums in every dump, six from the L1 C/A
+builds and eight from the one-channel build with a GPS L5 signal of the recording and from
+the first and last channel of the eight-channel build with a GPS L5 and a Galileo E5a
+signal. No build of register map 0x0500 has been loaded on a board: for these builds the
+sequence has run in simulation only.

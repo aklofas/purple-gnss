@@ -1,9 +1,10 @@
 """rx_core: register bus, global registers, sample mux and playback RAM around channels.
 
 Synthetic stimulus at 8 MHz (2 MHz IF): 12 ms is then 96 000 samples, which fits the board's
-147 456-sample playback RAM. N_CHANNELS = 2, except for the cases the 12- and 16-channel
-builds run and for the builds with 10,230-chip codes and the data code, which have one channel
-and three; the cases that run in both kinds of build read what the build is from the design.
+147 456-sample playback RAM. Most cases run on two channels with 10,230-chip code memories
+and the data code; `test_core.py` lists the other builds (1 to 18 channels, some with
+short code memories and no data code), and a case that runs in builds of both sizes reads
+what the build is from the design.
 """
 
 from dataclasses import replace
