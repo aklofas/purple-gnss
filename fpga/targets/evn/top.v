@@ -17,7 +17,8 @@
 module top #(
     parameter N_CHANNELS = 1,
     parameter CODE_LEN   = 10230,  // chips of code memory per code of every channel
-    parameter DATA_CODE  = 1       // 1: channels with the data code and its prompt sums
+    parameter DATA_CODE  = 1,      // 1: channels with the data code and its prompt sums
+    parameter [31:0] BUILD_ID = 32'd0  // the core's BUILD_ID word, set by build.sh
 ) (
     input  wire       btn_rst_n,
     input  wire       spi_sck,
@@ -92,7 +93,9 @@ module top #(
     assign spi_io[2] = spi_io_oe[2] ? spi_io_o[2] : 1'bz;
     assign spi_io[3] = spi_io_oe[3] ? spi_io_o[3] : 1'bz;
 
-    rx_spi #(.N_CHANNELS(N_CHANNELS), .CODE_LEN(CODE_LEN), .DATA_CODE(DATA_CODE)) rx (
+    rx_spi #(
+        .N_CHANNELS(N_CHANNELS), .CODE_LEN(CODE_LEN), .DATA_CODE(DATA_CODE), .BUILD_ID(BUILD_ID)
+    ) rx (
         .clk(clk), .rst(rst),
         .spi_sck(spi_sck), .spi_cs_n(spi_cs_n),
         .spi_io_i(spi_io), .spi_io_o(spi_io_o), .spi_io_oe(spi_io_oe),

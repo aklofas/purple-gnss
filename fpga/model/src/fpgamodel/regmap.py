@@ -42,6 +42,9 @@ LINK_STATUS = 0x0F  # 15:0 frames rejected by signature, 23:16 write overruns, 3
 CODE_LEN_MAX = 0x10  # chips of code memory per code: the largest CH_CODE_LEN
 N_SUMS = 0x11  # correlator sums per dump: 6, or 8 in a build with the data code
 CODE_EPOCHS = 0x12  # epochs per code period; a dump is CH_INTEG epochs
+# 31:4 the first seven hexadecimal digits of the commit an image was built from, bit 0 set
+# when the tree had uncommitted changes; 0 where no build script gave one
+BUILD_ID = 0x13
 N_INPUTS = 0x14  # sample inputs: 2
 # bit i set: input i carries complex samples of one bit per part; clear: real sign and magnitude
 INPUT_FMT = 0x15

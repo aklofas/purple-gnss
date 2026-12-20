@@ -132,8 +132,8 @@ async def unmapped_reads_zero_writes_ignored(dut):
     held = {R.MEAS_PERIOD: 0x1357_9BDF, R.ch(0, R.CH_INTEG): 7, R.ch(1, R.CH_INTEG): 9}
     for addr, value in held.items():
         await bus.write(addr, value)
-    unmapped = (0x0FFF, 0x13, 0x16, 0x102, 0x112, 0x205, R.ch(N_CHANNELS, 0), R.ch(N_CHANNELS, R.CH_INTEG),
-                R.ch(0, 0xFF), R.ch(0, 0x37), 0x2000, 0xFFFF)
+    unmapped = (0x0FFF, 0x07, 0x16, 0x17, 0x3F, 0x60, 0x102, 0x112, 0x205, R.ch(N_CHANNELS, 0),
+                R.ch(N_CHANNELS, R.CH_INTEG), R.ch(0, 0xFF), R.ch(0, 0x37), 0x2000, 0x3000, 0xFFFF)
     for addr in unmapped:
         await bus.write(addr, 0xDEADBEEF)
         assert await bus.read(addr) == 0, hex(addr)
@@ -1225,6 +1225,16 @@ async def version_and_build_words(dut):
     for addr in (R.CODE_LEN_MAX, R.N_SUMS, R.CODE_EPOCHS):  # read-only
         await bus.write(addr, 0xDEADBEEF)
     assert await bus.read_words(R.CODE_LEN_MAX, 3) == [code_len, n_sums, 1]
+
+
+@cocotb.test()
+async def build_id_reads_what_the_build_was_given(dut):
+    # the word a build script puts into the image: 0 in a build that was given none
+    bus = await start(dut)
+    given = {2: 0, 1: 0x1234_5671}[await bus.read(R.N_CHANNELS)]
+    assert R.BUILD_ID == 0x13 and await bus.read(R.BUILD_ID) == given
+    await bus.write(R.BUILD_ID, 0xDEADBEEF)  # read-only
+    assert await bus.read_words(R.CODE_EPOCHS, 3) == [1, given, 2]  # between its neighbors
 
 
 @cocotb.test()

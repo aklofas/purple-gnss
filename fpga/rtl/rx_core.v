@@ -22,7 +22,8 @@ module rx_core #(
     parameter CODE_AW    = ($clog2(CODE_LEN) > 6) ? $clog2(CODE_LEN) : 6,
     parameter ACC_W      = 25,
     parameter PB_DEPTH   = 147456,
-    parameter DATA_CODE  = 1
+    parameter DATA_CODE  = 1,
+    parameter [31:0] BUILD_ID = 32'd0  // read back as BUILD_ID: what a build script says of the image
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -69,7 +70,7 @@ module rx_core #(
                       A_EVT_CTRL = 12'h200, A_EVT_SEQ = 12'h201, A_EVT_SAMPLE_LO = 12'h202,
                       A_EVT_SAMPLE_HI = 12'h203, A_EVT_MISSED = 12'h204,
                       A_CODE_LEN_MAX = 12'h010, A_N_SUMS = 12'h011, A_CODE_EPOCHS = 12'h012,
-                      A_N_INPUTS = 12'h014, A_INPUT_FMT = 12'h015;
+                      A_BUILD_ID = 12'h013, A_N_INPUTS = 12'h014, A_INPUT_FMT = 12'h015;
     // a slot's offsets are in ch_slot.v; the core answers the measurement's sample count
     localparam [7:0] C_CODE_WR_DATA = 8'h0A, C_MEAS_SAMPLE_LO = 8'h34, C_MEAS_SAMPLE_HI = 8'h35;
 
@@ -261,6 +262,7 @@ module rx_core #(
                     A_CODE_LEN_MAX: bus_rdata <= CODE_LEN;
                     A_N_SUMS: bus_rdata <= N_SUMS;
                     A_CODE_EPOCHS: bus_rdata <= 32'd1;  // an epoch is a whole code period
+                    A_BUILD_ID: bus_rdata <= BUILD_ID;
                     A_N_INPUTS: bus_rdata <= 32'd2;
                     A_INPUT_FMT: bus_rdata <= {30'd0, input_fmt};
                     default: ;
