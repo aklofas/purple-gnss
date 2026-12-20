@@ -8,7 +8,7 @@ from cocotb.triggers import ClockCycles, RisingEdge
 from pyrx.acquisition import acquire_l1ca, acquire_signal
 from pyrx.codes import gps_ca
 from pyrx.samples import read_samples
-from pyrx.signalspec import E5A, L5
+from pyrx.signalspec import E1, E5A, L5
 
 from fpgamodel import regmap as R
 from fpgamodel.channel import (
@@ -1253,3 +1253,57 @@ async def measurement_latch_at_the_wrap_of_a_short_code(dut):
         assert await bench.latched() == _latch_of(m.measurement()), k
     assert m.epoch == 1 and m.chip_q < 4 * length
     await bench.finish()
+
+
+# ---- Galileo E1 as a code length: 8,184 entries, two per chip ---------------------------
+E1_PRN = 2  # Galileo E02 is on the L1 recording at about 47 dB-Hz
+E1_ENTRIES = 8184  # 4,092 chips, each times one cycle of the square subcarrier
+# |IP + jQP| of a whole 4 ms period measured with the model: 29,001 on the code, and up to
+# 2,322 four chips away. The bounds are half the one and twice the other.
+E1_ON_THE_CODE, E1_FOUR_CHIPS_AWAY = 14_500, 4_644
+
+
+@cocotb.test()
+async def recording_e1_one_code_period(dut):
+    # E1-C in the code memory and E1-B in the data code's, as pyrx holds its E1 replica; the
+    # length 8,184, the NCOs fixed where pyrx's acquisition found the satellite. 12 ms of
+    # the recording hold two whole code periods; every dump is the model's, and the pilot's
+    # prompt sum stands clear of the same channel's sum four chips away
+    x = read_samples(captures_dir() / RECORDING, FS, iq=False, duration=0.012).real
+    head = read_samples(captures_dir() / RECORDING, FS, iq=False, duration=0.020)
+    acq = acquire_signal(head, FS, F_IF, E1, E1_PRN)
+    assert acq.detected
+    rate = E1.replica_rate * (1 + acq.doppler / E1.carrier)
+    chip_q, frac = start_phase(acq.code_offset, rate, E1_ENTRIES)
+    pilot, data = code_bits(E1.replica(E1_PRN)), code_bits(E1.data_replica(E1_PRN))
+    assert len(E1.replica(E1_PRN)) == E1_ENTRIES and E1.replica_rate == 2.046e6
+    steps = nco_step(F_IF + acq.doppler, FS), code_step(rate, FS)
+    codes = to_sign_mag(x)
+    bench = ChannelBench(dut)
+    await bench.start()
+    await bench.load_code(pilot)
+    await bench.load_code(data, data=True)
+    for shift, bound in ((0, E1_ON_THE_CODE), (32, E1_FOUR_CHIPS_AWAY)):  # quarter entries
+        phase = (0, frac, (chip_q + shift) % (4 * E1_ENTRIES))
+        if shift:
+            await bench.restart()
+        bench.set_steps(*steps)
+        bench.set_code_len(E1_ENTRIES)
+        await bench.load_phase(*phase)
+        await bench.set_enable(True)
+        await run_all(bench, codes)
+        m = Channel(pilot, code_len=E1_ENTRIES, data_bits=data)
+        m.set_steps(*steps)
+        m.set_phase(*phase)
+        m.enabled = True
+        expected = m.run(codes)
+        whole = [abs(complex(d.ip, d.qp)) for d in expected[1:]]  # the first is what was left
+        assert len(whole) == 2, len(expected)
+        assert [d.sample - expected[0].sample for d in expected] == [0, 96_000, 192_000]
+        if shift:
+            assert max(whole) < bound, whole
+        else:
+            assert min(whole) > bound, whole
+            data_sums = [abs(complex(d.ipd, d.qpd)) for d in expected[1:]]
+            assert min(data_sums) > bound, data_sums  # E1-B is in the data code's sums
+        assert_dumps_equal(bench.dumps, expected)

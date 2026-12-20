@@ -111,6 +111,7 @@ SMALL_CASES = [
 # the L1 recording on one input and the L5 band recording on the other, three channels
 both_recordings = [needs_captures, needs_pilot_captures]
 RECORDING_CASES = [
+    pytest.param("e1_code_period_through_the_core", marks=needs_captures),
     pytest.param("recording_l1_on_input_0_l5_and_e5a_on_input_1", marks=both_recordings),
     pytest.param("recording_inputs_exchanged", marks=both_recordings),
 ]

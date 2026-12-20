@@ -62,6 +62,7 @@ PILOT_CASES = [
     "pilot_gaps_two_periods_per_dump_and_a_disable",
     pytest.param("recording_l5_100ms", marks=needs_pilot_captures),
     pytest.param("recording_e5a_100ms", marks=needs_pilot_captures),
+    pytest.param("recording_e1_one_code_period", marks=needs_captures),
     # a code shorter than the memory
     "ca_length_in_the_long_memory",
     "length_1000_not_a_multiple_of_32",
