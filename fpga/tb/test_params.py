@@ -8,7 +8,7 @@ import pytest
 
 from tb.conftest import RTL
 
-SOURCES = [str(RTL / name) for name in ("channel.v", "playback.v", "event_stamp.v", "rx_core.v")]
+SOURCES = [str(RTL / name) for name in ("channel.v", "ch_slot.v", "playback.v", "event_stamp.v", "rx_core.v")]
 
 
 def icarus(name: str, value: int) -> subprocess.CompletedProcess:

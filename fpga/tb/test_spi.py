@@ -43,7 +43,7 @@ CASES = [
 ]
 
 
-SOURCES = ("channel.v", "playback.v", "event_stamp.v", "rx_core.v", "cdc_fifo.v", "spi_slave.v", "rx_spi.v")
+SOURCES = ("channel.v", "ch_slot.v", "playback.v", "event_stamp.v", "rx_core.v", "cdc_fifo.v", "spi_slave.v", "rx_spi.v")
 
 
 @pytest.fixture(scope="module")

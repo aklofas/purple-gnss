@@ -1,5 +1,5 @@
-"""rx_core.v's register offsets and the README's register tables against fpgamodel.regmap,
-name for name and value for value."""
+"""The register offsets of rx_core.v and ch_slot.v and the README's register tables against
+fpgamodel.regmap, name for name and value for value."""
 
 import re
 
@@ -29,14 +29,17 @@ NOT_OFFSETS = {
     "EVT_FALLING", "CH_BASE", "CH_STRIDE", "DUMP_BURST", "CODE_WR_DATA_CODE",
 }  # fmt: skip
 
-SOURCE = (RTL / "rx_core.v").read_text()
+# the global block is the core's, a channel's block its slot's
+SOURCE = (RTL / "rx_core.v").read_text() + (RTL / "ch_slot.v").read_text()
 README = (FPGA / "README.md").read_text()
 
 
 def _localparams(prefix: str, width: int) -> dict[str, int]:
-    """{name: value} of every `<prefix>_<name> = <width>'h<hex>` localparam in rx_core.v."""
+    """{name: value} of every `<prefix>_<name> = <width>'h<hex>` localparam in the two files."""
     pattern = rf"\b{prefix}_(\w+)\s*=\s*{width}'h([0-9A-Fa-f]+)"
-    return {name: int(value, 16) for name, value in re.findall(pattern, SOURCE)}
+    found = set(re.findall(pattern, SOURCE))
+    assert len(found) == len(dict(found))  # an offset named in both files has one value
+    return {name: int(value, 16) for name, value in found}
 
 
 def test_global_offsets_match_regmap():
@@ -64,7 +67,7 @@ def test_every_offset_in_regmap_is_in_a_list():
 
 
 def _bit(pattern: str) -> int:
-    """The mask of the one bit index `pattern` captures, which must match once in rx_core.v."""
+    """The mask of the one bit index `pattern` captures, which must match once in the two files."""
     (index,) = re.findall(pattern, SOURCE)
     return 1 << int(index)
 
@@ -77,8 +80,8 @@ def test_control_bits_and_the_data_code_select_match_regmap():
     assert _bit(r"\bevt_enable <= bus_wdata\[(\d+)\]") == R.EVT_ENABLE
     assert _bit(r"\bevt_falling <= bus_wdata\[(\d+)\]") == R.EVT_FALLING
     # the memory select of a code write, where it is latched and where a word is refused
-    assert _bit(r"code_wsel_r\s*<= ch_code_addr\[ch_k\[KW-1:0\]\]\[(\d+)\]") == R.CODE_WR_DATA_CODE
-    assert _bit(r"!ch_code_addr\[k\]\[(\d+)\]") == R.CODE_WR_DATA_CODE
+    assert _bit(r"code_wsel_r\s*<= slot_code_addr\[ch_k\[KW-1:0\]\*10 \+ (\d+)\]") == R.CODE_WR_DATA_CODE
+    assert _bit(r"!code_addr\[(\d+)\]") == R.CODE_WR_DATA_CODE
 
 
 def _readme_tables() -> list[dict[str, str]]:

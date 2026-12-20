@@ -568,7 +568,7 @@ async def code_write_past_the_code_is_dropped(dut):
     bus = await start(dut)
     code_len, n_sums = build_of(dut)
     n_words = (code_len + 31) // 32
-    ch = dut.g[0].ch
+    ch = dut.g[0].slot.ch
     passed_on = [0]  # code words the core hands to the channel: a dropped one never gets there
 
     async def count_code_writes():
