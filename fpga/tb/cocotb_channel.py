@@ -22,6 +22,7 @@ from fpgamodel.channel import (
 from fpgamodel.compare import start_phase
 from fpgamodel.quantize import code_bits, to_iq_sign, to_sign_mag
 from tb.support import (
+    CA_LEN,
     F_IF,
     FS,
     PILOT_RECORDING,
@@ -30,13 +31,42 @@ from tb.support import (
     assert_dumps_equal,
     captures_dir,
     channel_steps,
+    data_words_of,
 )
 
 PRN = 7
 
 
-def model(prn=PRN, doppler=0.0, spacing_q=1, phase=(0, 0, 0)) -> Channel:
-    ch = Channel(code_bits(gps_ca(prn)))
+def short_len(dut) -> int:
+    """The length of the short random codes: 1,023 chips, or 1,024 in the build whose code
+    memory is exactly that long."""
+    return 1024 if int(dut.CODE_LEN.value) == 1024 else CA_LEN
+
+
+def short_channel(dut, code_words, seed: int, length: int = CA_LEN, **kwargs) -> Channel:
+    """The model of a channel with a code of `length` chips in the build under test: with
+    `ca_data_words(seed)` as its data code where the build has one."""
+    return Channel(code_words, code_len=length, data_bits=data_words_of(dut, seed), **kwargs)
+
+
+async def short_bench(dut, code_words, seed: int, length: int = CA_LEN) -> ChannelBench:
+    """A started bench with the code's length set and its words loaded and, in a build with
+    the data code, `ca_data_words(seed)` in that code's memory. The code phase is loaded as
+    zero with the length, as the core does on a CH_CODE_LEN write."""
+    bench = ChannelBench(dut)
+    await bench.start()
+    bench.set_code_len(length)
+    await bench.load_phase(0, 0, 0)
+    await bench.load_code(code_words)
+    data = data_words_of(dut, seed)
+    if data is not None:
+        await bench.load_code(data, data=True)
+    return bench
+
+
+def model(dut, prn=PRN, doppler=0.0, spacing_q=1, phase=(0, 0, 0)) -> Channel:
+    """A GPS L1 C/A channel as the build under test runs it."""
+    ch = short_channel(dut, code_bits(gps_ca(prn)), prn)
     ch.spacing_q = spacing_q
     ch.set_steps(*channel_steps(doppler))
     ch.set_phase(*phase)
@@ -44,9 +74,9 @@ def model(prn=PRN, doppler=0.0, spacing_q=1, phase=(0, 0, 0)) -> Channel:
     return ch
 
 
-def model_integ(n: int, **kwargs) -> Channel:
+def model_integ(dut, n: int, **kwargs) -> Channel:
     """`model` with the integration length written before the enable."""
-    ch = model(**kwargs)
+    ch = model(dut, **kwargs)
     ch.enabled = False
     ch.set_integ(n)
     ch.enabled = True
@@ -54,9 +84,7 @@ def model_integ(n: int, **kwargs) -> Channel:
 
 
 async def setup(dut, prn=PRN, doppler=0.0, spacing_q=1, phase=(0, 0, 0), integ=1) -> ChannelBench:
-    bench = ChannelBench(dut)
-    await bench.start()
-    await bench.load_code(code_bits(gps_ca(prn)))
+    bench = await short_bench(dut, code_bits(gps_ca(prn)), prn)
     bench.dut.spacing_q.value = spacing_q
     bench.set_integ(integ)
     bench.set_steps(*channel_steps(doppler))
@@ -77,7 +105,7 @@ async def aligned_clean(dut):
     codes = synthetic_codes(PRN, FS, F_IF, doppler, 0, 72_000, 200.0)
     bench = await setup(dut, doppler=doppler)
     await run_all(bench, codes)
-    expected = model(doppler=doppler).run(codes)
+    expected = model(dut, doppler=doppler).run(codes)
     assert len(expected) >= 2 and expected[1].ip > 2 * 24_000
     assert_dumps_equal(bench.dumps, expected)
 
@@ -90,7 +118,7 @@ async def doppler_and_noise(dut):
     codes = to_sign_mag(x.real)
     bench = await setup(dut, doppler=doppler)
     await run_all(bench, codes)
-    assert_dumps_equal(bench.dumps, model(doppler=doppler).run(codes))
+    assert_dumps_equal(bench.dumps, model(dut, doppler=doppler).run(codes))
 
 
 @cocotb.test()
@@ -99,14 +127,14 @@ async def valid_gaps_do_not_change_dumps(dut):
     codes = synthetic_codes(PRN, FS, F_IF, doppler, 0, 60_000, 45.0)
     bench = await setup(dut, doppler=doppler)
     await run_all(bench, codes, gap=3)
-    assert_dumps_equal(bench.dumps, model(doppler=doppler).run(codes))
+    assert_dumps_equal(bench.dumps, model(dut, doppler=doppler).run(codes))
 
 
 @cocotb.test()
 async def step_update_one_sample_before_dump(dut):
     doppler, new_doppler = 1000.0, 4000.0
     codes = synthetic_codes(PRN, FS, F_IF, doppler, 0, 72_000, 200.0)
-    ref = model(doppler=doppler)
+    ref = model(dut, doppler=doppler)
     ref_dumps = ref.run(codes)
     k_wrap = ref_dumps[1].sample - 1  # index of the sample that completes period 2
     bench = await setup(dut, doppler=doppler)
@@ -116,7 +144,7 @@ async def step_update_one_sample_before_dump(dut):
     bench.set_steps(*channel_steps(new_doppler))
     bench.resume()
     await bench.finish()
-    m = model(doppler=doppler)
+    m = model(dut, doppler=doppler)
     expected = m.run(codes[:k_wrap])
     m.set_steps(*channel_steps(new_doppler))
     expected += m.run(codes[k_wrap:])
@@ -130,7 +158,7 @@ async def integ_20_dumps_match_model(dut):
     codes = synthetic_codes(PRN, FS, F_IF, doppler, 0, 24_000 * 45, 45.0)
     bench = await setup(dut, doppler=doppler, integ=20)
     await run_all(bench, codes)
-    expected = model_integ(20, doppler=doppler).run(codes)
+    expected = model_integ(dut, 20, doppler=doppler).run(codes)
     assert [d.epoch for d in expected] == [1, 2]  # epochs count dumps, not code periods
     assert_dumps_equal(bench.dumps, expected)
 
@@ -148,7 +176,7 @@ async def integ_0_acts_as_1_and_above_20_as_20(dut):
     await bench.set_enable(True)
     bench.resume()
     await bench.finish()
-    m = model(doppler=doppler)
+    m = model(dut, doppler=doppler)
     expected = m.run(codes[: 24_000 * 2 + 100])
     m.enabled = False
     m.set_integ(31)
@@ -173,7 +201,7 @@ async def integ_change_applies_at_next_dump(dut):
     bench.set_integ(3)
     bench.resume()
     await bench.finish()
-    m = model(doppler=doppler)
+    m = model(dut, doppler=doppler)
     expected = m.run(codes[:k])
     m.set_integ(3)
     expected += m.run(codes[k:])
@@ -186,9 +214,7 @@ async def integ_change_applies_at_next_dump(dut):
 async def started_flags_the_first_accepted_sample_of_each_enable(dut):
     doppler = 1000.0
     codes = synthetic_codes(PRN, FS, F_IF, doppler, 0, 72_000, 45.0)
-    bench = ChannelBench(dut)
-    await bench.start()
-    await bench.load_code(code_bits(gps_ca(PRN)))
+    bench = await short_bench(dut, code_bits(gps_ca(PRN)), PRN)
     bench.set_steps(*channel_steps(doppler))
     await bench.load_samples(codes)
     bench.stream()
@@ -207,7 +233,7 @@ async def started_flags_the_first_accepted_sample_of_each_enable(dut):
     bench.resume()
     await bench.finish()
     assert bench.started() == (2, 40_008)
-    m = model(doppler=doppler)
+    m = model(dut, doppler=doppler)
     expected = m.run(codes[5008:30_000])
     m.enabled = False
     m.enabled = True
@@ -221,16 +247,14 @@ async def started_flags_the_first_accepted_sample_of_each_enable(dut):
 
 @cocotb.test()
 async def accumulator_wrap(dut):
-    bench = ChannelBench(dut)
-    await bench.start()
-    await bench.load_code(np.zeros(32, dtype=np.uint32))
+    bench = await short_bench(dut, np.zeros(32, dtype=np.uint32), 0)
     code_step = round(4092 / 100_000 * 2**32)
     bench.set_steps(0, code_step)
     await bench.load_phase(0, 0, 0)
     await bench.set_enable(True)
     codes = np.full(120_000, 0b01, dtype=np.uint8)
     await run_all(bench, codes)
-    m = Channel(np.zeros(32, dtype=np.uint32), acc_w=20)
+    m = short_channel(dut, np.zeros(32, dtype=np.uint32), 0, acc_w=20)
     m.set_steps(0, code_step)
     m.enabled = True
     expected = m.run(codes)
@@ -253,7 +277,7 @@ async def disable_mid_period_then_resume(dut):
     await bench.set_enable(True)
     bench.resume()
     await bench.finish()
-    m = model(doppler=doppler)
+    m = model(dut, doppler=doppler)
     expected = m.run(codes[:k]) + m.run(codes[k + skipped :])
     for d in bench.dumps:
         assert d.sample < k or d.sample > k + skipped
@@ -280,7 +304,7 @@ async def load_phase_ignored_while_enabled(dut):
     dut.load_phase.value = 0
     bench.resume()
     await bench.finish()
-    assert_dumps_equal(bench.dumps, model(doppler=doppler).run(codes))
+    assert_dumps_equal(bench.dumps, model(dut, doppler=doppler).run(codes))
 
 
 @cocotb.test()
@@ -289,7 +313,7 @@ async def spacing_q_half_chip(dut):
     codes = synthetic_codes(PRN, FS, F_IF, doppler, 0, 60_000, 200.0)
     bench = await setup(dut, doppler=doppler, spacing_q=2)
     await run_all(bench, codes)
-    expected = model(doppler=doppler, spacing_q=2).run(codes)
+    expected = model(dut, doppler=doppler, spacing_q=2).run(codes)
     assert expected[1].ie < 0.6 * expected[1].ip
     assert_dumps_equal(bench.dumps, expected)
 
@@ -304,7 +328,7 @@ async def recording_200ms(dut):
     codes = to_sign_mag(x)
     bench = await setup(dut, prn=best.prn, doppler=best.doppler, phase=(0, frac, chip_q))
     await run_all(bench, codes)
-    expected = model(prn=best.prn, doppler=best.doppler, phase=(0, frac, chip_q)).run(codes)
+    expected = model(dut, prn=best.prn, doppler=best.doppler, phase=(0, frac, chip_q)).run(codes)
     assert len(expected) >= 199
     assert_dumps_equal(bench.dumps, expected)
 
@@ -319,7 +343,7 @@ async def recording_200ms_integ_20(dut):
     codes = to_sign_mag(x)
     bench = await setup(dut, prn=best.prn, doppler=best.doppler, phase=(0, frac, chip_q), integ=20)
     await run_all(bench, codes)
-    expected = model_integ(20, prn=best.prn, doppler=best.doppler, phase=(0, frac, chip_q)).run(codes)
+    expected = model_integ(dut, 20, prn=best.prn, doppler=best.doppler, phase=(0, frac, chip_q)).run(codes)
     assert len(expected) == 10  # the sums span data-bit edges wherever they fall
     assert_dumps_equal(bench.dumps, expected)
 
@@ -331,9 +355,7 @@ async def enable_right_after_phase_load(dut):
     # clocks later and from then on matches the model run from the first consumed sample
     doppler, chip_q0 = 1000.0, 2000
     codes = synthetic_codes(PRN, FS, F_IF, doppler, 0, 72_000, 45.0)
-    bench = ChannelBench(dut)
-    await bench.start()
-    await bench.load_code(code_bits(gps_ca(PRN)))
+    bench = await short_bench(dut, code_bits(gps_ca(PRN)), PRN)
     bench.set_steps(*channel_steps(doppler))
     await bench.load_samples(codes)
     bench.stream()
@@ -346,11 +368,11 @@ async def enable_right_after_phase_load(dut):
     dut.enable.value = 1  # no wait for the chip-neighbor refresh
     await bench.finish()
     assert len(bench.dumps) >= 2
-    probe = model(doppler=doppler, phase=(0, 0, chip_q0))
+    probe = model(dut, doppler=doppler, phase=(0, 0, chip_q0))
     s1 = probe.run(codes)[0].sample  # samples from the start to the first wrap: NCO only
     k0 = bench.dumps[0].sample - s1
     assert k0 == 5009, k0  # the eight-clock guard, then the first sample it accepts
-    expected = model(doppler=doppler, phase=(0, 0, chip_q0)).run(codes[k0:])
+    expected = model(dut, doppler=doppler, phase=(0, 0, chip_q0)).run(codes[k0:])
     shifted = [replace(d, sample=d.sample + k0) for d in expected]
     assert_dumps_equal(bench.dumps, shifted)
 
@@ -368,13 +390,11 @@ async def measurement_latch_at_load_guard_and_wrap(dut):
     doppler, phase = 1000.0, (0x1234_5678, 0x9ABC_DEF0, 2000)
     phase2 = (0x0F0F_0F0F, 0x1357_9BDF, 2600)  # loaded before enable: the guard strobe's tell
     codes = synthetic_codes(PRN, FS, F_IF, doppler, 0, 72_000, 45.0)
-    bench = ChannelBench(dut)
-    await bench.start()
-    await bench.load_code(code_bits(gps_ca(PRN)))
+    bench = await short_bench(dut, code_bits(gps_ca(PRN)), PRN)
     bench.set_steps(*channel_steps(doppler))
     await bench.load_samples(codes)
     bench.stream()
-    m = Channel(code_bits(gps_ca(PRN)))
+    m = short_channel(dut, code_bits(gps_ca(PRN)), PRN)
     m.set_steps(*channel_steps(doppler))
 
     dut.carr_phase_in.value, dut.code_frac_in.value, dut.chip_q_in.value = phase
@@ -398,7 +418,7 @@ async def measurement_latch_at_load_guard_and_wrap(dut):
     await cocotb.triggers.ClockCycles(dut.clk, 10)  # the guard runs out
 
     m.enabled = True
-    probe = Channel(code_bits(gps_ca(PRN)))
+    probe = short_channel(dut, code_bits(gps_ca(PRN)), PRN)
     probe.set_steps(*channel_steps(doppler))
     probe.set_phase(*phase2)
     probe.enabled = True
@@ -419,15 +439,13 @@ async def _random_code_high_rate(dut, code_len: int) -> None:
     words = rng.integers(0, 2**32, size=32, dtype=np.uint64)
     codes = rng.integers(0, 4, size=60_000, dtype=np.uint8)
     carr_step, code_step = round(0.3 * 2**32), round(0.99 * 2**32)
-    bench = ChannelBench(dut)
-    await bench.start()
-    await bench.load_code(words)
+    bench = await short_bench(dut, words, 0, code_len)
     dut.spacing_q.value = 2
     bench.set_steps(carr_step, code_step)
     await bench.load_phase(0, 0, 0)
     await bench.set_enable(True)
     await run_all(bench, codes)
-    m = Channel(words, code_len=code_len)
+    m = short_channel(dut, words, 0, code_len)
     m.spacing_q = 2
     m.set_steps(carr_step, code_step)
     m.enabled = True
@@ -453,16 +471,12 @@ L5_AT_24_MSPS = code_step(10.23e6, 24e6)  # 0.426 chips per sample
 CARR_STEP = round(0.3 * 2**32)
 
 
-def _code_len(dut) -> int:
-    return int(dut.CODE_LEN.value)
-
-
 def _random_code(dut) -> np.ndarray:
-    return np.random.default_rng(_code_len(dut)).integers(0, 2**32, size=32, dtype=np.uint64)
+    return np.random.default_rng(short_len(dut)).integers(0, 2**32, size=32, dtype=np.uint64)
 
 
 def _random_code_model(dut, step: int, spacing_q: int, phase=(0, 0, 0)) -> Channel:
-    m = Channel(_random_code(dut), code_len=_code_len(dut))
+    m = short_channel(dut, _random_code(dut), 0, short_len(dut))
     m.spacing_q = spacing_q
     m.set_steps(CARR_STEP, step)
     m.set_phase(*phase)
@@ -472,11 +486,9 @@ def _random_code_model(dut, step: int, spacing_q: int, phase=(0, 0, 0)) -> Chann
 
 async def _high_code_rate(dut, step: int, n: int, gaps=(0,)) -> None:
     # a random code and random samples at both tap spacings: the RTL's dumps are the model's
-    # (the same in a build with CODE_LEN = 1024)
+    # (1,024 chips in the build with CODE_LEN = 1024)
     codes = np.random.default_rng(step % 1000).integers(0, 4, size=n, dtype=np.uint8)
-    bench = ChannelBench(dut)
-    await bench.start()
-    await bench.load_code(_random_code(dut))
+    bench = await short_bench(dut, _random_code(dut), 0, short_len(dut))
     for spacing_q in (1, 2):
         for gap in gaps:
             await bench.restart()
@@ -516,10 +528,8 @@ async def enable_right_after_phase_load_at_high_code_rates(dut):
     # clock: the first samples after the guard already advance the chip index across the
     # end of the code, and every tap must hold the right chip
     codes = np.random.default_rng(5).integers(0, 4, size=14_000, dtype=np.uint8)
-    phase = (0x1234_5678, 0xF000_0000, 4 * (_code_len(dut) - 2) + 3)
-    bench = ChannelBench(dut)
-    await bench.start()
-    await bench.load_code(_random_code(dut))
+    phase = (0x1234_5678, 0xF000_0000, 4 * (short_len(dut) - 2) + 3)
+    bench = await short_bench(dut, _random_code(dut), 0, short_len(dut))
     for step in (JUST_UNDER_A_CHIP, L5_AT_24_MSPS):
         await bench.restart()
         dut.spacing_q.value = 2
@@ -549,9 +559,7 @@ async def measurement_latch_at_l5_ratio(dut):
     # sample that ends a code period, the one after it and a later one
     codes = np.random.default_rng(6).integers(0, 4, size=16_000, dtype=np.uint8)
     phase = (0x0F0F_0F0F, 0x1357_9BDF, 2601)
-    bench = ChannelBench(dut)
-    await bench.start()
-    await bench.load_code(_random_code(dut))
+    bench = await short_bench(dut, _random_code(dut), 0, short_len(dut))
     dut.spacing_q.value = 1
     bench.set_steps(CARR_STEP, L5_AT_38_4_MSPS)
     await bench.load_phase(*phase)
@@ -608,7 +616,7 @@ async def disable_for_one_and_two_clocks(dut):
     skipped = [(k, low_clocks + 8) for k, low_clocks in gaps]
     kept = np.concatenate([codes[:20_000], codes[20_000 + skipped[0][1] : 40_000],
                            codes[40_000 + skipped[1][1] :]])
-    expected = model(doppler=doppler).run(kept)
+    expected = model(dut, doppler=doppler).run(kept)
     assert_dumps_equal(bench.dumps, expected, ignore_sample=True)
     assert len(bench.dumps) >= 2
 
@@ -628,11 +636,11 @@ async def iq_samples_in_an_l1_build(dut):
     bench = await setup(dut, doppler=doppler)
     dut.sample_iq.value = 1
     await run_all(bench, codes)
-    m = model(doppler=doppler)
+    m = model(dut, doppler=doppler)
     m.sample_iq = True
     expected = m.run(codes)
     assert len(expected) >= 2 and abs(complex(expected[1].ip, expected[1].qp)) > 1500
-    assert expected != model(doppler=doppler).run(codes)  # not what the real format gives
+    assert expected != model(dut, doppler=doppler).run(codes)  # not what the real format gives
     assert all((d.ipd, d.qpd) == (0, 0) for d in bench.dumps)
     assert_dumps_equal(bench.dumps, expected)
 

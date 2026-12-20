@@ -1,8 +1,8 @@
 import pytest
 
-from tb.conftest import PILOT, run_scheduled, schedule
+from tb.conftest import SMALL, run_scheduled, schedule
 
-# the code's length per channel, in every kind of build
+# the code's length per channel
 LENGTH_CASES = [
     "ch_code_len_resets_to_the_memory_size_and_reads_back",
     "ch_code_len_refused_while_enabled_out_of_range_and_below_the_minimum",
@@ -54,34 +54,36 @@ CASES = [
     "dump_block_unused_offsets_read_epoch",
     "measurement_block_at_0x30",
     *LENGTH_CASES,
-]
-
-# in a build with 10,230-chip codes and the data code, one channel
-PILOT_CASES = [
-    "version_and_build_words",
-    "sample_iq_bit_reads_back_and_resets_to_0",
-    "dump_block_unused_offsets_read_epoch",
-    "measurement_block_at_0x30",
-    "code_write_past_the_code_is_dropped",
+    # whole 10,230-chip codes with a data code
     "pilot_dump_burst_matches_model",
     "both_code_memories_load_over_the_bus",
     "soft_reset_in_a_pilot_build",
-    *LENGTH_CASES,
     "ca_channel_in_the_long_memory_over_the_bus",
+]
+
+# with 1,023-chip memories and no data code
+SMALL_CASES = [
+    "version_and_build_words",
+    "playback_dumps_match_model",
+    "two_channels_track_two_prns",
+    "dump_block_unused_offsets_read_epoch",
+    "code_write_past_the_code_is_dropped",
+    "measurement_block_at_0x30",
+    *LENGTH_CASES,
 ]
 
 # build name: (top level, parameters, cases)
 BUILDS = {
     "n2": ("rx_core", {"N_CHANNELS": 2}, CASES),  # the board's playback RAM depth
-    "pilot": ("rx_core", {"N_CHANNELS": 1, **PILOT}, PILOT_CASES),
-    "pilot3": ("rx_core", {"N_CHANNELS": 3, **PILOT}, ["pilot_channels_share_the_code_write_path"]),
+    "small": ("rx_core", {"N_CHANNELS": 2, **SMALL}, SMALL_CASES),
+    "n3": ("rx_core", {"N_CHANNELS": 3}, ["pilot_channels_share_the_code_write_path"]),
     "n12": ("rx_core", {"N_CHANNELS": 12}, ["last_channel_tracks_like_the_first"]),
     # the map's ceiling, four channel-index bits: channel 15 is decoded and read back
     "n16": ("rx_core", {"N_CHANNELS": 16}, ["last_channel_tracks_like_the_first"]),
     # a memory of exactly 2^CODE_AW chips: its size does not fit the chip index
     "len1024": (
         "rx_core",
-        {"N_CHANNELS": 1, "CODE_LEN": 1024},
+        {"N_CHANNELS": 1, "CODE_LEN": 1024, "DATA_CODE": 0},
         ["ch_code_len_resets_to_the_memory_size_and_reads_back"],
     ),
 }

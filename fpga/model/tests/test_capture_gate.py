@@ -12,8 +12,8 @@ FPGA = Path(__file__).resolve().parents[2]
 ON_RECORDING = [
     "model/tests/test_compare.py::test_lo_loss_on_recording",
     "model/tests/test_loop.py::test_model_loop_tracks_like_pyrx",
-    "tb/test_channel.py::test_channel[l1-recording_200ms]",
-    "tb/test_channel.py::test_channel[pilot-recording_l5_100ms]",
+    "tb/test_channel.py::test_channel[ref-recording_200ms]",
+    "tb/test_channel.py::test_channel[ref-recording_l5_100ms]",
 ]
 
 

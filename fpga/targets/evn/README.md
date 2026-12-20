@@ -10,15 +10,16 @@ From this directory (`fpga/targets/evn`):
 
 ```
 ./build.sh            # one channel: build/n1/top.bit, report.txt
-./build.sh 12         # twelve channels: build/n12/
-./build.sh 8 l5       # eight channels with 10,230-chip codes and the data code: build/l5n8/
+./build.sh 8          # eight channels: build/n8/
+./build.sh 12 ca      # twelve channels with 1,023-chip code memories and no data code: build/ca12/
 openFPGALoader -b crosslinknx_evn build/n1/top.bit
 ```
 
-Without a second argument every channel is an L1 C/A channel (`CODE_LEN` 1023); with `l5` the
-core is built for GPS L5 and Galileo E5a (`CODE_LEN` 10230, `DATA_CODE` 1: eight sums per dump,
-see the register map's `CODE_LEN` and `N_SUMS`). The sample format is chosen at run time in
-either.
+Without a second argument every channel has code memories of 10,230 chips and the data code
+(`CODE_LEN` 10230, `DATA_CODE` 1: eight sums per dump, see the register map's `CODE_LEN_MAX`
+and `N_SUMS`), for GPS L5 and Galileo E5a and, at `CH_CODE_LEN` 1023, for L1 C/A; with `ca`
+every channel is an L1 C/A channel and nothing more (`CODE_LEN` 1023, six sums). The sample
+format is chosen at run time in either.
 
 Yosys `synth_nexus`, nextpnr-nexus for `LIFCL-40-9BG400C` with `evn.pdc`, `prjoxide pack
 --compress`. The script clears the output directory first and stops on any tool failure.
@@ -170,9 +171,9 @@ Before the first step: a header soldered on JP5; J33 on 1-2 (bank 6 at 3.3 V) an
 open; the Nucleo's solder bridges as shipped; the wires of the table above, with two ground
 wires and no supply wire between the boards.
 
-1. Load `build/n1/top.bit` over the board's FTDI JTAG. LED1 blinking shows the fabric running;
+1. Load `build/ca1/top.bit` (`./build.sh 1 ca`) over the board's FTDI JTAG. LED1 blinking shows the fabric running;
    LED0 on with LED4 blinking shows the PLL locked. If LED0 stays off, check that the PLL
-   settings above reached the bitstream (`grep IP_PLL_ build/n1/top.fasm` shows `PLLPD_N` and
+   settings above reached the bitstream (`grep IP_PLL_ build/ca1/top.fasm` shows `PLLPD_N` and
    `FBK_MASK`) and whether LED4 runs at all, and note what was seen.
 2. Put the six pins on OCTOSPI1 (alternate function 9 on PB2, PD11, PD12, PE2 and PD13, 10 on
    PG6; the OCTOSPI I/O manager's port 1) and configure it for indirect mode (IMODE and
@@ -232,13 +233,14 @@ wires and no supply wire between the boards.
    `board_sequence_over_spi_recording` on one lane with the recording. At the end
    `LINK_STATUS` must still read 0.
 
-A build for the pilot signals (`./build.sh 1 l5`, `build/l5n1/top.bit`) takes the same steps
-with these differences: `CODE_LEN` (0x0010) reads 10230 and `N_SUMS` (0x0011) reads 8; both
+The default build (`./build.sh`, `build/n1/top.bit`) takes the same steps for a pilot signal
+with these differences: `CODE_LEN_MAX` (0x0010) reads 10230 and `N_SUMS` (0x0011) reads 8; both
 codes are loaded, the pilot's 320 words from `CODE_WR_ADDR` = 0 and the data code's from
 0x200; the samples are 1-bit I/Q (`fpgamodel.quantize.to_iq_sign` on `pyrx`'s samples of
 `L5_20211226_082401_24MHz_IQ.bin`) and `CTRL` = 0xD selects them; `CODE_STEP_HI` (0x100E) is
 written before `CODE_STEP`; and a dump is a burst of ten words.
 `pilot_dump_read_on_four_lanes_and_on_one` in the same bench file exercises these differences
-in simulation. On the board these steps returned the model's eight sums in every dump: from
-that build with a GPS L5 signal of the recording, and from the first and last channel of the
-eight-channel build (`./build.sh 8 l5`) with a GPS L5 and a Galileo E5a signal.
+in simulation. On the board, with the builds of register map 0x0400, these steps returned the
+model's eight sums in every dump: from the one-channel build with a GPS L5 signal of the
+recording, and from the first and last channel of the eight-channel build with a GPS L5 and a
+Galileo E5a signal.

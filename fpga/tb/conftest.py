@@ -27,7 +27,9 @@ RTL = FPGA / "rtl"
 SIM = os.environ.get("SIM", "icarus")
 # every RTL file, a module after the ones it instantiates
 RTL_SOURCES = [RTL / name for name in (RTL / "sources.txt").read_text().split()]
-PILOT = {"CODE_LEN": 10230, "DATA_CODE": 1}  # 10,230-chip codes and the data code
+# the modules' defaults are 10,230-chip code memories and the data code; the small set keeps
+# the two parameters tested
+SMALL = {"CODE_LEN": 1023, "DATA_CODE": 0}
 
 CAPTURES = os.environ.get("PYRX_CAPTURES")
 if CAPTURES:

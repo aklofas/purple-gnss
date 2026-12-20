@@ -26,10 +26,10 @@ cells as nextpnr counts them, each a LUT4 site, and 84 EBR):
 
 | Channels | LUT4 | FF | EBR | fmax, fabric clock | fmax, SCK | Bitstream (compressed) |
 |---|---|---|---|---|---|---|
-| 1, L1 C/A (`build.sh`) | 3,281 | 1,987 | 19 | 144.2 MHz | 290.6 MHz | 261 KB |
-| 12, L1 C/A (`build.sh 12`) | 18,235 | 12,162 | 30 | 99.3 MHz | 184.7 MHz | 569 KB |
-| 1, L5 / E5a (`build.sh 1 l5`) | 3,592 | 2,108 | 20 | 149.8 MHz | 251.8 MHz | 270 KB |
-| 8, L5 / E5a (`build.sh 8 l5`) | 14,282 | 9,395 | 34 | 104.8 MHz | 156.8 MHz | 518 KB |
+| 1, L1 C/A (`build.sh 1 ca`) | 3,281 | 1,987 | 19 | 144.2 MHz | 290.6 MHz | 261 KB |
+| 12, L1 C/A (`build.sh 12 ca`) | 18,235 | 12,162 | 30 | 99.3 MHz | 184.7 MHz | 569 KB |
+| 1, L5 / E5a (`build.sh`) | 3,592 | 2,108 | 20 | 149.8 MHz | 251.8 MHz | 270 KB |
+| 8, L5 / E5a (`build.sh 8`) | 14,282 | 9,395 | 34 | 104.8 MHz | 156.8 MHz | 518 KB |
 
 The LUT4 column is nextpnr's count of logic cells in use, carry and wide-function cells
 included, the unit of the device's 32,256. The SCK column is its figure for the paths inside
@@ -77,7 +77,8 @@ closed-loop runs fail too, whether or not `FPGA_SLOW` asks for them.
 The closed-loop RTL runs are skipped unless `FPGA_SLOW=1` is set as well; run them with
 `PYRX_CAPTURES=… FPGA_SLOW=1 SIM=verilator .venv/bin/pytest fpga/tb/test_loop.py` (about two
 and a half minutes for L1 C/A and one for the L5 pilot). Lint: `verilator --lint-only -Wall fpga/rtl/*.v --top-module rx_spi` is clean,
-and so is the build for the pilot signals (add `-GCODE_LEN=10230 -GDATA_CODE=1`); the
+and so is the build with 1,023-chip code memories and no data code (add
+`-GCODE_LEN=1023 -GDATA_CODE=0`); the
 board top adds the Lattice primitives, see the target README.
 
 The cocotb benches build the RTL with Icarus by default (`SIM=verilator` selects Verilator,
@@ -117,10 +118,12 @@ Real samples need a nonzero IF. At zero IF a real stream holds one projection of
 only, so at some carrier phases a component is absent from the samples altogether: a pilot,
 which is in quadrature to its data component, can vanish from them.
 
-A core is built with one kind of channel (`rtl/channel.v`'s parameters): `CODE_LEN` = 1023
-for L1 C/A, or `CODE_LEN` = 10230 with `DATA_CODE` = 1 for a signal tracked on its pilot
-(GPS L5, Galileo E5a), where each channel holds the pilot's code and the data component's
-code. The sample format does not depend on the build. The core does not elaborate with more
+A core is built with one kind of channel (`rtl/channel.v`'s parameters). By default
+`CODE_LEN` = 10230 with `DATA_CODE` = 1: each channel has a code memory of 10,230 chips and a
+second one for a data component's code, as a signal tracked on its pilot needs (GPS L5,
+Galileo E5a), and takes a shorter code by its `CH_CODE_LEN` (1,023 for L1 C/A). With
+`CODE_LEN` = 1023 and `DATA_CODE` = 0 the channels hold an L1 C/A code and nothing more
+(`build.sh N ca`). The sample format does not depend on the build. The core does not elaborate with more
 than 16 channels (the map's slots) or with a code longer than 16,384 chips (the 512 words
 `CODE_WR_ADDR` addresses), and `targets/evn/build.sh` takes a channel count from 1 to 16.
 

@@ -20,14 +20,17 @@ from fpgamodel.channel import Channel, Measurement, code_step, nco_step, synthet
 from fpgamodel.compare import start_phase
 from fpgamodel.quantize import code_bits, to_sign_mag
 from tb.support import (
+    CA_LEN,
     CLK_NS,
     BusDriver,
     assert_dumps_equal,
     collect_dumps,
     configure_channel,
+    data_words_of,
     enable_channel,
     load_code,
     load_playback,
+    n_sums_of,
     program_channel,
     read_bracketed,
     read_dump,
@@ -57,9 +60,9 @@ def phase_of(code_offset, doppler):
     return start_phase(code_offset / FS, CA_CHIP_RATE * (1 + doppler / L1_FREQ))
 
 
-def model(prn, doppler, code_offset=0, spacing_q=1) -> Channel:
+def model(dut, prn, doppler, code_offset=0, spacing_q=1) -> Channel:
     chip_q, frac = phase_of(code_offset, doppler)
-    ch = Channel(code_bits(gps_ca(prn)))
+    ch = Channel(code_bits(gps_ca(prn)), code_len=CA_LEN, data_bits=data_words_of(dut, prn))
     ch.spacing_q = spacing_q
     ch.set_steps(*steps(doppler))
     ch.set_phase(0, frac, chip_q)
@@ -87,7 +90,10 @@ async def start(dut) -> BusDriver:
 async def set_up_channel(bus, k, prn, doppler, code_offset=0, spacing_q=1):
     chip_q, frac = phase_of(code_offset, doppler)
     words = code_bits(gps_ca(prn))
-    await program_channel(bus, k, words, steps(doppler), phase=(0, frac, chip_q), spacing_q=spacing_q)
+    await program_channel(
+        bus, k, words, steps(doppler), data_words=data_words_of(bus.dut, prn), phase=(0, frac, chip_q),
+        spacing_q=spacing_q, code_len=CA_LEN,
+    )  # fmt: skip
 
 
 async def run_playback(bus, codes):
@@ -151,13 +157,13 @@ async def soft_reset_mid_run_keeps_only_the_rams(dut):
         assert await bus.read(addr) == 0, hex(addr)
     assert await bus.read(R.ch(0, R.SPACING_Q)) == 1  # its reset value
     assert await bus.read(R.STATUS) == R.STATUS_PLL_LOCK  # neither running nor done
-    # both RAMs kept their contents: steps, phase and enable alone track the samples again
+    # the RAMs kept their contents: the length, steps, phase and enable track the samples again
     chip_q, frac = phase_of(0, 1000.0)
-    await program_channel(bus, 0, None, steps(1000.0), phase=(0, frac, chip_q))
+    await program_channel(bus, 0, None, steps(1000.0), phase=(0, frac, chip_q), code_len=CA_LEN)
     await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK)
     await start_playback(bus, len(codes))
     dumps = await collect_dumps(bus, N_CHANNELS)
-    assert_dumps_equal(dumps[0], model(PRN, 1000.0).run(codes), ignore_sample=True)
+    assert_dumps_equal(dumps[0], model(dut, PRN, 1000.0).run(codes), ignore_sample=True)
     assert await bus.read(R.SAMPLE_CNT_LO) == len(codes)
 
 
@@ -167,7 +173,7 @@ async def playback_dumps_match_model(dut):
     codes = to_sign_mag(signal(PRN, 1000.0, 0, 12))
     await set_up_channel(bus, 0, PRN, 1000.0)
     dumps = await run_playback(bus, codes)
-    expected = model(PRN, 1000.0).run(codes)
+    expected = model(dut, PRN, 1000.0).run(codes)
     assert len(expected) in (11, 12)
     assert_dumps_equal(dumps[0], expected, ignore_sample=True)
     assert dumps[1] == []
@@ -199,7 +205,7 @@ async def playback_end_freezes_channels(dut):
     codes = to_sign_mag(signal(PRN, 1000.0, 0, 5))
     await set_up_channel(bus, 0, PRN, 1000.0)
     dumps = await run_playback(bus, codes)
-    n = len(model(PRN, 1000.0).run(codes))
+    n = len(model(dut, PRN, 1000.0).run(codes))
     assert len(dumps[0]) == n >= 4
     epoch = await bus.read(R.ch(0, R.EPOCH))
     await ClockCycles(dut.clk, 10_000)
@@ -223,7 +229,7 @@ async def pin_source_dumps_match_model(dut):
     pending = await bus.read(R.DUMP_PENDING)
     assert pending == 0b01  # the last dump still waits; earlier ones were missed on purpose
     assert await bus.read(R.SAMPLE_CNT_LO) == len(codes)
-    expected = model(PRN, -1500.0, 777).run(codes)
+    expected = model(dut, PRN, -1500.0, 777).run(codes)
     latest, again = await read_dump(bus, 0)
     assert_dumps_equal([latest], expected[-1:], ignore_sample=True)
     assert not again
@@ -239,7 +245,7 @@ async def dump_missed_counts_and_values_replace(dut):
     await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK)
     await start_playback(bus, len(codes))
     await ClockCycles(dut.clk, len(codes) + 20)
-    expected = model(PRN, 1000.0).run(codes)
+    expected = model(dut, PRN, 1000.0).run(codes)
     assert len(expected) >= 3
     assert await bus.read(R.ch(0, R.DUMP_MISSED)) == len(expected) - 1
     assert await bus.read(R.DUMP_PENDING) == 0b01
@@ -272,8 +278,8 @@ async def two_channels_track_two_prns(dut):
     await set_up_channel(bus, 0, 7, 1000.0)
     await set_up_channel(bus, 1, 12, -2500.0, 1500)
     dumps = await run_playback(bus, codes)
-    assert_dumps_equal(dumps[0], model(7, 1000.0).run(codes), ignore_sample=True)
-    assert_dumps_equal(dumps[1], model(12, -2500.0, 1500).run(codes), ignore_sample=True)
+    assert_dumps_equal(dumps[0], model(dut, 7, 1000.0).run(codes), ignore_sample=True)
+    assert_dumps_equal(dumps[1], model(dut, 12, -2500.0, 1500).run(codes), ignore_sample=True)
     assert len(dumps[0]) >= 7 and len(dumps[1]) >= 7
 
 
@@ -291,8 +297,8 @@ async def last_channel_tracks_like_the_first(dut):
     await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK)
     await start_playback(bus, len(codes))
     dumps = await collect_dumps(bus, n)
-    assert_dumps_equal(dumps[0], model(7, 1000.0).run(codes), ignore_sample=True)
-    assert_dumps_equal(dumps[n - 1], model(12, -2500.0, 1500).run(codes), ignore_sample=True)
+    assert_dumps_equal(dumps[0], model(dut, 7, 1000.0).run(codes), ignore_sample=True)
+    assert_dumps_equal(dumps[n - 1], model(dut, 12, -2500.0, 1500).run(codes), ignore_sample=True)
     assert len(dumps[0]) >= 2 and len(dumps[n - 1]) >= 2
     assert all(dumps[k] == [] for k in range(1, n - 1))
 
@@ -338,13 +344,14 @@ async def code_write_while_enabled_is_ignored(dut):
     bus = await start(dut)
     codes = to_sign_mag(signal(PRN, 1000.0, 0, 4))
     await set_up_channel(bus, 0, PRN, 1000.0)
-    assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == 32  # where the code's 32 words left it
+    # where the 32 words of the data code's memory left it
+    assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == R.CODE_WR_DATA_CODE + 32
     await bus.write(R.ch(0, R.CODE_WR_ADDR), 0)  # a word the code has: the enable keeps it out
     for _ in range(2):
         await bus.write(R.ch(0, R.CODE_WR_DATA), 0xFFFF_FFFF)
     assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == 0
     dumps = await run_playback(bus, codes)
-    assert_dumps_equal(dumps[0], model(PRN, 1000.0).run(codes), ignore_sample=True)
+    assert_dumps_equal(dumps[0], model(dut, PRN, 1000.0).run(codes), ignore_sample=True)
 
 
 @cocotb.test()
@@ -415,7 +422,7 @@ async def step_pair_commits_on_the_code_step_write(dut):
                 await bus.write(R.ch(0, R.CODE_STEP), code_new)  # both land, from dump 9 on
         else:
             await ClockCycles(dut.clk, 20)
-    m = model(PRN, 1000.0)
+    m = model(dut, PRN, 1000.0)
     expected = m.run(codes, max_dumps=7)
     m.set_steps(carr_new, code_new)
     expected += m.run(codes[m.sample_count :])
@@ -425,9 +432,10 @@ async def step_pair_commits_on_the_code_step_write(dut):
 
 @cocotb.test()
 async def code_chip_out_of_range_is_ignored(dut):
-    # the quarter-chip index runs 0..4091; the register's 12 bits would hold 4092..4095, which
-    # the channel could never wrap from, and anything above is a firmware error: all ignored
+    # the quarter-chip index of a 1,023-chip code runs 0..4091; 4092..4095 the channel could
+    # never wrap from, and anything above is a firmware error: all ignored
     bus = await start(dut)
+    await bus.write(R.ch(0, R.CH_CODE_LEN), CA_LEN)
     await bus.write(R.ch(0, R.CODE_CHIP), 4091)
     for value in (4092, 4095, 4096, 0xFFFF_FFFF):
         await bus.write(R.ch(0, R.CODE_CHIP), value)
@@ -498,7 +506,7 @@ async def measurement_trigger_captures_all_channels_on_one_sample(dut):
     assert m0.sample == m1.sample
     assert m0.sample == at_write, (m0.sample, at_write)  # the next valid sample is strobed
     for k, (prn, doppler, offset) in enumerate(((7, 1000.0, 0), (12, -2500.0, 1500))):
-        mdl = model(prn, doppler, offset)
+        mdl = model(dut, prn, doppler, offset)
         mdl.run(codes[: m0.sample])
         assert (m0, m1)[k] == mdl.measurement()
 
@@ -549,7 +557,7 @@ async def measurement_periodic(dut):
     await ClockCycles(dut.clk, len(codes))
     last = await read_measurement(bus, 0)
     assert last.sample == 15_000
-    mdl = model(PRN, 1000.0)
+    mdl = model(dut, PRN, 1000.0)
     mdl.run(codes[:15_000])
     assert last == mdl.measurement()
     assert last.epoch == mdl.epoch >= 1
@@ -614,7 +622,7 @@ async def code_write_past_the_code_is_dropped(dut):
 
 # ---- integration length, dump burst, first-sample latch, wide code step ------------------
 PERIOD = 2000  # samples per code period in the cases below: 45 periods fit the playback RAM
-FAST_STEP = round(1023 / PERIOD * 2**34)
+FAST_STEP = round(CA_LEN / PERIOD * 2**34)
 FAST_CARR = round(0.3 * 2**32)
 
 
@@ -626,8 +634,8 @@ def random_samples(n: int, seed: int = 0) -> np.ndarray:
     return np.random.default_rng(seed).integers(0, 4, size=n, dtype=np.uint8)
 
 
-def fast_model(words, code_step_word=FAST_STEP, integ=1, carr_step=FAST_CARR, carr_phase=0) -> Channel:
-    ch = Channel(words)
+def fast_model(dut, words, code_step_word=FAST_STEP, integ=1, carr_step=FAST_CARR, carr_phase=0) -> Channel:
+    ch = Channel(words, code_len=CA_LEN, data_bits=data_words_of(dut, 0))
     ch.set_steps(carr_step, code_step_word)
     ch.set_phase(carr_phase, 0, 0)
     ch.set_integ(integ)
@@ -638,7 +646,8 @@ def fast_model(words, code_step_word=FAST_STEP, integ=1, carr_step=FAST_CARR, ca
 async def set_up_fast_channel(bus, k, words, code_step_word=FAST_STEP, integ=None,
                               carr_step=FAST_CARR, carr_phase=0, enable=True):
     await program_channel(
-        bus, k, words, (carr_step, code_step_word), phase=(carr_phase, 0, 0), integ=integ, enable=enable
+        bus, k, words, (carr_step, code_step_word), data_words=data_words_of(bus.dut, 0),
+        phase=(carr_phase, 0, 0), integ=integ, enable=enable, code_len=CA_LEN,
     )  # fmt: skip
 
 
@@ -651,11 +660,12 @@ async def dump_burst_brackets_epoch(dut):
     await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK)
     await start_playback(bus, len(codes))
     await ClockCycles(dut.clk, len(codes) + 20)
-    burst = await bus.read_words(R.ch(0, R.DUMP_BURST), R.dump_burst_words(6))
-    last = fast_model(words).run(codes)[-1]
+    n_sums = n_sums_of(dut)
+    burst = await bus.read_words(R.ch(0, R.DUMP_BURST), R.dump_burst_words(n_sums))
+    last = fast_model(dut, words).run(codes)[-1]
     assert last.epoch == 3
-    assert burst[0] == burst[7] == last.epoch == await bus.read(R.ch(0, R.EPOCH))
-    assert [signed32(w) for w in burst[1:7]] == [last.ie, last.qe, last.ip, last.qp, last.il, last.ql]
+    assert burst[0] == burst[-1] == last.epoch == await bus.read(R.ch(0, R.EPOCH))
+    assert [signed32(w) for w in burst[1:-1]] == sums_of(last, n_sums)
     assert burst[1:7] == [await bus.read(R.ch(0, off)) for off in (R.IE, R.QE, R.IP, R.QP, R.IL, R.QL)]
 
 
@@ -675,7 +685,7 @@ async def meas_epoch_counts_dumps_at_integ_20(dut):
     words, codes = random_words(2), random_samples(45 * PERIOD)
     await set_up_fast_channel(bus, 0, words, integ=20)
     dumps = (await run_playback(bus, codes))[0]
-    expected = fast_model(words, integ=20).run(codes)
+    expected = fast_model(dut, words, integ=20).run(codes)
     assert [d.epoch for d in expected] == [1, 2]
     assert_dumps_equal(dumps, expected, ignore_sample=True)
     assert await bus.read(R.ch(0, R.EPOCH)) == 2
@@ -700,7 +710,7 @@ async def sums_at_integ_20_are_sign_extended_from_25_bits(dut):
     dut.pin_valid.value = 0
     await ClockCycles(dut.clk, 8)
     assert await bus.read(R.SAMPLE_CNT_LO) == len(codes)
-    expected = fast_model(words, step, integ=20, carr_step=0, carr_phase=3 << 29).run(codes)
+    expected = fast_model(dut, words, step, integ=20, carr_step=0, carr_phase=3 << 29).run(codes)
     assert len(expected) == 1 and expected[0].ip == -6 * expected[0].sample < -(2**23)
     assert_dumps_equal([(await read_dump(bus, 0))[0]], expected, ignore_sample=True)
 
@@ -723,7 +733,7 @@ async def steps_written_inside_a_long_dump_apply_at_the_next_code_period(dut):
     await bus.write(R.ch(0, R.CODE_STEP), slow_step & 0xFFFF_FFFF)
     assert int(dut.sample_cnt.value) < 2 * PERIOD - 100  # written well inside the period
     dumps = (await collect_dumps(bus, N_CHANNELS))[0]
-    m = fast_model(words, integ=4)
+    m = fast_model(dut, words, integ=4)
     expected = m.run(codes[: PERIOD + PERIOD // 2])
     m.set_steps(new_carr, slow_step)
     expected += m.run(codes[PERIOD + PERIOD // 2 :])
@@ -762,7 +772,7 @@ async def reads_stay_whole_when_a_dump_a_strobe_or_an_event_lands_in_them(dut):
     offsets = range(-40, 12)
     n_periods = 2 * len(offsets) + 8
     codes = random_samples(n_periods * PERIOD, seed=5)
-    m = fast_model(words)
+    m = fast_model(dut, words)
     dumps, latches = {}, {}
     for k in range(n_periods):
         for d in m.run(codes[k * PERIOD : (k + 1) * PERIOD]):
@@ -855,7 +865,7 @@ async def ch_start_sample_is_the_first_accepted_sample(dut):
     n0 = await start_sample(bus, 1)
     assert 3000 < n0 < 3100 and await start_sample(bus, 0) == 0  # channel 0 took sample 0
     assert m.carr_phase == (carr_phase + FAST_CARR * (m.sample - n0)) % 2**32
-    reference = fast_model(words, carr_phase=carr_phase)
+    reference = fast_model(dut, words, carr_phase=carr_phase)
     reference.run(codes[n0 : m.sample])
     assert (m.code_frac, m.chip_q) == (reference.code_acc, reference.chip_q)
 
@@ -910,7 +920,7 @@ async def code_step_hi_commits_with_the_code_step_write(dut):
         else:
             await ClockCycles(dut.clk, 20)
     assert await bus.read(R.ch(0, R.DUMP_MISSED)) == 0
-    m = fast_model(words)
+    m = fast_model(dut, words)
     expected = m.run(codes, max_dumps=6)
     m.set_steps(FAST_CARR, l5)
     expected += m.run(codes[m.sample_count :])
@@ -932,12 +942,13 @@ async def soft_reset_clears_integ_evt_ctrl_and_the_staged_step(dut):
     await bus.write(R.CTRL, R.CTRL_RESET)
     await ClockCycles(dut.clk, 4)
     assert await bus.read(R.ch(0, R.CH_INTEG)) == 1 and await bus.read(R.EVT_CTRL) == 0
+    await bus.write(R.ch(0, R.CH_CODE_LEN), CA_LEN)  # the reset put the memory's size back
     # the staged high bits are gone: CARR_STEP and CODE_STEP alone give the plain step
     await bus.write(R.ch(0, R.CARR_STEP), FAST_CARR)
     await bus.write(R.ch(0, R.CODE_STEP), slow)
     await enable_channel(bus, 0)
     dumps = (await run_playback(bus, codes))[0]
-    expected = fast_model(words, slow).run(codes)
+    expected = fast_model(dut, words, slow).run(codes)
     assert len(expected) == 3
     assert_dumps_equal(dumps, expected, ignore_sample=True)
 
@@ -1089,8 +1100,8 @@ JUST_UNDER_A_CHIP = 2**34 - 1
 
 
 def build_of(dut) -> tuple[int, int]:
-    """(chips per code, sums per dump) of the build under test."""
-    return int(dut.CODE_LEN.value), 8 if int(dut.DATA_CODE.value) else 6
+    """(chips of code memory per code, sums per dump) of the build under test."""
+    return int(dut.CODE_LEN.value), n_sums_of(dut)
 
 
 def random_channel(dut, seed: int, carr_phase: int = 0):
@@ -1460,13 +1471,12 @@ async def ca_channel_in_the_long_memory_over_the_bus(dut):
     prn, doppler = 7, 1000.0
     chip_q, frac = phase_of(0, doppler)
     data = np.random.default_rng(83).integers(0, 2**32, size=32, dtype=np.uint64)
-    await bus.write(R.ch(0, R.CH_CODE_LEN), 1023)
     await program_channel(
-        bus, 0, code_bits(gps_ca(prn)), steps(doppler), data_words=data, phase=(0, frac, chip_q)
-    )
+        bus, 0, code_bits(gps_ca(prn)), steps(doppler), data_words=data, phase=(0, frac, chip_q), code_len=CA_LEN
+    )  # fmt: skip
     codes = to_sign_mag(signal(prn, doppler, 0, 4))
     dumps = await play_and_collect(bus, codes, 8)
-    m = Channel(code_bits(gps_ca(prn)), code_len=1023, data_bits=data)
+    m = Channel(code_bits(gps_ca(prn)), code_len=CA_LEN, data_bits=data)
     m.set_steps(*steps(doppler))
     m.set_phase(0, frac, chip_q)
     m.enabled = True

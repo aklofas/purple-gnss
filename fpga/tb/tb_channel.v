@@ -5,10 +5,10 @@
 // stood when each dump's last sample went in (dump_sample) and when the channel flagged
 // its first accepted sample (started_at, with started_count pulses so far). Test-only.
 module tb_channel #(
-    parameter CODE_LEN = 1023,
+    parameter CODE_LEN = 10230,
     parameter CODE_AW = ($clog2(CODE_LEN) > 6) ? $clog2(CODE_LEN) : 6,
     parameter ACC_W = 25,
-    parameter DATA_CODE = 0,
+    parameter DATA_CODE = 1,
     parameter MAX_SAMPLES = 5_000_000,
     parameter DUMP_LATENCY = 2   // clock edges from the one taking the wrap sample to dump high
 ) (

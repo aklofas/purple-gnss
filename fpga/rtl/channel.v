@@ -40,11 +40,11 @@
 // Timing: a sample taken at clock edge E shows in a dump raised two edges later (the bench
 // wrapper's DUMP_LATENCY).
 module channel #(
-    parameter CODE_LEN = 1023,
+    parameter CODE_LEN = 10230,
     parameter CODE_AW  = ($clog2(CODE_LEN) > 6) ? $clog2(CODE_LEN) : 6,  // chip index width, at least
                                                                          // one 32-chip word's worth
     parameter ACC_W    = 25,                 // holds a dump of 2,796,202 full-scale samples
-    parameter DATA_CODE = 0                  // 1: a second code with its prompt sums
+    parameter DATA_CODE = 1                  // 1: a second code with its prompt sums
 ) (
     input  wire        clk,
     input  wire        rst,

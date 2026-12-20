@@ -2,7 +2,7 @@ import os
 
 import pytest
 
-from tb.conftest import PILOT, TB, needs_captures, needs_pilot_captures, run_scheduled, schedule
+from tb.conftest import TB, needs_captures, needs_pilot_captures, run_scheduled, schedule
 
 slow = pytest.mark.skipif(
     not os.environ.get("FPGA_SLOW"), reason="set FPGA_SLOW=1 for the closed-loop RTL run"
@@ -13,12 +13,10 @@ BUILDS = {
     "n1": (
         "tb_rx_spi",
         {"N_CHANNELS": 1},
-        [pytest.param("closed_loop_rtl", marks=[needs_captures, slow])],
-    ),
-    "pilot": (
-        "tb_rx_spi",
-        {"N_CHANNELS": 1, **PILOT},
-        [pytest.param("closed_loop_rtl_pilot", marks=[needs_pilot_captures, slow])],
+        [
+            pytest.param("closed_loop_rtl", marks=[needs_captures, slow]),
+            pytest.param("closed_loop_rtl_pilot", marks=[needs_pilot_captures, slow]),
+        ],
     ),
 }
 

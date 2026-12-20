@@ -5,10 +5,10 @@
 // picks the addressed slot's word and registers the reply. The word of a code write, with
 // its address, is registered once in the core for all slots: one write lands per clock.
 module ch_slot #(
-    parameter CODE_LEN  = 1023,
+    parameter CODE_LEN  = 10230,
     parameter CODE_AW   = ($clog2(CODE_LEN) > 6) ? $clog2(CODE_LEN) : 6,
     parameter ACC_W     = 25,
-    parameter DATA_CODE = 0
+    parameter DATA_CODE = 1
 ) (
     input  wire        clk,
     input  wire        rst,

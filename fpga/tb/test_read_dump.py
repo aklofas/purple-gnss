@@ -52,28 +52,28 @@ def dump(epoch):
 
 def test_quiet_read_returns_the_dump_once():
     bus = FakeBus([7, 7, 7])
-    assert asyncio.run(read_dump(bus, K)) == (dump(7), False)
+    assert asyncio.run(read_dump(bus, K, n_sums=6)) == (dump(7), False)
     assert bus.log == FULL
 
 
 def test_dump_landing_during_the_read_discards_it_and_does_not_clear():
     bus = FakeBus([7, 8])
-    assert asyncio.run(read_dump(bus, K)) == (None, True)
+    assert asyncio.run(read_dump(bus, K, n_sums=6)) == (None, True)
     assert bus.log == TORN  # the new dump stays pending, DUMP_MISSED counted the lost one
 
 
 def test_dump_landing_around_the_clear_keeps_the_read_and_asks_for_another():
     bus = FakeBus([7, 7, 8])
-    assert asyncio.run(read_dump(bus, K)) == (dump(7), True)
+    assert asyncio.run(read_dump(bus, K, n_sums=6)) == (dump(7), True)
     assert bus.log == FULL
 
 
 def test_read_dumps_now_collects_until_the_registers_are_quiet():
     bus = FakeBus([7, 8, 8, 8, 8])  # torn once, then a clean read of the newer dump
-    assert asyncio.run(read_dumps_now(bus, K)) == [dump(8)]
+    assert asyncio.run(read_dumps_now(bus, K, n_sums=6)) == [dump(8)]
     assert bus.log == TORN + FULL
     bus = FakeBus([7, 7, 8, 8, 8, 8])  # a dump around the clear: both come back
-    assert asyncio.run(read_dumps_now(bus, K)) == [dump(7), dump(8)]
+    assert asyncio.run(read_dumps_now(bus, K, n_sums=6)) == [dump(7), dump(8)]
     assert bus.log == FULL + FULL
 
 
@@ -107,7 +107,7 @@ def test_a_dump_block_that_never_reads_whole_fails_the_read():
     # a broken dump tail: EPOCH differs at the two ends of every burst
     bus = FakeBus(list(range(2 * TORN_READS)))
     with pytest.raises(AssertionError, match=f"{TORN_READS} dump reads in a row"):
-        asyncio.run(read_dumps_now(bus, K))
+        asyncio.run(read_dumps_now(bus, K, n_sums=6))
     assert bus.log == TORN * TORN_READS and not bus.epochs
 
 
@@ -115,7 +115,7 @@ def test_a_channel_that_always_asks_for_another_read_fails_the_read():
     # EPOCH moves around every clear without end: every read is whole and asks for the next
     bus = FakeBus([e for n in range(DUMP_READS) for e in (n, n, n + 1)])
     with pytest.raises(AssertionError, match=f"after {DUMP_READS} dump reads"):
-        asyncio.run(read_dumps_now(bus, K))
+        asyncio.run(read_dumps_now(bus, K, n_sums=6))
 
 
 class CountingBus:
