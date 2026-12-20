@@ -132,8 +132,8 @@ second one for a data component's code, as a signal tracked on its pilot needs (
 Galileo E5a), and takes a shorter code by its `CH_CODE_LEN` (1,023 for L1 C/A). With
 `CODE_LEN` = 1023 and `DATA_CODE` = 0 the channels hold an L1 C/A code and nothing more
 (`build.sh N ca`). The sample format does not depend on the build. The core does not elaborate with more
-than 32 channels (the map's slots) or with a code longer than 16,384 chips (the 512 words
-`CODE_WR_ADDR` addresses), and `targets/evn/build.sh` takes a channel count from 1 to 32.
+than 32 channels (the map's slots) or with a code longer than 16,352 chips (511 words:
+the word index of `CODE_WR_ADDR` has nine bits and stops one past a code's last word), and `targets/evn/build.sh` takes a channel count from 1 to 32.
 
 Per sample, a channel (`rtl/channel.v`, `fpgamodel.channel.Channel`) does the following, all
 in integers; the model's `step` method is the definition and the cocotb benches hold the RTL to
@@ -240,8 +240,8 @@ Channel k at `0x1000 + k·0x100` (up to 32 channels):
 | 0x06 | `CODE_PHASE_FRAC` | W | bits 31:0 of the code phase's 34-bit chip fraction; written only while disabled |
 | 0x07 | `CODE_CHIP` | W | the code phase in quarter chips, 0 to 4·`CH_CODE_LEN` − 1 (4091 for L1 C/A): the chip index of the prompt tap times four, plus the top two bits of the chip fraction; written only while disabled; a value past the end is ignored |
 | 0x08 | `SPACING_Q` | RW | early/late offset in quarter chips, 1 or 2 (reset 1; 0 and 3 act as 1 and read back as written) |
-| 0x09 | `CODE_WR_ADDR` | RW | code word address, 10 bits: bits 8:0 the word index in a code (0..31 for 1023 chips, 0..319 for 10,230), bit 9 (0x200, `fpgamodel.regmap.CODE_WR_DATA_CODE`) selects the data code's memory. Each `CODE_WR_DATA` write that is taken adds 1 to all ten bits: from 0x1FF the address goes on into the data code's memory, and from 0x3FF back to word 0, so write it before each code |
-| 0x0A | `CODE_WR_DATA` | W | 32 chips, bit i = chip 32·index+i, set = chip value −1 (chip 0 is the first chip of the code's period, the first one a signal definition lists: Galileo E5a-I code 1, listed as 3CEA9D… in hexadecimal, has 0xB9573C in bits 23:0 of word 0); auto-increments `CODE_WR_ADDR`; burst it with a fixed address (command bit 6 = 0). Taken only while the channel is disabled: a write to an enabled channel changes nothing, the address included. A write to a word the build does not have (an index past the code's last word, or the data code in a build without one) is dropped, the address still advancing |
+| 0x09 | `CODE_WR_ADDR` | RW | code word address, 10 bits: bits 8:0 the word index in a code (0..31 for 1023 chips, 0..319 for 10,230), bit 9 (0x200, `fpgamodel.regmap.CODE_WR_DATA_CODE`) selects the data code's memory. Each `CODE_WR_DATA` write that is taken adds 1, so after a memory's last word the index stands one past it (32 for 1023 chips, 320 for 10,230, whatever `CH_CODE_LEN` is) and stays there: it does not carry into bit 9 and does not wrap, and further writes are dropped until the address is written again. Write it before each code |
+| 0x0A | `CODE_WR_DATA` | W | 32 chips, bit i = chip 32·index+i, set = chip value −1 (chip 0 is the first chip of the code's period, the first one a signal definition lists: Galileo E5a-I code 1, listed as 3CEA9D… in hexadecimal, has 0xB9573C in bits 23:0 of word 0); auto-increments `CODE_WR_ADDR`; burst it with a fixed address (command bit 6 = 0). Taken only while the channel is disabled: a write to an enabled channel changes nothing, the address included. A write to a word the build does not have (an index past the memory's last word, or the data code in a build without one) is dropped and leaves the address where it is |
 | 0x0B | `DUMP_CNT` | R | dumps since the reset, counted when the dump lands two clocks after its last sample: the first dump is 1 |
 | 0x0C | `DUMP_MISSED` | R | dumps that landed while the pending bit was still set (16 bits; wraps to 0, so compare two reads modulo 2^16) |
 | 0x0D | `CH_INTEG` | RW | epochs (code periods, with `CODE_EPOCHS` = 1) per dump, 1 to 20 (reset 1; a write of 0 stores 1, of more than 20 stores 20); takes effect at the next dump, or at once while disabled and in the seven clocks after the enable is written |
