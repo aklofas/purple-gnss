@@ -83,7 +83,7 @@ class ChannelBench:
         for name in ("load", "n_samples", "gap", "stream_en", "pause_en", "pause_at", "enable",
                      "carr_step", "code_step", "load_phase", "carr_phase_in", "code_frac_in",
                      "chip_q_in", "code_we", "code_wsel", "code_waddr", "code_wdata", "meas_strobe",
-                     "sample_iq"):
+                     "sample_iq", "restart"):
             getattr(dut, name).value = 0
         dut.spacing_q.value = 1
         dut.integ.value = 1
@@ -172,6 +172,19 @@ class ChannelBench:
     async def set_enable(self, on: bool) -> None:
         self.dut.enable.value = int(on)
         await ClockCycles(self.dut.clk, 10)  # enable takes effect eight clocks after it rises
+
+    async def integ_restart(self) -> None:
+        """Raise the channel's restart input for one clock."""
+        self.dut.restart.value = 1
+        await RisingEdge(self.dut.clk)
+        self.dut.restart.value = 0
+
+    async def take(self, n: int) -> None:
+        """From a paused stream, let exactly n samples in and pause again; returns right
+        after the edge that took the last of them, with that sample and the one before
+        it still in the channel's pipeline."""
+        self.dut.pause_at.value = int(self.dut.consumed.value) + n
+        await ClockCycles(self.dut.clk, n)
 
     def stream(self, on: bool = True) -> None:
         self.dut.stream_en.value = int(on)
@@ -330,10 +343,13 @@ async def configure_channel(bus: RegAccess, k: int, carr_step: int, code_step: i
     await bus.write(R.ch(k, R.SPACING_Q), spacing_q)
 
 
-async def enable_channel(bus: RegAccess, k: int, on: bool = True, input: int = 0) -> None:
+async def enable_channel(
+    bus: RegAccess, k: int, on: bool = True, input: int = 0, restart: bool = False
+) -> None:
     """Write the channel's enable bit, with its sample input (taken if the write finds the
-    channel disabled); the enable takes effect eight clocks later."""
-    await bus.write(R.ch(k, R.CH_CTRL), R.ch_ctrl(on, input))
+    channel disabled) and, with `restart`, the integration restart; the enable takes effect
+    eight clocks later."""
+    await bus.write(R.ch(k, R.CH_CTRL), R.ch_ctrl(on, input, restart))
     await ClockCycles(bus.dut.clk, 10)
 
 

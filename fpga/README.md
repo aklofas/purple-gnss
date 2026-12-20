@@ -167,12 +167,11 @@ it exactly.
    run with `CH_INTEG` = 1: every 1 ms code period carries one chip of the pilot's secondary
    code, which the loop outside the FPGA removes before it sums further, and the data
    component's symbols are formed outside from the 1 ms `IPD`/`QPD` sums. The count of
-   periods toward a dump survives a disable, as the sums do. To start a long integration on
-   a chosen code period (a data-bit edge after a reacquisition, say), write `CH_INTEG` = 1
-   while the channel is disabled, enable it, and write the long length after the enable (on
-   the direct bus, at least eight clocks after it; any SPI write is later than that):
-   the first dump comes at the end of the code period then running and holds what was left over,
-   so discard it, and every later dump follows it by the length written.
+   periods toward a dump survives a disable, as the sums do; the integration restart
+   (`CH_CTRL` bit 1, below the channel table) written to a disabled channel zeroes both.
+   To start a long integration on a chosen code period (a data-bit edge after a
+   reacquisition, say), write that bit to the running channel during the code period before it: the dump at that period's end holds
+   the periods since the last dump, and every later dump follows it by `CH_INTEG`.
 
 The carrier step word is `round(f / f_sample × 2^32)` modulo 2^32 (a negative frequency is its
 two's complement) with `f` the IF plus Doppler
@@ -217,7 +216,7 @@ Global block at `0x0000`:
 | 0x11 | `N_SUMS` | R | correlator sums per dump: 6, or 8 in a build with the data code |
 | 0x12 | `CODE_EPOCHS` | R | epochs per code period: 1 in every build so far. An epoch is `CH_CODE_LEN` / `CODE_EPOCHS` chips, `CH_INTEG` counts epochs per dump and `DUMP_CNT` counts dumps, so a build for a code that is dumped several times per period needs no other map |
 | 0x14 | `N_INPUTS` | R | sample inputs: 2 |
-| 0x15 | `INPUT_FMT` | RW | bit i: the format of input i's samples (0 real, 1 complex, see above; reset 0; write it while the channels on that input are disabled: a change while one runs corrupts that dump, and since a disabled channel keeps its partial sums, discard the first dump of each of them after a change) |
+| 0x15 | `INPUT_FMT` | RW | bit i: the format of input i's samples (0 real, 1 complex, see above; reset 0; write it while the channels on that input are disabled: a change while one runs corrupts that dump, and since a disabled channel keeps its partial sums, enable each of them with the integration restart (`CH_CTRL` bit 1) or discard its first dump after a change) |
 | 0x40 + k | `DUMP_ACK[k]` | W | one word per channel, k = 0 to 31: a write clears channel k's bit of `DUMP_PENDING` if, and only if, the word (all 32 bits) equals the `DUMP_CNT` of the dump in the channel's holding registers; a dump that lands on the clock of the write wins. A word for a channel the build does not have is ignored. Reads 0 |
 | 0x100 | `PB_ADDR0` | RW | word index into input 0's playback RAM; a `PB_DATA0` write at or past the end (`PB_DEPTH` / 16 words) is dropped and leaves it there |
 | 0x101 | `PB_DATA0` | W | 16 samples of input 0, bits [2i+1:2i] = sample 16·addr+i; auto-increments `PB_ADDR0`; burst it with a fixed address (command bit 6 = 0) |
@@ -232,7 +231,7 @@ Channel k at `0x1000 + k·0x100` (up to 32 channels):
 
 | Offset | Name | Access | Notes |
 |---|---|---|---|
-| 0x00 | `CH_CTRL` | RW | bit0 enable; bits 3:2 the sample input the channel takes, 0 or 1 (reset 0). The input is taken from a write that finds the channel disabled, so the write that enables a channel can name its input; a write to an enabled channel, the one that disables it included, leaves the input as it is, and so does a 2 or a 3, whose enable bit is taken all the same |
+| 0x00 | `CH_CTRL` | RW | bit0 enable; bit1 `INTEG_RESTART`: write 1 to start the channel's integration again (below the table), reads 0; bits 3:2 the sample input the channel takes, 0 or 1 (reset 0). The input is taken from a write that finds the channel disabled, so the write that enables a channel can name its input; a write to an enabled channel, the one that disables it included, leaves the input as it is, and so does a 2 or a 3, whose enable and restart bits are taken all the same |
 | 0x01, 0x02 | `CH_START_SAMPLE_LO/HI` | R | the 48-bit sample count of the first sample the channel accepted after its latest enable (the n0 of the carrier-phase formula below). 0 after a reset; a disabled channel keeps its last value, and so does an enabled one until it accepts its first sample |
 | 0x03 | `CARR_STEP` | W | carrier NCO step, cycles per sample × 2^32; staged until `CODE_STEP` is written |
 | 0x04 | `CODE_STEP` | W | bits 31:0 of the code NCO step, chips per sample × 2^34; its write commits `CARR_STEP`, `CODE_STEP_HI` and itself together, and they take effect at the end of the code period, or at once while disabled and in the seven clocks after the enable is written |
@@ -261,8 +260,29 @@ three into the NCOs, so write all three. The code phase in chips is `CODE_CHIP` 
 offset. The step and phase words are write-only (they read
 zero): the live phase is read through the measurement latch, and reading written values back
 would cost a third of each channel's readback mux. A phase load leaves the running sums alone, so on a channel
-that has run before, the first dump after it carries the earlier partial period: discard that
-dump.
+that has run before, the first dump after it carries the earlier partial period, unless the
+write that enables the channel carries the integration restart.
+
+`CH_CTRL` bit 1 starts a channel's integration again. Bit 0 and the input field of the same
+write are taken as in any `CH_CTRL` write, so write the restart with the enable bit and the
+input as they should stay. What it does depends on the channel as that write leaves it:
+
+- On a running channel, one whose enable was written at least eight clocks earlier, the
+  code period under way becomes the last of the current integration: at its end the sums
+  dump as usual, the count of periods starts again and the next `CH_INTEG` is taken, as at
+  any dump. Written twice in one period it acts once, and with `CH_INTEG` = 1 it changes
+  nothing.
+- On a channel that is disabled, or enabled by this write or by one in the seven clocks
+  before it, the count of periods and the running sums are zeroed. Samples the channel had
+  already taken are added first, and a dump among them lands (two clocks at most), so a
+  write that disables with the restart loses nothing of the integration that was ending.
+  The holding registers, the pending bit and `DUMP_CNT` are not touched.
+
+A restart of the first kind that is still waiting when the channel is disabled stays
+waiting and ends the first code period after the next enable; a restart of the second
+kind drops it. After a phase load, a `CH_CODE_LEN` or an `INPUT_FMT` change on a channel
+that has run before, write the restart in the `CH_CTRL` write that enables the channel:
+its first dump is then whole.
 
 ### Dump service
 

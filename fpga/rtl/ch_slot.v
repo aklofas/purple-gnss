@@ -70,6 +70,7 @@ module ch_slot #(
     // CODE_WR_ADDR: bits 8:0 the word index in a code, bit 9 selects the data code's memory
     reg [9:0]  code_addr_r;
     reg        load;
+    reg        restart;  // CH_CTRL bit 1: one clock, beside the enable of the same write
     reg        code_we;
     reg [15:0] missed;
     assign code_addr = code_addr_r;
@@ -82,6 +83,7 @@ module ch_slot #(
                         ((DATA_CODE != 0) || !code_addr[9]);
     always @(posedge clk) begin
         load    <= 1'b0;
+        restart <= 1'b0;
         code_we <= 1'b0;
         if (rst) begin
             en <= 1'b0; insel <= 1'b0; carr_step <= 32'd0; code_step <= 34'd0;
@@ -94,6 +96,7 @@ module ch_slot #(
                 // that enables it included; a field of 2 or 3 names no input and is left out
                 C_CH_CTRL: begin
                     en <= wdata[0];
+                    restart <= wdata[1];
                     if (!en && !wdata[3]) insel <= wdata[2];
                 end
                 C_CARR_STEP: carr_stage <= wdata;
@@ -161,7 +164,7 @@ module ch_slot #(
         .sample_valid(sample_valid), .sample(insel ? sample1 : sample0),
         .sample_iq(input_fmt[insel]),
         .enable(en),  // the global enable gates sample_valid instead, so it never restarts the channel's enable guard
-        .integ(integ), .code_last(code_last), .started(started),
+        .restart(restart), .integ(integ), .code_last(code_last), .started(started),
         .carr_step(carr_step), .code_step(code_step), .spacing_q(spacing),
         .load_phase(load), .carr_phase_in(carr_ph), .code_frac_in(code_frac),
         .chip_q_in(chip_q),

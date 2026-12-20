@@ -9,6 +9,16 @@ HIGH_CODE_RATE = [
     "enable_right_after_phase_load_at_high_code_rates",
 ]
 
+RESTART_CASES = [
+    "restart_on_a_running_channel_dumps_at_the_period_end",
+    "restart_while_disabled_zeroes_sums_and_period_count",
+    "restart_within_two_clocks_of_a_disable_waits_for_the_pipeline",
+    "restart_in_the_clocks_after_an_enable_is_at_once",
+    "restart_at_integ_1_changes_nothing",
+    "restart_twice_in_a_period_is_once",
+    "pending_restart_survives_a_disable_and_an_at_once_restart_drops_it",
+]
+
 CASES = [
     "aligned_clean",
     "doppler_and_noise",
@@ -30,6 +40,7 @@ CASES = [
     "l5_ratio_with_valid_gaps",
     "measurement_latch_at_l5_ratio",
     *HIGH_CODE_RATE,
+    *RESTART_CASES,
 ]
 
 # with 1,023-chip memories and no data code
@@ -39,6 +50,7 @@ SMALL_CASES = [
     "enable_right_after_phase_load",
     "code_step_just_under_one_chip_per_sample",
     "iq_samples_in_an_l1_build",
+    *RESTART_CASES,
 ]
 
 # whole 10,230-chip codes with a data code, and codes shorter than the memory

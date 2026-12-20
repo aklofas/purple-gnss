@@ -32,6 +32,13 @@ ACK_CASES = [
     "dump_cnt_restarts_at_0_with_a_soft_reset_and_the_first_dump_is_1",
     "dump_clear_is_gone",
 ]
+# the integration restart, CH_CTRL bit 1
+RESTART_CASES = [
+    "integ_restart_bit_reads_0_and_keeps_enable_and_input",
+    "restart_written_with_a_disable_and_with_an_enable",
+    "length_change_after_a_run_then_restart_gives_whole_dumps",
+    "long_integration_starts_on_a_chosen_period_by_restart",
+]
 ALL_SLOTS = ["last_channel_tracks_like_the_first", "dump_tail_names_its_slot_in_every_slot"]
 
 CASES = [
@@ -84,6 +91,7 @@ CASES = [
     "ca_channel_in_the_long_memory_over_the_bus",
     *INPUT_CASES,
     *ACK_CASES,
+    *RESTART_CASES,
 ]
 
 # with 1,023-chip memories and no data code

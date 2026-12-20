@@ -28,7 +28,7 @@ NOT_OFFSETS = {
     "VERSION_EVENT_STAMP", "VERSION_ALL", "CTRL_ENABLE", "CTRL_RESET", "CTRL_SOURCE_PLAYBACK",
     "STATUS_PLL_LOCK", "STATUS_PB_RUNNING", "STATUS_PB_DONE", "EVT_ENABLE", "EVT_FALLING",
     "CH_BASE", "CH_STRIDE", "N_SLOTS", "DUMP_BURST", "CODE_WR_DATA_CODE", "CH_CODE_LEN_MIN",
-    "CH_CTRL_ENABLE", "CH_CTRL_INPUT_SHIFT",
+    "CH_CTRL_ENABLE", "CH_CTRL_INTEG_RESTART", "CH_CTRL_INPUT_SHIFT",
 }  # fmt: skip
 
 # the global block is the core's, a channel's block its slot's
@@ -85,6 +85,7 @@ def test_control_bits_and_the_data_code_select_match_regmap():
     assert _bit(r"\bsource <= bus_wdata\[(\d+)\]") == R.CTRL_SOURCE_PLAYBACK
     # the channel's enable, and the input select above it, two bits in the map
     assert _bit(r"\ben <= wdata\[(\d+)\]") == R.CH_CTRL_ENABLE
+    assert _bit(r"\brestart <= wdata\[(\d+)\]") == R.CH_CTRL_INTEG_RESTART
     assert _bit(r"\binsel <= wdata\[(\d+)\]") == 1 << R.CH_CTRL_INPUT_SHIFT
     assert _bit(r"!wdata\[(\d+)\]\) insel <=") == 2 << R.CH_CTRL_INPUT_SHIFT
     assert _bit(r"\bevt_enable <= bus_wdata\[(\d+)\]") == R.EVT_ENABLE

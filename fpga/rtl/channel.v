@@ -33,6 +33,14 @@
 // load_phase, honored only while disabled, sets the NCO accumulators directly and leaves the
 // running sums alone, so the first dump after a phase load on a channel that ran before
 // carries that earlier partial period.
+// restart, a pulse, starts the integration again. On an active channel the code period under
+// way becomes the last of its integration: its end dumps as any integration's end does, and
+// the pulse takes effect after a sample that goes in on its edge. On a channel that is not
+// active, disabled or in the clocks after enable rose, the count of periods is zeroed and so
+// are the running sums, once the samples still in the pipeline have been added and a dump
+// among them has landed, two clocks at most; the dumped sums and epoch stay. A restart
+// that waits for its period's end survives a disable and is dropped by a restart of the
+// second kind.
 // meas_strobe, raised with a sample, latches the NCO
 // phases, chip index and epoch count as they stood before that sample into the meas_*
 // outputs; every channel sees the same strobe, so the latched states are simultaneous.
@@ -52,6 +60,7 @@ module channel #(
     input  wire [1:0]  sample,            // {sign, mag}, or {re < 0, im < 0} with sample_iq
     input  wire        sample_iq,
     input  wire        enable,
+    input  wire        restart,           // start the integration again
     input  wire [4:0]  integ,             // code periods per dump
     input  wire [CODE_AW-1:0] code_last,  // chips per code period, less one
     output wire        started,
@@ -117,7 +126,8 @@ module channel #(
     wire [34:0] code_sum = {1'b0, code_frac} + {1'b0, code_step_a};
     wire chip_inc = code_sum[34];
     wire wrap     = chip_inc && left0;
-    wire dump_now = wrap && (period_cnt + 5'd1 >= integ_a);
+    reg  restart_pend;  // the period under way is the last of its integration
+    wire dump_now = wrap && ((period_cnt + 5'd1 >= integ_a) || restart_pend);
 
     // enable is honored READY_CLOCKS after it rises; until then the chip neighbors refresh
     reg [3:0] ready_cnt;
@@ -135,6 +145,25 @@ module channel #(
         else if (v0) accepted <= 1'b1;
     end
     assign started = v0 && !accepted;
+
+    // ---- integration restart ---------------------------------------------------------
+    // zero_req waits for the pipeline: while it is set the channel has not been active for
+    // less than the eight clocks an enable takes, so no new sample can enter before the
+    // sums are zeroed
+    reg  s1_v, s2_v;
+    reg  zero_req;
+    wire restart_now = restart && !active;
+    wire zero_sums   = zero_req && !s1_v && !s2_v;
+    always @(posedge clk) begin
+        if (rst) begin
+            restart_pend <= 1'b0; zero_req <= 1'b0;
+        end else begin
+            if (restart && active) restart_pend <= 1'b1;
+            else if (restart_now || (v0 && dump_now)) restart_pend <= 1'b0;
+            if (restart_now) zero_req <= 1'b1;
+            else if (zero_sums) zero_req <= 1'b0;
+        end
+    end
 
     // c_prev / c_cur / c_next hold the chips at chip_idx - 1, chip_idx, chip_idx + 1, and
     // rd_data the one at chip_idx + 2: while active the code memory is read at two past the
@@ -174,7 +203,7 @@ module channel #(
     wire tap_e = (qf_plus > 3'd3) ? c_next : c_cur;
     wire tap_l = (code_frac[33:32] < sp) ? c_prev : c_cur;
 
-    reg        s1_v, s1_dump, s1_iq;
+    reg        s1_dump, s1_iq;
     reg [2:0]  s1_ph;
     reg [1:0]  s1_sample;
     reg        s1_e, s1_p, s1_l;
@@ -192,6 +221,7 @@ module channel #(
                 code_step_a <= code_step;
                 integ_a     <= integ_c;
             end
+            if (restart_now) period_cnt <= 5'd0;
             if (load_phase && !enable) begin
                 carr_acc <= carr_phase_in;
                 code_frac <= {chip_q_in[1:0], code_frac_in};
@@ -259,7 +289,7 @@ module channel #(
     wire signed [4:0] iq_i = {{2{i_cos[2]}}, i_cos} + {{2{q_sin[2]}}, q_sin};
     wire signed [4:0] iq_q = {{2{q_cos[2]}}, q_cos} - {{2{i_sin[2]}}, i_sin};
 
-    reg s2_v, s2_dump, s2_e, s2_p, s2_l;
+    reg s2_dump, s2_e, s2_p, s2_l;
     reg signed [4:0] mix_i, mix_q;
     always @(posedge clk) begin
         s2_v    <= s1_v && !rst;
@@ -296,6 +326,8 @@ module channel #(
             end else begin
                 a_ie <= n_ie; a_qe <= n_qe; a_ip <= n_ip; a_qp <= n_qp; a_il <= n_il; a_ql <= n_ql;
             end
+        end else if (zero_sums) begin
+            a_ie <= 0; a_qe <= 0; a_ip <= 0; a_qp <= 0; a_il <= 0; a_ql <= 0;
         end
     end
 
@@ -342,6 +374,8 @@ module channel #(
                 end else begin
                     a_ipd <= n_ipd; a_qpd <= n_qpd;
                 end
+            end else if (zero_sums) begin
+                a_ipd <= 0; a_qpd <= 0;
             end
         end
         assign ipd = r_ipd;
