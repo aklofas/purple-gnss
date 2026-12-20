@@ -685,6 +685,30 @@ async def restart_on_a_running_channel_dumps_at_the_period_end(dut):
 
 
 @cocotb.test()
+async def restart_with_the_sample_that_ends_a_dump_comes_after_the_dump(dut):
+    # three periods per dump. A restart raised with the very sample that ends the dump of
+    # periods 3 to 5 is still pending after it: period 6 alone is the next dump
+    bench, codes, ends, m = await restart_bench(dut, 10, integ=3)
+    k_mid, k_dump = ends[0] + PERIOD_SAMPLES // 2, ends[4] - 1
+    await bench.pause_at(k_mid)
+    await bench.integ_restart()
+    bench.resume()
+    await bench.pause_at(k_dump)
+    dut.restart.value = 1
+    bench.resume()
+    await RisingEdge(dut.clk)  # sample k_dump goes in on this edge
+    dut.restart.value = 0
+    await bench.finish()
+    expected = m.run(codes[:k_mid])
+    m.restart()
+    expected += m.run(codes[k_mid : k_dump + 1])
+    m.restart()
+    expected += m.run(codes[k_dump + 1 :])
+    assert [d.sample for d in expected] == [ends[1], ends[4], ends[5], ends[8]]
+    assert_dumps_equal(bench.dumps, expected)
+
+
+@cocotb.test()
 async def restart_while_disabled_zeroes_sums_and_period_count(dut):
     # two periods per dump, stopped half way through period 4: one dump is out, one period
     # is counted and half a period is in the sums. A restart zeroes sums and count and

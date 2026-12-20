@@ -1,12 +1,14 @@
 """The core refuses the parameter values its register map cannot address, in the simulator
-the benches use and in the synthesis tool the board build uses."""
+the benches use and in the synthesis tool the board build uses; and the board's top level
+hands the identity word it is built with down to the core."""
 
+import json
 import shutil
 import subprocess
 
 import pytest
 
-from tb.conftest import RTL_SOURCES
+from tb.conftest import RTL, RTL_SOURCES
 
 SOURCES = [str(source) for source in RTL_SOURCES]
 
@@ -37,3 +39,17 @@ def test_a_parameter_past_the_map_does_not_elaborate(tool, name, highest):
     refused = tool(name, highest + 1)
     assert refused.returncode != 0
     assert f"{name} above {highest} is not supported" in refused.stdout + refused.stderr
+
+
+@needs_yosys
+def test_the_board_top_level_hands_its_build_id_to_the_core(tmp_path):
+    top, out = RTL.parent / "targets" / "evn" / "top.v", tmp_path / "top.json"
+    script = (
+        f"read_verilog {' '.join(SOURCES)} {top}; chparam -set BUILD_ID 32'h12345671 top; "
+        f"hierarchy -top top; proc; write_json {out}"
+    )
+    subprocess.run(["yosys", "-q", "-p", script], capture_output=True, text=True, check=True)
+    modules = json.loads(out.read_text())["modules"].values()
+    cores = [m for m in modules if m["attributes"].get("hdlname") == "rx_core"]
+    assert len(cores) == 1
+    assert int(cores[0]["parameter_default_values"]["BUILD_ID"], 2) == 0x1234_5671

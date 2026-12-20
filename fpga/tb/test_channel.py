@@ -11,6 +11,7 @@ HIGH_CODE_RATE = [
 
 RESTART_CASES = [
     "restart_on_a_running_channel_dumps_at_the_period_end",
+    "restart_with_the_sample_that_ends_a_dump_comes_after_the_dump",
     "restart_while_disabled_zeroes_sums_and_period_count",
     "restart_within_two_clocks_of_a_disable_waits_for_the_pipeline",
     "restart_in_the_clocks_after_an_enable_is_at_once",
