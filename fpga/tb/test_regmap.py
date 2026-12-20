@@ -8,17 +8,17 @@ from tb.conftest import FPGA, RTL
 
 GLOBAL = [
     "ID", "VERSION", "CTRL", "STATUS", "SAMPLE_CNT_LO", "SAMPLE_CNT_HI", "DUMP_PENDING",
-    "DUMP_CLEAR", "MEAS_TRIG", "MEAS_PERIOD", "N_CHANNELS", "PLAYBACK_CTRL", "PLAYBACK_LEN",
+    "DUMP_ACK", "MEAS_TRIG", "MEAS_PERIOD", "N_CHANNELS", "PLAYBACK_CTRL", "PLAYBACK_LEN",
     "PB_DEPTH", "MEAS_SEQ", "LINK_STATUS", "PB_ADDR0", "PB_DATA0", "PB_ADDR1", "PB_DATA1",
     "EVT_CTRL", "EVT_SEQ", "EVT_SAMPLE_LO", "EVT_SAMPLE_HI", "EVT_MISSED", "CODE_LEN_MAX", "N_SUMS",
     "CODE_EPOCHS", "N_INPUTS", "INPUT_FMT",
 ]  # fmt: skip
 CHANNEL = [
     "CH_CTRL", "CH_START_SAMPLE_LO", "CH_START_SAMPLE_HI", "CARR_STEP", "CODE_STEP", "CARR_PHASE",
-    "CODE_PHASE_FRAC", "CODE_CHIP", "SPACING_Q", "CODE_WR_ADDR", "CODE_WR_DATA", "EPOCH",
-    "DUMP_MISSED", "CH_INTEG", "CODE_STEP_HI", "EPOCH_HEAD", "IE", "QE", "IP", "QP", "IL", "QL",
+    "CODE_PHASE_FRAC", "CODE_CHIP", "SPACING_Q", "CODE_WR_ADDR", "CODE_WR_DATA", "DUMP_CNT",
+    "DUMP_MISSED", "CH_INTEG", "CODE_STEP_HI", "DUMP_HEAD", "IE", "QE", "IP", "QP", "IL", "QL",
     "IPD", "QPD", "DUMP_BLOCK_END", "MEAS_CODE_PHASE_FRAC", "MEAS_CODE_CHIP",
-    "MEAS_CARR_PHASE", "MEAS_EPOCH", "MEAS_SAMPLE_LO", "MEAS_SAMPLE_HI", "CH_CODE_LEN",
+    "MEAS_CARR_PHASE", "MEAS_DUMP_CNT", "MEAS_SAMPLE_LO", "MEAS_SAMPLE_HI", "CH_CODE_LEN",
 ]  # fmt: skip
 
 # regmap's other integer constants: values and bit masks, the block layout, and names for an
@@ -146,17 +146,17 @@ def test_readme_register_tables_match_regmap():
     assert f"Global block at `0x{0:04X}`" in README
     assert f"Channel k at `0x{R.CH_BASE:04X} + k·0x{R.CH_STRIDE:X}` (up to 16 channels)" in README
     global_table, channel_table = _readme_tables()
-    assert _readme_map(global_table, {}) == {name: getattr(R, name) for name in GLOBAL}
-    # EPOCH is in the table three times: at its own offset, right before the sums and at
-    # every offset of the dump block behind the build's sums
-    again = {
-        f"0x{R.EPOCH_HEAD:02X}": "`EPOCH` again",
-        f"the rest of 0x{R.IE:02X}..0x{R.DUMP_BLOCK_END:02X}": "`EPOCH` again",
-    }
-    in_readme = _readme_map(channel_table, again)
-    assert set(again) <= set(channel_table)
+    # the acknowledgment words are one row, a word per slot from DUMP_ACK on
+    ack = {f"0x{R.DUMP_ACK:02X} + k": "`DUMP_ACK[k]`"}
+    expected = {name: getattr(R, name) for name in GLOBAL}
+    del expected["DUMP_ACK"]
+    assert _readme_map(global_table, ack) == expected and set(ack) <= set(global_table)
+    # the tail is every offset of the dump block behind the build's sums
+    tail = {f"the rest of 0x{R.IE:02X}..0x{R.DUMP_BLOCK_END:02X}": "`DUMP_TAIL`"}
+    in_readme = _readme_map(channel_table, tail)
+    assert set(tail) <= set(channel_table)
     expected = {name: getattr(R, name) for name in CHANNEL}
-    del expected["EPOCH_HEAD"], expected["DUMP_BLOCK_END"]
+    del expected["DUMP_BLOCK_END"]
     assert in_readme == expected
     assert f"| 0x{R.ID:02X} | `ID` | R | `0x{R.ID_VALUE:08X}` |" in README
     assert f"| 0x{R.VERSION:02X} | `VERSION` | R | `0x{R.VERSION_ALL:08X}`" in README

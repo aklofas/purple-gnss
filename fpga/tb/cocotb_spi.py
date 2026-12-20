@@ -236,17 +236,18 @@ async def cs_rise_mid_word_drops_it_and_clears(dut):
     await spi.abort_mid_word(R.MEAS_PERIOD, 0xFFFFFFFF)
     assert await spi.read(R.MEAS_PERIOD) == 0x12345678
     assert await spi.read(R.ID) == R.ID_VALUE
-    # in a quad burst from DUMP_CLEAR: two whole words, then five nibbles of a third, which
-    # would be MEAS_PERIOD's
+    # in a quad burst from two words before MEAS_PERIOD (an unmapped one and MEAS_TRIG): two
+    # whole words, then five nibbles of a third, which would be MEAS_PERIOD's
     quad = SpiMaster(dut, quad=True)
-    await quad._begin(R.CMD_WRITE | R.CMD_INCR | R.CMD_QUAD, R.DUMP_CLEAR)
+    first = R.MEAS_PERIOD - 2
+    await quad._begin(R.CMD_WRITE | R.CMD_INCR | R.CMD_QUAD, first)
     for word in (0, 0):
         await quad._word_out(word, True)
     for nibble in (0xF, 0xF, 0xF, 0xF, 0xF):
         await quad._clock(nibble)
     await quad._end()
     assert await spi.read(R.MEAS_PERIOD) == 0x12345678
-    await quad.write_words(R.DUMP_CLEAR, [0, 0, 0xA5A5A5A5])  # the same burst whole: it lands
+    await quad.write_words(first, [0, 0, 0xA5A5A5A5])  # the same burst whole: it lands
     assert await spi.read(R.MEAS_PERIOD) == 0xA5A5A5A5
     await spi.write(R.PLAYBACK_LEN, 77)  # the next frame parses cleanly
     assert await spi.read(R.PLAYBACK_LEN) == 77
@@ -735,8 +736,8 @@ async def clocks_after_a_read_s_last_word_change_nothing(dut):
 
 @cocotb.test()
 async def reads_fetch_ahead_without_side_effects(dut):
-    # a read burst fetches past its last word (here into DUMP_CLEAR and MEAS_TRIG): nothing
-    # is cleared and nothing is triggered
+    # a read burst fetches past its last word (here past DUMP_PENDING and into MEAS_TRIG):
+    # nothing is acknowledged and nothing is triggered
     spi = await start(dut)
     codes = synthetic_codes(7, FS, F_IF, 1000.0, 0, round(FS * 2e-3), 45.0)
     await board_sequence_setup(spi, 7, 1000.0, 0.0, codes)
@@ -754,7 +755,7 @@ async def reads_fetch_ahead_without_side_effects(dut):
         fetched.clear()
         assert await spi.read_words(R.SAMPLE_CNT_HI, 2, quad=quad) == [0, 1]  # then DUMP_PENDING
         # the fetches did run on, past the burst's last word and no further than three words
-        assert R.DUMP_CLEAR in fetched and max(fetched) <= R.DUMP_PENDING + 3, (quad, fetched)
+        assert R.DUMP_PENDING + 1 in fetched and max(fetched) <= R.DUMP_PENDING + 3, (quad, fetched)
         assert await spi.read(R.DUMP_PENDING) == 1
     watcher.cancel()
     # samples flow again: a trigger the fetches had left pending would strobe on the first
@@ -951,7 +952,7 @@ async def pilot_dump_read_on_four_lanes_and_on_one(dut):
     (last,) = m.run(codes)
     sums = (last.ie, last.qe, last.ip, last.qp, last.il, last.ql, last.ipd, last.qpd)
     assert (last.ipd, last.qpd) != (0, 0)
-    burst = [1, *(s & 0xFFFF_FFFF for s in sums), 1]
+    burst = [1, *(s & 0xFFFF_FFFF for s in sums), R.dump_tail_word(0, 1)]
     for quad in (True, False):
         words = await spi.read_words(R.ch(0, R.DUMP_BURST), R.dump_burst_words(8), quad=quad)
         assert words == burst, quad
@@ -959,6 +960,6 @@ async def pilot_dump_read_on_four_lanes_and_on_one(dut):
     tight = SpiMaster(dut, RATED_NS, quad=True, cs_high_ns=5 * CLK_NS)
     for _ in range(20):
         assert await tight.read_words(R.ch(0, R.DUMP_BURST), R.dump_burst_words(8)) == burst
-    assert await read_dump(spi, 0, n_sums=8) == (replace(last, sample=-1), False)
+    assert await read_dump(spi, 0, n_sums=8) == replace(last, sample=-1)
     assert await spi.read(R.DUMP_PENDING) == 0
     assert await link_status(spi) == (0, 0, 0)

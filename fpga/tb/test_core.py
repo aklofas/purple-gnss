@@ -24,6 +24,16 @@ INPUT_CASES = [
     "pin_samples_are_registered_once",
 ]
 
+# the dump service: acknowledgment by count, the tail that names the slot
+ACK_CASES = [
+    "ack_with_the_right_count_clears_and_a_stale_count_does_not",
+    "a_dump_between_the_burst_and_the_ack_stays_pending_and_is_read_next",
+    "a_dump_on_the_clock_of_an_ack_wins",
+    "dump_cnt_restarts_at_0_with_a_soft_reset_and_the_first_dump_is_1",
+    "dump_clear_is_gone",
+]
+ALL_SLOTS = ["last_channel_tracks_like_the_first", "dump_tail_names_its_slot_in_every_slot"]
+
 CASES = [
     "id_version_and_constants",
     "unmapped_reads_zero_writes_ignored",
@@ -46,9 +56,9 @@ CASES = [
     "meas_period_written_mid_run_counts_from_the_write",
     "meas_seq_counts_strobes_and_guards_the_latch_read",
     "code_write_past_the_code_is_dropped",
-    "dump_burst_brackets_epoch",
+    "dump_burst_is_head_sums_tail",
     "integ_register_reads_back_and_clamps",
-    "meas_epoch_counts_dumps_at_integ_20",
+    "meas_dump_cnt_counts_dumps_at_integ_20",
     "sums_at_integ_20_are_sign_extended_from_25_bits",
     "steps_written_inside_a_long_dump_apply_at_the_next_code_period",
     "reads_stay_whole_when_a_dump_a_strobe_or_an_event_lands_in_them",
@@ -62,7 +72,7 @@ CASES = [
     "event_stamp_counts_samples_not_clocks",
     "link_status_reads_the_slave_counters",
     "version_and_build_words",
-    "dump_block_unused_offsets_read_epoch",
+    "dump_block_unused_offsets_read_the_tail",
     "measurement_block_at_0x30",
     *LENGTH_CASES,
     # whole 10,230-chip codes with a data code
@@ -71,6 +81,7 @@ CASES = [
     "soft_reset_in_a_pilot_build",
     "ca_channel_in_the_long_memory_over_the_bus",
     *INPUT_CASES,
+    *ACK_CASES,
 ]
 
 # with 1,023-chip memories and no data code
@@ -78,7 +89,7 @@ SMALL_CASES = [
     "version_and_build_words",
     "playback_dumps_match_model",
     "two_channels_track_two_prns",
-    "dump_block_unused_offsets_read_epoch",
+    "dump_block_unused_offsets_read_the_tail",
     "code_write_past_the_code_is_dropped",
     "measurement_block_at_0x30",
     *LENGTH_CASES,
@@ -91,14 +102,21 @@ RECORDING_CASES = [
     pytest.param("recording_inputs_exchanged", marks=both_recordings),
 ]
 
+N3_CASES = [
+    "pilot_channels_share_the_code_write_path",
+    "ack_burst_serves_many_slots_and_spares_the_ones_not_read",
+    "dump_tail_names_its_slot_in_every_slot",
+    *RECORDING_CASES,
+]
+
 # build name: (top level, parameters, cases)
 BUILDS = {
     "n2": ("rx_core", {"N_CHANNELS": 2}, CASES),  # the board's playback RAM depth
     "small": ("rx_core", {"N_CHANNELS": 2, **SMALL}, SMALL_CASES),
-    "n3": ("rx_core", {"N_CHANNELS": 3}, ["pilot_channels_share_the_code_write_path", *RECORDING_CASES]),
+    "n3": ("rx_core", {"N_CHANNELS": 3}, N3_CASES),
     "n12": ("rx_core", {"N_CHANNELS": 12}, ["last_channel_tracks_like_the_first"]),
     # the map's ceiling, four channel-index bits: channel 15 is decoded and read back
-    "n16": ("rx_core", {"N_CHANNELS": 16}, ["last_channel_tracks_like_the_first"]),
+    "n16": ("rx_core", {"N_CHANNELS": 16}, ALL_SLOTS),
     # a memory of exactly 2^CODE_AW chips: its size does not fit the chip index
     "len1024": (
         "rx_core",

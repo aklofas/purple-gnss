@@ -162,7 +162,7 @@ it exactly.
    chip index. When the index passes the end of the code, a code period ends and the step
    words written since the last one take effect. Every `CH_INTEG` code periods (1 to 20,
    1 by default) the sums are also dumped into the holding registers, the accumulators
-   restart with the next sample and the epoch counter increments, so a dump is 1 to 20 ms of
+   restart with the next sample and the dump count increments, so a dump is 1 to 20 ms of
    L1 C/A and a step update never waits longer than one code period. A pilot channel is
    run with `CH_INTEG` = 1: every 1 ms code period carries one chip of the pilot's secondary
    code, which the loop outside the FPGA removes before it sums further, and the data
@@ -199,13 +199,12 @@ Global block at `0x0000`:
 | Offset | Name | Access | Notes |
 |---|---|---|---|
 | 0x00 | `ID` | R | `0x50474E53` |
-| 0x01 | `VERSION` | R | `0x000F0500`: bits 15:0 = `0x0500`, the register map's version (`0x0400` had one code length for all channels of a build, read at 0x10 as `CODE_LEN`, and one sample input with its format in `CTRL` bit 3 and its playback RAM at 0x100; `0x0300` had six sums in every build, the dump burst's closing `EPOCH` fixed at 0x16, the measurement latch at 0x18, real samples only and a code write address that wrapped at the code's length; `0x0200` an oversampled single-lane SPI slave whose command bytes carried no signature, a code NCO limited to a quarter chip per sample, one code period per dump and no `CH_START_SAMPLE`); bit 16 = measurement latch, bit 17 = `CH_START_SAMPLE`, bit 18 = SCK-clocked slave with a four-lane data phase, bit 19 = event stamp |
+| 0x01 | `VERSION` | R | `0x000F0500`: bits 15:0 = `0x0500`, the register map's version (`0x0400` had one code length for all channels of a build, read at 0x10 as `CODE_LEN`, and one sample input with its format in `CTRL` bit 3 and its playback RAM at 0x100, closed a dump burst with the dump count alone (called `EPOCH` then) and acknowledged dumps with a bit mask at 0x07, `DUMP_CLEAR`; `0x0300` had six sums in every build, the dump burst's closing word fixed at 0x16, the measurement latch at 0x18, real samples only and a code write address that wrapped at the code's length; `0x0200` an oversampled single-lane SPI slave whose command bytes carried no signature, a code NCO limited to a quarter chip per sample, one code period per dump and no `CH_START_SAMPLE`); bit 16 = measurement latch, bit 17 = `CH_START_SAMPLE`, bit 18 = SCK-clocked slave with a four-lane data phase, bit 19 = event stamp |
 | 0x02 | `CTRL` | RW | bit0 global enable, bit1 soft reset (self-clearing, resets everything but the RAM contents: playback samples and code chips; the other bits of the write that sets it are cleared with the rest, as is a write on the bus clock right after it, so write the mode again afterwards), bit2 source of both inputs (0 pins, 1 playback); bit 3 reads 0 and is ignored (the sample format is `INPUT_FMT`) |
 | 0x03 | `STATUS` | R | bit0 pll_lock, bit1 playback running, bit2 playback done |
 | 0x04 | `SAMPLE_CNT_LO` | R | valid samples since reset, counted while `CTRL` bit 0 is set; live |
 | 0x05 | `SAMPLE_CNT_HI` | R | bits 47:32 of the same count, live: for a coherent 48-bit value use `MEAS_SAMPLE_LO/HI` after a `MEAS_TRIG`, or read `LO`, `HI`, `LO` and retry when `LO` wrapped |
-| 0x06 | `DUMP_PENDING` | R | bit k = channel k has an unread dump |
-| 0x07 | `DUMP_CLEAR` | W | write 1 to bit k to clear channel k's bit of `DUMP_PENDING` |
+| 0x06 | `DUMP_PENDING` | R | bit k = channel k holds a dump that has not been acknowledged (`DUMP_ACK[k]`) |
 | 0x08 | `MEAS_TRIG` | W | write 1: measurement strobe on the next valid sample after the write; a write on the clock of a periodic strobe gets its own strobe one valid sample later |
 | 0x09 | `MEAS_PERIOD` | RW | valid samples between periodic strobes, counted from the write: `MEAS_PERIOD` valid samples pass after it without a periodic strobe and the next one is latched (its `MEAS_SAMPLE` is the sample count after the write plus `MEAS_PERIOD`); 0 = off |
 | 0x0A | `N_CHANNELS` | R | |
@@ -216,9 +215,10 @@ Global block at `0x0000`:
 | 0x0F | `LINK_STATUS` | R | the SPI slave's error counters; each counts frames and saturates (at 0xFFFF, 0xFF and 0xFF). Bits 15:0: frames rejected for a command byte without the signature. Bits 23:16: frames in which a request found no room on its way to the fabric side, a write word or a frame's command and address, a read's included (only a stalled fabric clock does this; from the first request refused, the rest of the frame is dropped too). Bits 31:24: read frames in which a word was due and had not arrived (the frame returns zeros from that word on); the slave takes the next word at the last bit of the one it is sending, so a frame can count here for a word the master did not go on to clock out. A soft reset zeroes all three, on the fabric side: an event still on its way across from the SCK side when the reset is written counts after it |
 | 0x10 | `CODE_LEN_MAX` | R | chips of code memory per code, the largest `CH_CODE_LEN` a channel takes: 1023 or 10230 |
 | 0x11 | `N_SUMS` | R | correlator sums per dump: 6, or 8 in a build with the data code |
-| 0x12 | `CODE_EPOCHS` | R | epochs per code period: 1 in every build so far. An epoch is `CH_CODE_LEN` / `CODE_EPOCHS` chips, `CH_INTEG` counts epochs per dump and `EPOCH` counts dumps, so a build for a code that is dumped several times per period needs no other map |
+| 0x12 | `CODE_EPOCHS` | R | epochs per code period: 1 in every build so far. An epoch is `CH_CODE_LEN` / `CODE_EPOCHS` chips, `CH_INTEG` counts epochs per dump and `DUMP_CNT` counts dumps, so a build for a code that is dumped several times per period needs no other map |
 | 0x14 | `N_INPUTS` | R | sample inputs: 2 |
 | 0x15 | `INPUT_FMT` | RW | bit i: the format of input i's samples (0 real, 1 complex, see above; reset 0; write it while the channels on that input are disabled: a change while one runs corrupts that dump, and since a disabled channel keeps its partial sums, discard the first dump of each of them after a change) |
+| 0x40 + k | `DUMP_ACK[k]` | W | one word per channel, k = 0 to 31: a write clears channel k's bit of `DUMP_PENDING` if, and only if, the word (all 32 bits) equals the `DUMP_CNT` of the dump in the channel's holding registers; a dump that lands on the clock of the write wins. A word for a channel the build does not have is ignored. Reads 0 |
 | 0x100 | `PB_ADDR0` | RW | word index into input 0's playback RAM; a `PB_DATA0` write at or past the end (`PB_DEPTH` / 16 words) is dropped and leaves it there |
 | 0x101 | `PB_DATA0` | W | 16 samples of input 0, bits [2i+1:2i] = sample 16·addr+i; auto-increments `PB_ADDR0`; burst it with a fixed address (command bit 6 = 0) |
 | 0x110 | `PB_ADDR1` | RW | the same for input 1's playback RAM, with its own index |
@@ -242,15 +242,15 @@ Channel k at `0x1000 + k·0x100` (up to 16 channels):
 | 0x08 | `SPACING_Q` | RW | early/late offset in quarter chips, 1 or 2 (reset 1; 0 and 3 act as 1 and read back as written) |
 | 0x09 | `CODE_WR_ADDR` | RW | code word address, 10 bits: bits 8:0 the word index in a code (0..31 for 1023 chips, 0..319 for 10,230), bit 9 (0x200, `fpgamodel.regmap.CODE_WR_DATA_CODE`) selects the data code's memory. Each `CODE_WR_DATA` write that is taken adds 1 to all ten bits: from 0x1FF the address goes on into the data code's memory, and from 0x3FF back to word 0, so write it before each code |
 | 0x0A | `CODE_WR_DATA` | W | 32 chips, bit i = chip 32·index+i, set = chip value −1 (chip 0 is the first chip of the code's period, the first one a signal definition lists: Galileo E5a-I code 1, listed as 3CEA9D… in hexadecimal, has 0xB9573C in bits 23:0 of word 0); auto-increments `CODE_WR_ADDR`; burst it with a fixed address (command bit 6 = 0). Taken only while the channel is disabled: a write to an enabled channel changes nothing, the address included. A write to a word the build does not have (an index past the code's last word, or the data code in a build without one) is dropped, the address still advancing |
-| 0x0B | `EPOCH` | R | dumps so far, counted when the dump lands two clocks after its last sample |
+| 0x0B | `DUMP_CNT` | R | dumps since the reset, counted when the dump lands two clocks after its last sample: the first dump is 1 |
 | 0x0C | `DUMP_MISSED` | R | dumps that landed while the pending bit was still set (16 bits; wraps to 0, so compare two reads modulo 2^16) |
 | 0x0D | `CH_INTEG` | RW | epochs (code periods, with `CODE_EPOCHS` = 1) per dump, 1 to 20 (reset 1; a write of 0 stores 1, of more than 20 stores 20); takes effect at the next dump, or at once while disabled and in the seven clocks after the enable is written |
 | 0x0E | `CODE_STEP_HI` | W | bits 33:32 of the code NCO step (reset 0): 0 for any code below a quarter chip per sample, L1 C/A included; 1 for a 10.23 Mchip/s code at 38.4 MHz. Staged like `CARR_STEP` until `CODE_STEP` is written |
-| 0x0F | `EPOCH` again | R | the same word as 0x0B |
+| 0x0F | `DUMP_HEAD` | R | the same word as 0x0B, the first word of a dump burst |
 | 0x10..0x15 | `IE, QE, IP, QP, IL, QL` | R | the last dump, sign-extended 25-bit sums |
 | 0x16, 0x17 | `IPD, QPD` | R | the data code's prompt sums of the last dump, in a build with `N_SUMS` = 8 |
-| the rest of 0x10..0x2F | `EPOCH` again | R | every offset of the dump block that holds no sum in this build reads the same word as 0x0B: an auto-increment read of `N_SUMS` + 2 words from 0x0F is `EPOCH`, the build's sums, `EPOCH` |
-| 0x30..0x35 | `MEAS_CODE_PHASE_FRAC, MEAS_CODE_CHIP, MEAS_CARR_PHASE, MEAS_EPOCH, MEAS_SAMPLE_LO, MEAS_SAMPLE_HI` | R | the measurement latch: the channel's code phase (low 32 fraction bits, and the quarter-chip index as in `CODE_CHIP`), carrier NCO phase and dump count as they stood before the strobed sample (the count includes a dump completed the sample before, which `EPOCH` shows two clocks later), and that sample's count (48 bits, the same in every channel) |
+| the rest of 0x10..0x2F | `DUMP_TAIL` | R | bits 31:24 the channel's number k, bits 23:16 zero, bits 15:0 the low half of `DUMP_CNT`. Every offset of the dump block that holds no sum in this build reads this word (from 0x18 on with eight sums, from 0x16 on with six): an auto-increment read of `N_SUMS` + 2 words from 0x0F is `DUMP_HEAD`, the build's sums, `DUMP_TAIL` |
+| 0x30..0x35 | `MEAS_CODE_PHASE_FRAC, MEAS_CODE_CHIP, MEAS_CARR_PHASE, MEAS_DUMP_CNT, MEAS_SAMPLE_LO, MEAS_SAMPLE_HI` | R | the measurement latch: the channel's code phase (low 32 fraction bits, and the quarter-chip index as in `CODE_CHIP`), carrier NCO phase and dump count as they stood before the strobed sample (the count includes a dump completed the sample before, which `DUMP_CNT` shows two clocks later), and that sample's count (48 bits, the same in every channel) |
 | 0x36 | `CH_CODE_LEN` | RW | chips per code period of this channel's code, 4 to `CODE_LEN_MAX` (reset: `CODE_LEN_MAX`): the code is the first `CH_CODE_LEN` chips of the code memory, and of the data code's. Taken only while the channel is disabled; a value outside the range is ignored. A write that is taken also sets the code phase to chip 0 with fraction 0, in the channel and in the stored `CODE_CHIP` and `CODE_PHASE_FRAC`, and loads the stored `CARR_PHASE` with them: write the length first, then the phase words |
 
 ### Phase words
@@ -266,26 +266,41 @@ dump.
 
 ### Dump service
 
-A dump that lands while the previous one is being read replaces the holding registers at once,
-so a read can mix two dumps, and a `DUMP_CLEAR` after it would acknowledge the new dump
-unread. `EPOCH` changes on the same clock as the sums, so read `N_SUMS` + 2 words from 0x0F in
-one auto-increment burst (eight words in a build with six sums, ten with eight): `EPOCH`, the
-build's sums, and `EPOCH` again; if the two differ, discard
-what was read and read again without clearing (the new dump is pending, and `DUMP_MISSED`
-counted the one it replaced). Take the burst's length from `N_SUMS`: a longer burst still ends
-on `EPOCH`, since the rest of the dump block reads it, but eight words from a build with
-eight sums end on `IPD`. Otherwise write `DUMP_CLEAR`
-and read `EPOCH` a third time; if that changed, a dump landed around the clear and sits in the
-registers whether or not the clear caught it, so keep the dump just read and read again at once,
-whatever `DUMP_PENDING` says (the bench's `read_dump` and `read_dumps_now` are the reference).
-Start a read when the channel's bit of `DUMP_PENDING` is set, and clear with that bit alone
-(`DUMP_CLEAR` = 1 << k).
+The service of a dump is two transfers: a read burst, then a write that acknowledges the dump
+by its count. Start one when the channel's bit of `DUMP_PENDING` is set.
 
-`DUMP_CLEAR` acknowledges whichever dump is pending when it lands, not the one that was read.
-If a dump lands around the clear and another before the read that follows, one of them is
-gone, and `DUMP_MISSED` may not have counted it. The record of a lost dump is `EPOCH`, which
-counts every dump: a step of more than one between two dumps read is the number lost.
-Servicing a dump within one dump period keeps that from happening.
+A dump that lands while the previous one is being read replaces the holding registers at once,
+so a read can mix two dumps. `DUMP_CNT` changes on the same clock as the sums, so read
+`N_SUMS` + 2 words from 0x0F in one auto-increment burst (eight words in a build with six
+sums, ten with eight): `DUMP_HEAD`, the build's sums and `DUMP_TAIL`. The burst is whole when
+the low 16 bits of head and tail agree, and it is channel k's when bits 31:24 of the tail are
+k and bits 23:16 are zero. If not, discard what was read and read again without
+acknowledging (the new dump is pending, and `DUMP_MISSED` counted the one it replaced). Take
+the burst's length from `N_SUMS`: a longer burst still ends on `DUMP_TAIL`, since the rest of
+the dump block reads it, but eight words from a build with eight sums end on `IPD`.
+
+Then write the head's word, the dump's count, to `DUMP_ACK[k]`. The pending bit clears only
+if that is the count of the dump in the holding registers when the write lands, so a dump
+that was not read is never acknowledged: if a newer one landed after the burst, the write
+matches nothing, the bit stays set and the next service reads that dump (the bench's
+`read_dump` and `read_dumps_now` are the reference). The `DUMP_ACK` words are contiguous, so
+one auto-increment write can acknowledge many channels. For a channel that was not read this
+time, write the count acknowledged last there: a dump pending there has a later count, so
+the word changes nothing.
+
+Three rules go with it:
+
+- `DUMP_CNT` starts again at 0 with any reset, soft (`CTRL` bit 1) or hard, and the first
+  dump after it is count 1. So the count acknowledged last is 0 for a channel never
+  acknowledged and after every reset: a count kept across a reset could equal that of a
+  later dump not yet read.
+- A write has no reply. If an acknowledgment does not arrive, the bit stays set and the next
+  service reads the same `DUMP_CNT` again: drop a dump whose count has already been taken,
+  and acknowledge it again.
+- `DUMP_MISSED` counts a dump that lands while the bit is set, also when the earlier dump was
+  read and only its acknowledgment was still on the way. The record of a lost dump is
+  `DUMP_CNT`, which counts every dump: a step of more than one between two dumps read is the
+  number lost. Servicing a dump within one dump period keeps that from happening.
 
 ### Measurement reads
 

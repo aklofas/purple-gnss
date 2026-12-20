@@ -60,7 +60,7 @@ module rx_core #(
     // register offsets, named as in fpgamodel.regmap (the bench checks the two agree)
     localparam [11:0] A_ID = 12'h000, A_VERSION = 12'h001, A_CTRL = 12'h002, A_STATUS = 12'h003,
                       A_SAMPLE_CNT_LO = 12'h004, A_SAMPLE_CNT_HI = 12'h005,
-                      A_DUMP_PENDING = 12'h006, A_DUMP_CLEAR = 12'h007, A_MEAS_TRIG = 12'h008,
+                      A_DUMP_PENDING = 12'h006, A_DUMP_ACK = 12'h040, A_MEAS_TRIG = 12'h008,
                       A_MEAS_PERIOD = 12'h009, A_N_CHANNELS = 12'h00A, A_PLAYBACK_CTRL = 12'h00B,
                       A_PLAYBACK_LEN = 12'h00C, A_PB_DEPTH = 12'h00D, A_MEAS_SEQ = 12'h00E,
                       A_LINK_STATUS = 12'h00F, A_PB_ADDR0 = 12'h100, A_PB_DATA0 = 12'h101,
@@ -81,6 +81,8 @@ module rx_core #(
     wire        ch_valid = chsel && ({28'd0, ch_k} < N_CHANNELS);
     wire        wr_g     = bus_we && glob;
     wire        wr_c     = bus_we && ch_valid;
+    // DUMP_ACK[k] at A_DUMP_ACK + k, 32 words: a slot the build lacks takes none
+    wire        wr_ack   = wr_g && (g_off[11:5] == A_DUMP_ACK[11:5]);
 
     // ---- global state --------------------------------------------------------------------
     reg soft_rst;
@@ -207,11 +209,11 @@ module rx_core #(
     genvar k;
     generate for (k = 0; k < N_CHANNELS; k = k + 1) begin : g
         ch_slot #(
-            .CODE_LEN(CODE_LEN), .CODE_AW(CODE_AW), .ACC_W(ACC_W), .DATA_CODE(DATA_CODE)
+            .CODE_LEN(CODE_LEN), .CODE_AW(CODE_AW), .ACC_W(ACC_W), .DATA_CODE(DATA_CODE), .K(k)
         ) slot (
             .clk(clk), .rst(rst_i),
             .sel(wr_c && (ch_k == k)), .off(ch_off), .wdata(bus_wdata),
-            .dump_clear(wr_g && (g_off == A_DUMP_CLEAR) && bus_wdata[k]),
+            .ack(wr_ack && (g_off[4:0] == k)),
             .sample_valid(src_valid), .sample0(src_sample0), .sample1(src_sample1),
             .input_fmt(input_fmt),
             .sample_cnt(sample_cnt), .meas_strobe(meas_strobe),

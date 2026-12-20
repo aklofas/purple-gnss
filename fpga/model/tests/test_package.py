@@ -27,7 +27,7 @@ def test_regmap_names_the_link_and_the_dump_burst():
     from fpgamodel import regmap as R
 
     assert R.VERSION_QUAD_LINK | R.VERSION_EVENT_STAMP == 0x000C0000
-    assert R.DUMP_BURST == R.EPOCH_HEAD and R.IE - R.EPOCH_HEAD == 1
+    assert R.DUMP_BURST == R.DUMP_HEAD and R.IE - R.DUMP_HEAD == 1
     assert R.CMD_WRITE | R.CMD_INCR | R.CMD_QUAD == 0xF6
     assert R.CMD_READ & R.CMD_SIGNATURE_MASK == R.CMD_SIGNATURE == 0b10110
     assert (R.LINK_STATUS, R.EVT_CTRL, R.EVT_MISSED) == (0x0F, 0x200, 0x204)
@@ -46,15 +46,19 @@ def test_regmap_0x0500_sizes_the_dump_burst_by_the_build():
     # the sums follow the head; a build with a data code has two more, and the tail is the
     # first offset after the build's sums
     assert (R.IE, R.QL, R.IPD, R.QPD) == (0x10, 0x15, 0x16, 0x17)
-    assert R.epoch_tail(6) == 0x16 and R.epoch_tail(8) == 0x18
+    assert R.dump_tail(6) == 0x16 and R.dump_tail(8) == 0x18
     assert R.dump_burst_words(6) == 8 and R.dump_burst_words(8) == 10
     for n_sums in (6, 8):
-        assert R.EPOCH_HEAD + R.dump_burst_words(n_sums) - 1 == R.epoch_tail(n_sums)
+        assert R.DUMP_HEAD + R.dump_burst_words(n_sums) - 1 == R.dump_tail(n_sums)
     assert R.DUMP_BLOCK_END == 0x2F
     meas = (
         R.MEAS_CODE_PHASE_FRAC, R.MEAS_CODE_CHIP, R.MEAS_CARR_PHASE,
-        R.MEAS_EPOCH, R.MEAS_SAMPLE_LO, R.MEAS_SAMPLE_HI,
+        R.MEAS_DUMP_CNT, R.MEAS_SAMPLE_LO, R.MEAS_SAMPLE_HI,
     )  # fmt: skip
     assert meas == tuple(range(0x30, 0x36))
     assert R.CODE_WR_DATA_CODE == 0x200
     assert not hasattr(R, "EPOCH_TAIL") and not hasattr(R, "DUMP_BURST_WORDS")
+    # a dump is acknowledged by its count, at a word per slot; the tail names the slot
+    assert (R.DUMP_CNT, R.DUMP_HEAD, R.DUMP_ACK) == (0x0B, 0x0F, 0x40) and R.dump_ack(31) == 0x5F
+    assert R.dump_tail_word(5, 0x1234_5678) == 0x0500_5678
+    assert not any(hasattr(R, name) for name in ("DUMP_CLEAR", "EPOCH", "EPOCH_HEAD", "MEAS_EPOCH"))
