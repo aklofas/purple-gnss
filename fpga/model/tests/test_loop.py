@@ -361,3 +361,35 @@ def test_track_model_does_not_depend_on_block_size():
         runs.append(track_model(ch, tracker, codes, block=block))
     assert len(runs[0]) == 50
     assert runs[0] == runs[1] == runs[2]
+
+
+def test_track_model_latches_before_the_strobed_samples():
+    # a strobe on sample n latches the channel's state after exactly n samples, wherever
+    # the blocks end and on either side of a dump, and the loop runs as it does without
+    fs, f_if, doppler = 8e6, 2e6, 1200.0
+    codes = to_sign_mag(synth_l1ca(7, fs, f_if, doppler, 0, 200_000, 45.0, iq=False).real)
+
+    def run(n=None, block=12_000, **kwargs):
+        ch = Channel(code_bits(gps_ca(7)))
+        tracker = Tracker(fs, f_if, doppler + 40.0)
+        ch.set_steps(*tracker.steps())
+        ch.enabled = True
+        return ch, track_model(ch, tracker, codes[:n], block=block, **kwargs)
+
+    plain = run()[1]
+    dump = plain[3].sample  # samples up to and including the dump's last
+    strobes = (0, dump - 1, dump, dump + 1, 100_000, 199_999)
+    for block in (12_000, 3_000, 50_000):
+        latched = []
+        assert run(block=block, strobes=strobes, latched=latched)[1] == plain
+        assert [m.sample for m in latched] == list(strobes)
+        for n, m in zip(strobes, latched, strict=True):
+            assert m == run(n)[0].measurement(), (block, n)
+    latched = []
+    run(strobes=(200_000, 300_000), latched=latched)  # no sample to latch before
+    assert latched == []
+    with pytest.raises(ValueError, match="no list"):
+        run(strobes=(5,))
+    for bad in ((9, 5), (-1, 5)):
+        with pytest.raises(ValueError, match="ascending"):
+            run(strobes=bad, latched=[])

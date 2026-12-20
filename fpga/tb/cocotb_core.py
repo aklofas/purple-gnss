@@ -20,7 +20,7 @@ from pyrx.signalspec import E1, E5A, L5
 from pyrx.synth import synth_l1ca
 
 from fpgamodel import regmap as R
-from fpgamodel.channel import Channel, Measurement, code_step, nco_step, synthetic_pilot_codes
+from fpgamodel.channel import Channel, code_step, nco_step, synthetic_pilot_codes
 from fpgamodel.compare import start_phase
 from fpgamodel.quantize import code_bits, pack_words, to_iq_sign, to_sign_mag
 from tb.support import (
@@ -40,10 +40,10 @@ from tb.support import (
     load_playback,
     n_sums_of,
     program_channel,
-    read_bracketed,
     read_dump,
     read_dumps_now,
     read_event,
+    read_measurement,
     signed32,
     start_playback,
     write_code_words,
@@ -454,16 +454,6 @@ async def code_chip_out_of_range_is_ignored(dut):
         assert (await latch_after_strobe(bus, 0))[2] == 4091, value
     await bus.write(R.ch(0, R.CODE_CHIP), 0)
     assert (await latch_after_strobe(bus, 0))[2] == 0
-
-
-async def read_measurement(bus, k):
-    """The channel's latch as a Measurement, read again if a strobe landed during the read."""
-    words = (R.MEAS_CODE_PHASE_FRAC, R.MEAS_CODE_CHIP, R.MEAS_CARR_PHASE, R.MEAS_DUMP_CNT,
-             R.MEAS_SAMPLE_LO, R.MEAS_SAMPLE_HI)
-    _, (frac, chip_q, carr, epoch, lo, hi) = await read_bracketed(
-        bus, R.MEAS_SEQ, [R.ch(k, w) for w in words]
-    )
-    return Measurement(carr, frac, chip_q, epoch, (hi << 32) | lo)
 
 
 @cocotb.test()

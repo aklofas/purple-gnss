@@ -24,7 +24,7 @@ from pyrx.codes import CA_CHIP_RATE
 from pyrx.signals import L1_FREQ
 
 from fpgamodel import regmap as R
-from fpgamodel.channel import Dump, code_step, nco_step
+from fpgamodel.channel import Dump, Measurement, code_step, nco_step
 from fpgamodel.quantize import code_bits, pack_words
 
 RECORDING = "L1_20211226_082401_24MHz_I.bin"
@@ -438,6 +438,27 @@ async def read_bracketed(bus: RegAccess, seq_addr: int, addrs: list[int]) -> tup
         f"the sequence word at {seq_addr:#x} changed across {SEQ_READS} reads in a row "
         f"(last {seq} then {after})"
     )
+
+
+MEAS_WORDS = (R.MEAS_CODE_PHASE_FRAC, R.MEAS_CODE_CHIP, R.MEAS_CARR_PHASE, R.MEAS_DUMP_CNT,
+              R.MEAS_SAMPLE_LO, R.MEAS_SAMPLE_HI)  # fmt: skip
+
+
+async def read_measurements(bus: RegAccess, channels) -> list[Measurement]:
+    """The latches of `channels` as Measurements of one strobe: all read again if a strobe
+    landed during the read."""
+    addrs = [R.ch(k, w) for k in channels for w in MEAS_WORDS]
+    _, words = await read_bracketed(bus, R.MEAS_SEQ, addrs)
+    out = []
+    for i in range(0, len(words), len(MEAS_WORDS)):
+        frac, chip_q, carr, epoch, lo, hi = words[i : i + len(MEAS_WORDS)]
+        out.append(Measurement(carr, frac, chip_q, epoch, (hi << 32) | lo))
+    return out
+
+
+async def read_measurement(bus: RegAccess, k: int) -> Measurement:
+    """Channel k's latch as a Measurement, read again if a strobe landed during the read."""
+    return (await read_measurements(bus, [k]))[0]
 
 
 async def read_event(bus: RegAccess) -> tuple[int, int]:

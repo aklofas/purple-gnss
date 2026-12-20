@@ -49,7 +49,7 @@ from pyrx.tracking import (
     dll_update,
 )
 
-from fpgamodel.channel import Channel, Dump, code_step, nco_step
+from fpgamodel.channel import Channel, Dump, Measurement, code_step, nco_step
 from fpgamodel.compare import start_phase
 
 B_FLL = (5.0, 2.0)  # Hz, halves of a 1 ms two-stage pull-in (pyrx sums 2 ms then 5 ms instead)
@@ -411,26 +411,43 @@ class PilotTracker:
 
 
 def track_model(
-    ch: Channel, tracker: Tracker | PilotTracker, codes: np.ndarray, block: int = 12_000
+    ch: Channel,
+    tracker: Tracker | PilotTracker,
+    codes: np.ndarray,
+    block: int = 12_000,
+    strobes: tuple[int, ...] = (),
+    latched: list[Measurement] | None = None,
 ) -> list[Epoch]:
     """Close `tracker` around the model channel over `codes`; returns one Epoch per dump.
 
     Each run stops at the first dump so its feedback is applied before any later sample,
     whatever the block size. Both trackers step one code period per dump, so a channel that
-    integrates over more than one, now or from its next dump on, is refused."""
+    integrates over more than one, now or from its next dump on, is refused.
+
+    `strobes` are indexes into `codes` in ascending order: the channel's state before each
+    of those samples, as a measurement strobe on it latches it, is appended to `latched`."""
     if not ch.enabled:
         raise ValueError("the channel is disabled: it would consume no samples")
     if block <= 0:
         raise ValueError(f"block size {block} would consume no samples")
+    if strobes and latched is None:
+        raise ValueError("strobes with no list to take the latched states")
+    if list(strobes) != sorted(strobes) or (strobes and strobes[0] < 0):
+        raise ValueError("the strobes are not sample indexes in ascending order")
     history: list[Epoch] = []
+    waiting = list(strobes)
     pos = 0
     while pos < len(codes):
         if ch.integ != 1:
             raise ValueError(
                 f"the channel dumps every {ch.integ} code periods: the loops need one per dump"
             )
+        while waiting and waiting[0] == pos:
+            latched.append(ch.measurement())
+            waiting.pop(0)
+        end = min(pos + block, waiting[0]) if waiting else pos + block
         before = ch.sample_count
-        dumps = ch.run(codes[pos : pos + block], max_dumps=1)
+        dumps = ch.run(codes[pos:end], max_dumps=1)
         pos += ch.sample_count - before
         for dump in dumps:
             ch.set_steps(*tracker.update(dump))

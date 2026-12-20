@@ -2,7 +2,8 @@
 // Bench wrapper around rx_spi: streams 2-bit samples from samples.hex (16 per 32-bit word,
 // read when `load` rises) into input 0's live sample pins, one per clock, and with them the
 // samples of samples1.hex (read when `load1` rises) into input 1's; input 1 is held at 0
-// until then. Test-only.
+// until then. With `pause_en` the stream stops before sample `pause_at` (`paused`) until
+// `pause_en` falls. Test-only.
 module tb_rx_spi #(
     parameter N_CHANNELS = 1,
     parameter CODE_LEN = 10230,
@@ -15,6 +16,9 @@ module tb_rx_spi #(
     input  wire        load1,
     input  wire [31:0] n_samples,
     input  wire        stream_en,
+    input  wire        pause_en,
+    input  wire [31:0] pause_at,
+    output wire        paused,
     output reg  [31:0] consumed,
     output wire        done,
     input  wire        spi_sck,
@@ -35,7 +39,8 @@ module tb_rx_spi #(
     end
 
     assign done = consumed == n_samples;
-    wire valid = stream_en && !done;
+    assign paused = pause_en && (consumed == pause_at);
+    wire valid = stream_en && !done && !paused;
     wire [31:0] word = mem[consumed[$clog2(MAX_WORDS)+3:4]];
     wire [1:0] sample = word[consumed[3:0] * 2 +: 2];
     wire [31:0] word1 = mem1[consumed[$clog2(MAX_WORDS)+3:4]];
