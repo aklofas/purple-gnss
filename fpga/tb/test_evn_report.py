@@ -29,7 +29,7 @@ def run(sites=SITES, sck_mhz=25.0):
 
 
 def test_a_run_with_the_files_pins_and_clock_passes():
-    assert len(SITES) == 16
+    assert len(SITES) == 18
     report, log = run()
     assert evn_report.problems(report, log, PDC) == []
     # the device's size beside the count: a percentage needs no figure from elsewhere

@@ -69,6 +69,7 @@ async def closed_loop_rtl(dut):
 
     cocotb.start_soon(Clock(dut.clk, CLK_NS, unit="ns").start())
     dut.load.value = 0
+    dut.load1.value = 0
     dut.stream_en.value = 0
     dut.evt_in.value = 0
     dut.n_samples.value = len(codes)
@@ -169,10 +170,11 @@ async def closed_loop_rtl_pilot(dut):
     seed = pilot_seed(ref, spec, prn, k0)
     first, carr_phase, chip_q, frac = channel_start(ref, spec, k0, FS)
     codes = to_iq_sign(read_samples(path, FS, True, first / FS, PILOT_DURATION))
-    np.savetxt(Path.cwd() / "samples.hex", pack_words(codes), fmt="%08x")
+    np.savetxt(Path.cwd() / "samples1.hex", pack_words(codes), fmt="%08x")  # input 1's stream
 
     cocotb.start_soon(Clock(dut.clk, CLK_NS, unit="ns").start())
     dut.load.value = 0
+    dut.load1.value = 0
     dut.stream_en.value = 0
     dut.evt_in.value = 0
     dut.n_samples.value = len(codes)
@@ -180,9 +182,9 @@ async def closed_loop_rtl_pilot(dut):
     dut.rst.value = 1
     await ClockCycles(dut.clk, 4)
     dut.rst.value = 0
-    dut.load.value = 1
+    dut.load1.value = 1
     await ClockCycles(dut.clk, 2)
-    dut.load.value = 0
+    dut.load1.value = 0
 
     n_sums = await spi.read(R.N_SUMS)
     assert (await spi.read(R.CODE_LEN_MAX), n_sums) == (spec.code_length, 8)
@@ -190,8 +192,11 @@ async def closed_loop_rtl_pilot(dut):
     first_steps = tracker.steps()
     step_hi = first_steps[1] >> 32  # staged once: the loop moves the code step's low word only
     pilot, data = code_bits(spec.code(prn)), code_bits(spec.data_code(prn))
-    await program_channel(spi, 0, pilot, first_steps, data_words=data, phase=(carr_phase, frac, chip_q))
-    await spi.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SAMPLE_IQ)
+    await program_channel(
+        spi, 0, pilot, first_steps, data_words=data, phase=(carr_phase, frac, chip_q), input=1
+    )
+    await spi.write(R.INPUT_FMT, 0b10)  # input 1 complex; input 0, without a stream, reads 0
+    await spi.write(R.CTRL, R.CTRL_ENABLE)
     dut.stream_en.value = 1
 
     dumps, schedule, coasted = [], [], 0

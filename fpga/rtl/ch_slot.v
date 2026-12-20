@@ -17,8 +17,9 @@ module ch_slot #(
     input  wire [31:0] wdata,
     input  wire        dump_clear,  // a DUMP_CLEAR write with this slot's bit set
     input  wire        sample_valid,
-    input  wire [1:0]  sample,
-    input  wire        sample_iq,
+    input  wire [1:0]  sample0,     // the two inputs' samples; the slot takes one's
+    input  wire [1:0]  sample1,
+    input  wire [1:0]  input_fmt,   // bit i: input i carries complex samples
     input  wire [47:0] sample_cnt,
     input  wire        meas_strobe,
     input  wire        code_wsel,
@@ -47,6 +48,7 @@ module ch_slot #(
                      C_CH_CODE_LEN = 8'h36;
 
     reg        en;
+    reg        insel;          // the sample input, bits 3:2 of CH_CTRL
     reg [31:0] carr_step;
     reg [31:0] carr_stage;     // CARR_STEP and CODE_STEP_HI wait here until
     reg [1:0]  code_hi_stage;  // the CODE_STEP write commits all three
@@ -79,13 +81,18 @@ module ch_slot #(
         load    <= 1'b0;
         code_we <= 1'b0;
         if (rst) begin
-            en <= 1'b0; carr_step <= 32'd0; code_step <= 34'd0;
+            en <= 1'b0; insel <= 1'b0; carr_step <= 32'd0; code_step <= 34'd0;
             carr_stage <= 32'd0; code_hi_stage <= 2'd0; integ <= 5'd1;
             carr_ph <= 32'd0; code_frac <= 32'd0; chip_q <= {(CODE_AW+2){1'b0}};
             spacing <= 2'd1; code_addr_r <= 10'd0; code_last <= CODE_LAST;
         end else if (sel) begin
             case (off)
-                C_CH_CTRL: en <= wdata[0];
+                // the input is taken from a write that finds the channel disabled, the one
+                // that enables it included; a field of 2 or 3 names no input and is left out
+                C_CH_CTRL: begin
+                    en <= wdata[0];
+                    if (!en && !wdata[3]) insel <= wdata[2];
+                end
                 C_CARR_STEP: carr_stage <= wdata;
                 C_CODE_STEP_HI: code_hi_stage <= wdata[1:0];
                 C_CODE_STEP: begin  // the steps land together, as the model's set_steps
@@ -146,7 +153,8 @@ module ch_slot #(
         .CODE_LEN(CODE_LEN), .CODE_AW(CODE_AW), .ACC_W(ACC_W), .DATA_CODE(DATA_CODE)
     ) ch (
         .clk(clk), .rst(rst),
-        .sample_valid(sample_valid), .sample(sample), .sample_iq(sample_iq),
+        .sample_valid(sample_valid), .sample(insel ? sample1 : sample0),
+        .sample_iq(input_fmt[insel]),
         .enable(en),  // the global enable gates sample_valid instead, so it never restarts the channel's enable guard
         .integ(integ), .code_last(code_last), .started(started),
         .carr_step(carr_step), .code_step(code_step), .spacing_q(spacing),
@@ -171,7 +179,7 @@ module ch_slot #(
     always @* begin
         rdata = 32'd0;
         case (off)
-            C_CH_CTRL: rdata = {31'd0, en};
+            C_CH_CTRL: rdata = {29'd0, insel, 1'b0, en};
             C_CH_START_SAMPLE_LO: rdata = start[31:0];
             C_CH_START_SAMPLE_HI: rdata = {16'd0, start[47:32]};
             // the step and phase words are write-only: the live phase is read through

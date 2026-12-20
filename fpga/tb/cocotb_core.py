@@ -18,7 +18,7 @@ from pyrx.synth import synth_l1ca
 from fpgamodel import regmap as R
 from fpgamodel.channel import Channel, Measurement, code_step, nco_step, synthetic_pilot_codes
 from fpgamodel.compare import start_phase
-from fpgamodel.quantize import code_bits, to_sign_mag
+from fpgamodel.quantize import code_bits, pack_words, to_sign_mag
 from tb.support import (
     CA_LEN,
     CLK_NS,
@@ -73,7 +73,8 @@ def model(dut, prn, doppler, code_offset=0, spacing_q=1) -> Channel:
 async def start(dut) -> BusDriver:
     cocotb.start_soon(Clock(dut.clk, CLK_NS, unit="ns").start())
     dut.pin_valid.value = 0
-    dut.pin_sample.value = 0
+    dut.pin_sample0.value = 0
+    dut.pin_sample1.value = 0
     dut.pll_lock.value = 1
     dut.evt_in.value = 0
     dut.link_bad_frames.value = 0
@@ -122,7 +123,7 @@ async def unmapped_reads_zero_writes_ignored(dut):
     held = {R.MEAS_PERIOD: 0x1357_9BDF, R.ch(0, R.CH_INTEG): 7, R.ch(1, R.CH_INTEG): 9}
     for addr, value in held.items():
         await bus.write(addr, value)
-    unmapped = (0x0FFF, 0x13, 0x102, 0x205, R.ch(N_CHANNELS, 0), R.ch(N_CHANNELS, R.CH_INTEG),
+    unmapped = (0x0FFF, 0x13, 0x16, 0x102, 0x112, 0x205, R.ch(N_CHANNELS, 0), R.ch(N_CHANNELS, R.CH_INTEG),
                 R.ch(0, 0xFF), R.ch(0, 0x37), 0x2000, 0xFFFF)
     for addr in unmapped:
         await bus.write(addr, 0xDEADBEEF)
@@ -147,7 +148,7 @@ async def soft_reset_mid_run_keeps_only_the_rams(dut):
     await bus.write(R.CTRL, R.CTRL_RESET)
     await ClockCycles(dut.clk, 4)
     zeroed = (R.CTRL, R.PLAYBACK_LEN, R.MEAS_PERIOD, R.DUMP_PENDING, R.SAMPLE_CNT_LO)
-    zeroed += (R.SAMPLE_CNT_HI, R.PB_ADDR, R.MEAS_SEQ)
+    zeroed += (R.SAMPLE_CNT_HI, R.PB_ADDR0, R.PB_ADDR1, R.MEAS_SEQ)
     zeroed += tuple(R.ch(0, off) for off in (R.CH_CTRL, R.CODE_WR_ADDR))
     zeroed += tuple(R.ch(0, off) for off in (R.EPOCH, R.DUMP_MISSED, R.IE, R.QE, R.IP, R.QP, R.IL))
     zeroed += tuple(R.ch(0, off) for off in (R.QL, R.MEAS_CODE_PHASE_FRAC, R.MEAS_CODE_CHIP))
@@ -221,7 +222,7 @@ async def pin_source_dumps_match_model(dut):
     await set_up_channel(bus, 0, PRN, -1500.0, 777)
     await bus.write(R.CTRL, R.CTRL_ENABLE)
     for c in codes:
-        dut.pin_sample.value = int(c)
+        dut.pin_sample0.value = int(c)
         dut.pin_valid.value = 1
         await RisingEdge(dut.clk)
     dut.pin_valid.value = 0
@@ -380,21 +381,21 @@ async def meas_period_written_mid_run_counts_from_the_write(dut):
 @cocotb.test()
 async def playback_write_past_the_end_is_dropped(dut):
     # the RAM holds PB_DEPTH / 16 words; a write at or past that is dropped (the address bits
-    # would otherwise alias onto word 0) and PB_ADDR stays at the end as the tell
+    # would otherwise alias onto word 0) and PB_ADDR0 stays at the end as the tell
     bus = await start(dut)
     words = PB_DEPTH // 16
-    await bus.write(R.PB_ADDR, 0)
-    await bus.write(R.PB_DATA, 0x1111_1111)
-    await bus.write(R.PB_ADDR, words - 1)
-    await bus.write(R.PB_DATA, 0x2222_2222)
-    await bus.write(R.PB_DATA, 0x3333_3333)
-    assert await bus.read(R.PB_ADDR) == words
-    await bus.write(R.PB_ADDR, 1 << 14)  # the address bits of word 0 at this depth
-    await bus.write(R.PB_DATA, 0x4444_4444)
-    assert await bus.read(R.PB_ADDR) == 1 << 14
+    await bus.write(R.PB_ADDR0, 0)
+    await bus.write(R.PB_DATA0, 0x1111_1111)
+    await bus.write(R.PB_ADDR0, words - 1)
+    await bus.write(R.PB_DATA0, 0x2222_2222)
+    await bus.write(R.PB_DATA0, 0x3333_3333)
+    assert await bus.read(R.PB_ADDR0) == words
+    await bus.write(R.PB_ADDR0, 1 << 14)  # the address bits of word 0 at this depth
+    await bus.write(R.PB_DATA0, 0x4444_4444)
+    assert await bus.read(R.PB_ADDR0) == 1 << 14
     await RisingEdge(dut.clk)
-    assert int(dut.pb.mem[0].value) == 0x1111_1111
-    assert int(dut.pb.mem[words - 1].value) == 0x2222_2222
+    assert int(dut.pb.mem0[0].value) == 0x1111_1111
+    assert int(dut.pb.mem0[words - 1].value) == 0x2222_2222
 
 
 @cocotb.test()
@@ -644,10 +645,10 @@ def fast_model(dut, words, code_step_word=FAST_STEP, integ=1, carr_step=FAST_CAR
 
 
 async def set_up_fast_channel(bus, k, words, code_step_word=FAST_STEP, integ=None,
-                              carr_step=FAST_CARR, carr_phase=0, enable=True):
+                              carr_step=FAST_CARR, carr_phase=0, enable=True, input=0):
     await program_channel(
         bus, k, words, (carr_step, code_step_word), data_words=data_words_of(bus.dut, 0),
-        phase=(carr_phase, 0, 0), integ=integ, enable=enable, code_len=CA_LEN,
+        phase=(carr_phase, 0, 0), integ=integ, enable=enable, code_len=CA_LEN, input=input,
     )  # fmt: skip
 
 
@@ -704,7 +705,7 @@ async def sums_at_integ_20_are_sign_extended_from_25_bits(dut):
     codes = np.full(20 * 70_000 + 50, 0b01, dtype=np.uint8)
     await set_up_fast_channel(bus, 0, words, step, integ=20, carr_step=0, carr_phase=3 << 29)
     await bus.write(R.CTRL, R.CTRL_ENABLE)
-    dut.pin_sample.value = 0b01
+    dut.pin_sample0.value = 0b01
     dut.pin_valid.value = 1
     await ClockCycles(dut.clk, len(codes))
     dut.pin_valid.value = 0
@@ -755,7 +756,7 @@ async def until_sample(dut, n: int) -> None:
 async def feed_pins(dut, codes) -> None:
     """One sample of `codes` on the pins at every clock."""
     for c in codes:
-        dut.pin_sample.value = int(c)
+        dut.pin_sample0.value = int(c)
         dut.pin_valid.value = 1
         await RisingEdge(dut.clk)
     dut.pin_valid.value = 0
@@ -1129,10 +1130,12 @@ async def set_up_random_channel(bus, dut, seed: int) -> tuple[Channel, int]:
     return m, period
 
 
-async def play(bus, codes, ctrl: int = 0) -> None:
-    """Play `codes` back and wait until the last sample has gone through the channels."""
+async def play(bus, codes, fmt: int = 0) -> None:
+    """Play `codes` back on input 0, in the sample format `fmt` (the INPUT_FMT word), and wait
+    until the last sample has gone through the channels."""
     await load_playback(bus, codes)
-    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK | ctrl)
+    await bus.write(R.INPUT_FMT, fmt)
+    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK)
     await start_playback(bus, len(codes))
     await ClockCycles(bus.dut.clk, len(codes) + 20)
 
@@ -1153,23 +1156,6 @@ async def version_and_build_words(dut):
     for addr in (R.CODE_LEN_MAX, R.N_SUMS, R.CODE_EPOCHS):  # read-only
         await bus.write(addr, 0xDEADBEEF)
     assert await bus.read_words(R.CODE_LEN_MAX, 3) == [code_len, n_sums, 1]
-
-
-@cocotb.test()
-async def sample_iq_bit_reads_back_and_resets_to_0(dut):
-    bus = await start(dut)
-    assert await bus.read(R.CTRL) == 0 and R.CTRL_SAMPLE_IQ == 8
-    await bus.write(R.CTRL, R.CTRL_SAMPLE_IQ)
-    assert await bus.read(R.CTRL) == R.CTRL_SAMPLE_IQ
-    everything = R.CTRL_SAMPLE_IQ | R.CTRL_SOURCE_PLAYBACK | R.CTRL_ENABLE
-    await bus.write(R.CTRL, everything)
-    assert await bus.read(R.CTRL) == everything
-    await bus.write(R.CTRL, R.CTRL_ENABLE)  # written with the rest of the word
-    assert await bus.read(R.CTRL) == R.CTRL_ENABLE
-    await bus.write(R.CTRL, R.CTRL_SAMPLE_IQ)
-    await bus.write(R.CTRL, R.CTRL_RESET)
-    await ClockCycles(dut.clk, 4)
-    assert await bus.read(R.CTRL) == 0
 
 
 @cocotb.test()
@@ -1233,7 +1219,8 @@ async def pilot_dump_burst_matches_model(dut):
     pilot, data = code_bits(L5.code(18)), code_bits(L5.data_code(18))
     await program_channel(bus, 0, pilot, steps_, data_words=data)
     await load_playback(bus, codes)
-    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK | R.CTRL_SAMPLE_IQ)
+    await bus.write(R.INPUT_FMT, 1)
+    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK)
     await start_playback(bus, len(codes))
     dumps = (await collect_dumps(bus, 1, n_sums=8))[0]
     m = Channel(code_bits(L5.code(18)), code_len=10230, data_bits=code_bits(L5.data_code(18)))
@@ -1264,7 +1251,8 @@ async def both_code_memories_load_over_the_bus(dut):
     assert await bus.read(R.ch(0, R.CODE_WR_ADDR)) == R.CODE_WR_DATA_CODE + 320
     await program_channel(bus, 0, None, (FAST_CARR, JUST_UNDER_A_CHIP))
     await load_playback(bus, samples)
-    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK | R.CTRL_SAMPLE_IQ)
+    await bus.write(R.INPUT_FMT, 1)
+    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK)
     await start_playback(bus, len(samples))
     dumps = (await collect_dumps(bus, 1, n_sums=8))[0]
     m = Channel(code_bits(chips[0]), code_len=10230, data_bits=code_bits(chips[1]))
@@ -1290,7 +1278,7 @@ async def soft_reset_in_a_pilot_build(dut):
     m, period = await set_up_random_channel(bus, dut, seed=23)
     m.sample_iq = True
     codes = random_samples(2 * period + 100)
-    await play(bus, codes, R.CTRL_SAMPLE_IQ)
+    await play(bus, codes, fmt=1)
     last = m.run(codes)[-1]
     sums = [await bus.read(R.ch(0, off)) for off in (R.IPD, R.QPD)]
     assert [signed32(w) for w in sums] == [last.ipd, last.qpd] and 0 not in sums
@@ -1299,11 +1287,12 @@ async def soft_reset_in_a_pilot_build(dut):
     zeroed = (R.EPOCH, R.IE, R.QE, R.IP, R.QP, R.IL, R.QL, R.IPD, R.QPD, R.CODE_WR_ADDR)
     for off in zeroed:
         assert await bus.read(R.ch(0, off)) == 0, hex(off)
-    assert await bus.read(R.CTRL) == 0  # the sample format too
+    assert await bus.read(R.INPUT_FMT) == 0  # the sample format too
     fresh, _, _, step, _ = random_channel(dut, 23)
     fresh.sample_iq = True
     await program_channel(bus, 0, None, (FAST_CARR, step))
-    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK | R.CTRL_SAMPLE_IQ)
+    await bus.write(R.INPUT_FMT, 1)
+    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK)
     await start_playback(bus, len(codes))
     dumps = (await collect_dumps(bus, 1, n_sums=8))[0]
     assert_dumps_equal(dumps, fresh.run(codes), ignore_sample=True)
@@ -1331,7 +1320,8 @@ async def pilot_channels_share_the_code_write_path(dut):
     codes = random_samples(3 * period + 100, seed=43)
     a.sample_iq = b.sample_iq = True
     await load_playback(bus, codes)
-    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK | R.CTRL_SAMPLE_IQ)
+    await bus.write(R.INPUT_FMT, 1)
+    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK)
     await start_playback(bus, len(codes))
     dumps = await collect_dumps(bus, 3, n_sums=8)
     expected_a, expected_b = a.run(codes), b.run(codes)
@@ -1350,10 +1340,10 @@ async def write_phase(bus, k, phase) -> None:
         await bus.write(R.ch(k, offset), value)
 
 
-async def play_and_collect(bus, codes, n_sums: int, ctrl: int = 0) -> list:
+async def play_and_collect(bus, codes, n_sums: int) -> list:
     """Play `codes` back and return channel 0's dumps."""
     await load_playback(bus, codes)
-    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK | ctrl)
+    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK)
     await start_playback(bus, len(codes))
     return (await collect_dumps(bus, 1, n_sums=n_sums))[0]
 
@@ -1500,3 +1490,327 @@ async def soft_reset_returns_ch_code_len_to_the_memory_size(dut):
     expected = m.run(codes)
     assert len(expected) == 2
     assert_dumps_equal(dumps, expected, ignore_sample=True)
+
+
+# ---- two sample inputs, a format bit each, a playback memory each -------------------------
+FS2 = 24e6  # the rate of the two-band cases: 144,000 samples are 6 ms
+N2 = 144_000
+STROBE_EVERY = 20_000
+L1_IF, L1_PRN, L1_DOPPLER, L1_OFFSET = 6e6, 7, 1000.0, 3333
+L5_PRN, L5_DOPPLER = 18, 1500.0
+
+
+@cocotb.test()
+async def input_words_read_back_and_reset(dut):
+    bus = await start(dut)
+    assert await bus.read(R.N_INPUTS) == 2
+    await bus.write(R.N_INPUTS, 0xDEADBEEF)  # read-only
+    assert await bus.read(R.N_INPUTS) == 2
+    assert await bus.read(R.INPUT_FMT) == 0
+    for written, read in ((1, 1), (2, 2), (0, 0), (0xFFFF_FFFF, 3)):  # a bit per input
+        await bus.write(R.INPUT_FMT, written)
+        assert await bus.read(R.INPUT_FMT) == read, written
+    # CTRL bit 3, the one sample format of map 0x0400: not a register bit any more
+    await bus.write(R.CTRL, (1 << 3) | R.CTRL_SOURCE_PLAYBACK | R.CTRL_ENABLE)
+    assert await bus.read(R.CTRL) == R.CTRL_SOURCE_PLAYBACK | R.CTRL_ENABLE
+    assert await bus.read(R.INPUT_FMT) == 3
+    await bus.write(R.CTRL, R.CTRL_RESET)
+    await ClockCycles(dut.clk, 4)
+    assert await bus.read(R.INPUT_FMT) == 0 and await bus.read(R.CTRL) == 0
+
+
+async def load_two_random_streams(bus, n: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
+    """Different random samples in the two playback memories: input 0's real, input 1's
+    complex."""
+    a, b = random_samples(n, seed), random_samples(n, seed + 1)
+    await load_playback(bus, a, input=0)
+    await load_playback(bus, b, input=1)
+    await bus.write(R.INPUT_FMT, 0b10)
+    return a, b
+
+
+def fast_model_on(dut, words, iq: bool, **kwargs) -> Channel:
+    m = fast_model(dut, words, **kwargs)
+    m.sample_iq = iq
+    return m
+
+
+@cocotb.test()
+async def input_select_is_taken_only_from_a_write_that_finds_the_channel_disabled(dut):
+    bus = await start(dut)
+    addr = R.ch(0, R.CH_CTRL)
+    assert await bus.read(addr) == 0
+    sequence = (  # (enable, input) written, input read back
+        ((False, 1), 1),  # disabled before and after
+        ((True, 0), 0),  # the write that enables finds the channel disabled
+        ((True, 1), 0),  # enabled: the field is not taken
+        ((False, 1), 0),  # nor from the write that disables
+        ((False, 1), 1),
+    )
+    for (enable, written), read in sequence:
+        await bus.write(addr, R.ch_ctrl(enable, written))
+        assert await bus.read(addr) == R.ch_ctrl(enable, read), (enable, written)
+    assert await bus.read(R.ch(1, R.CH_CTRL)) == 0  # the other channel's is its own
+    # what the channel takes in is what the word reads: enabled on input 1, then written
+    # for input 0 in mid-run, it stays on input 1's samples
+    words = random_words(91)
+    a, b = await load_two_random_streams(bus, 4 * PERIOD + 100, seed=92)
+    await set_up_fast_channel(bus, 0, words, input=1)
+    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK)
+    await start_playback(bus, len(a))
+    await until_sample(dut, PERIOD + PERIOD // 2)
+    await bus.write(addr, R.ch_ctrl(True, 0))
+    assert await bus.read(addr) == R.ch_ctrl(True, 1)
+    dumps = (await collect_dumps(bus, N_CHANNELS))[0]
+    expected = fast_model_on(dut, words, iq=True).run(b)
+    assert len(expected) == 4 and expected != fast_model_on(dut, words, iq=False).run(a)
+    assert_dumps_equal(dumps, expected, ignore_sample=True)
+    await bus.write(R.CTRL, R.CTRL_RESET)  # a soft reset returns the channel to input 0
+    await ClockCycles(dut.clk, 4)
+    assert await bus.read(addr) == 0
+
+
+@cocotb.test()
+async def input_select_out_of_range_keeps_the_input_and_takes_the_enable(dut):
+    # the field is two bits for a third input; with two inputs a 2 or a 3 leaves the
+    # channel's input as it is, and the enable bit of the same write is taken
+    bus = await start(dut)
+    addr = R.ch(0, R.CH_CTRL)
+    await bus.write(addr, R.ch_ctrl(False, 1))
+    for value in (2, 3):
+        await bus.write(addr, R.ch_ctrl(False, value))
+        assert await bus.read(addr) == R.ch_ctrl(False, 1), value
+    words = random_words(93)
+    a, b = await load_two_random_streams(bus, 3 * PERIOD + 100, seed=94)
+    await set_up_fast_channel(bus, 0, words, enable=False, input=1)
+    await enable_channel(bus, 0, input=3)
+    assert await bus.read(addr) == R.ch_ctrl(True, 1)
+    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK)
+    await start_playback(bus, len(a))
+    dumps = (await collect_dumps(bus, N_CHANNELS))[0]
+    expected = fast_model_on(dut, words, iq=True).run(b)
+    assert len(expected) == 3
+    assert_dumps_equal(dumps, expected, ignore_sample=True)
+    await enable_channel(bus, 0, False, input=2)  # and the disable of a write with a 2
+    assert await bus.read(addr) == R.ch_ctrl(False, 1)
+
+
+def two_band_streams() -> tuple[np.ndarray, np.ndarray]:
+    """(GPS L1 C/A as 2-bit real samples at a 6 MHz IF, GPS L5 as 1-bit I/Q samples at zero
+    IF), 144,000 samples of each at 24 MHz."""
+    x = synth_l1ca(L1_PRN, FS2, L1_IF, L1_DOPPLER, L1_OFFSET, N2, 45.0, iq=False, seed=5).real
+    return to_sign_mag(x), synthetic_pilot_codes(L5, L5_PRN, FS2, L5_DOPPLER, 0, N2, 45.0)
+
+
+def l1_setup(dut):
+    """(code words, data code words, steps, phase words) of the two-band cases' C/A channel."""
+    rate = CA_CHIP_RATE * (1 + L1_DOPPLER / L1_FREQ)
+    chip_q, frac = start_phase(L1_OFFSET / FS2, rate)
+    steps_ = nco_step(L1_IF + L1_DOPPLER, FS2), code_step(rate, FS2)
+    return code_bits(gps_ca(L1_PRN)), data_words_of(dut, L1_PRN), steps_, (0, frac, chip_q)
+
+
+def l5_setup():
+    """(code words, data code words, steps) of the two-band cases' L5 channel."""
+    steps_ = nco_step(L5_DOPPLER, FS2), code_step(L5.chip_rate * (1 + L5_DOPPLER / L5.carrier), FS2)
+    return code_bits(L5.code(L5_PRN)), code_bits(L5.data_code(L5_PRN)), steps_
+
+
+def run_with_latches(m: Channel, codes, strobes) -> tuple[list, list]:
+    """(dumps, latched states) of a model channel over `codes` with a strobe on each of the
+    samples `strobes`: the latch holds the state before its sample."""
+    dumps, latches, at = [], [], 0
+    for s in strobes:
+        dumps += m.run(codes[at:s])
+        latches.append(m.measurement())
+        at = s
+    return dumps + m.run(codes[at:]), latches
+
+
+async def collect_dumps_and_latches(bus, n_channels: int) -> tuple[list, list]:
+    """Every dump and every latch of the channels until playback is done and served:
+    (dumps per channel, latches per channel), a latch read after each strobe."""
+    dumps = [[] for _ in range(n_channels)]
+    latches = [[] for _ in range(n_channels)]
+    seq = 0
+    for _ in range(100_000):
+        pending = await bus.read(R.DUMP_PENDING)
+        for k in range(n_channels):
+            if pending & (1 << k):
+                dumps[k].extend(await read_dumps_now(bus, k))
+        now = await bus.read(R.MEAS_SEQ)
+        if now != seq:
+            assert now == seq + 1, "a strobe went by unread"
+            for k in range(n_channels):
+                latches[k].append(await read_measurement(bus, k))
+            assert await bus.read(R.MEAS_SEQ) == now
+            seq = now
+        done = await bus.read(R.STATUS) & R.STATUS_PB_DONE
+        if done and not pending and not await bus.read(R.DUMP_PENDING):
+            return dumps, latches
+        await ClockCycles(bus.dut.clk, 10)
+    raise AssertionError("playback not done and served")
+
+
+async def two_bands(dut, l1_input: int) -> None:
+    """The C/A channel (slot 0) on input `l1_input` and the L5 channel (slot 1) on the other,
+    each stream in its input's memory: every dump and every latch is the model's."""
+    bus = await start(dut)
+    assert build_of(dut) == (10230, 8)
+    l5_input = 1 - l1_input
+    l1_codes, l5_codes = two_band_streams()
+    ca, ca_data, l1_steps, l1_phase = l1_setup(dut)
+    pilot, data, l5_steps = l5_setup()
+    await program_channel(
+        bus, 0, ca, l1_steps, data_words=ca_data, phase=l1_phase, code_len=CA_LEN, input=l1_input
+    )
+    await program_channel(bus, 1, pilot, l5_steps, data_words=data, input=l5_input)
+    await load_playback(bus, l1_codes, input=l1_input)
+    await load_playback(bus, l5_codes, input=l5_input)
+    await bus.write(R.INPUT_FMT, 1 << l5_input)
+    await bus.write(R.MEAS_PERIOD, STROBE_EVERY)
+    # bit 3 was the one sample format of map 0x0400: set here, it changes nothing
+    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK | (1 << 3))
+    await start_playback(bus, N2)  # one start for both memories
+    dumps, latches = await collect_dumps_and_latches(bus, 2)
+
+    strobes = range(STROBE_EVERY, N2, STROBE_EVERY)
+    m1 = Channel(ca, code_len=CA_LEN, data_bits=ca_data)
+    m1.set_steps(*l1_steps)
+    m1.set_phase(*l1_phase)
+    m5 = Channel(pilot, code_len=10230, data_bits=data)
+    m5.sample_iq = True
+    m5.set_steps(*l5_steps)
+    m1.enabled = m5.enabled = True
+    for k, (m, codes) in enumerate(((m1, l1_codes), (m5, l5_codes))):
+        expected, latched = run_with_latches(m, codes, strobes)
+        assert len(expected) >= 5 and len(latched) == 7
+        assert_dumps_equal(dumps[k], expected, ignore_sample=True)
+        assert latches[k] == latched, k
+        assert [x.sample for x in latched] == list(strobes)
+        assert await bus.read(R.ch(k, R.DUMP_MISSED)) == 0
+    assert await bus.read(R.SAMPLE_CNT_LO) == N2
+
+
+@cocotb.test()
+async def two_inputs_two_formats_one_start(dut):
+    await two_bands(dut, l1_input=0)
+
+
+@cocotb.test()
+async def the_same_with_the_inputs_exchanged(dut):
+    await two_bands(dut, l1_input=1)
+
+
+@cocotb.test()
+async def a_channel_moves_to_the_other_input_between_two_runs(dut):
+    # one channel, input 0's real samples in a first run and input 1's complex ones in a
+    # second: disabled, a CH_CTRL write moves it, and the phase words start it again
+    bus = await start(dut)
+    words = random_words(95)
+    a, b = await load_two_random_streams(bus, 3 * PERIOD + 100, seed=96)
+    m = fast_model(dut, words)
+    await set_up_fast_channel(bus, 0, words, input=0)
+    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK)
+    await start_playback(bus, len(a))
+    dumps = (await collect_dumps(bus, N_CHANNELS))[0]
+    await enable_channel(bus, 0, False)
+    await write_phase(bus, 0, (0, 0, 0))
+    await enable_channel(bus, 0, input=1)
+    await start_playback(bus, len(b))
+    dumps += (await collect_dumps(bus, N_CHANNELS))[0]
+    expected = m.run(a)
+    m.enabled = False
+    m.sample_iq = True
+    m.set_phase(0, 0, 0)
+    m.enabled = True
+    expected += m.run(b)
+    assert [d.epoch for d in expected] == [1, 2, 3, 4, 5, 6]
+    assert_dumps_equal(dumps, expected, ignore_sample=True)
+    assert await bus.read(R.ch(0, R.DUMP_MISSED)) == 0
+
+
+@cocotb.test()
+async def playback_rams_have_their_own_cursors(dut):
+    bus = await start(dut)
+    n_words = PB_DEPTH // 16
+    await bus.write(R.PB_ADDR0, 5)
+    await bus.write(R.PB_ADDR1, 9)
+    await bus.write(R.PB_DATA1, 0x1111_0009)
+    await bus.write(R.PB_DATA1, 0x1111_000A)
+    await bus.write(R.PB_DATA0, 0x0000_0005)
+    assert await bus.read_words(R.PB_ADDR0, 1) == [6] and await bus.read(R.PB_ADDR1) == 11
+    assert await bus.read(R.PB_DATA0) == 0 and await bus.read(R.PB_DATA1) == 0  # write-only
+    # the end of memory 1: the write past it is dropped and the index stays there
+    await bus.write(R.PB_ADDR1, n_words - 1)
+    await bus.write(R.PB_DATA1, 0x2222_2222)
+    await bus.write(R.PB_DATA1, 0x3333_3333)
+    assert await bus.read(R.PB_ADDR1) == n_words and await bus.read(R.PB_ADDR0) == 6
+    await RisingEdge(dut.clk)
+    assert [int(dut.pb.mem1[i].value) for i in (9, 10, n_words - 1)] == [0x1111_0009, 0x1111_000A, 0x2222_2222]
+    assert int(dut.pb.mem0[5].value) == 5
+    # memory 0 takes and plays samples as before, with memory 1's index left at its end
+    codes = to_sign_mag(signal(PRN, 1000.0, 0, 3))
+    await set_up_channel(bus, 0, PRN, 1000.0)
+    dumps = await run_playback(bus, codes)
+    assert await bus.read(R.PB_ADDR0) == len(pack_words(codes)) and await bus.read(R.PB_ADDR1) == n_words
+    expected = model(dut, PRN, 1000.0).run(codes)
+    assert len(expected) >= 2
+    assert_dumps_equal(dumps[0], expected, ignore_sample=True)
+    assert int(dut.pb.mem1[9].value) == 0x1111_0009
+
+
+@cocotb.test()
+async def pin_samples_are_registered_once(dut):
+    # the pins of both inputs with a channel on each: the dumps are the model's on the
+    # samples presented, and a sample presented at one clock edge is counted at the next:
+    # the pins and their valid pass one register before the count and the channels
+    bus = await start(dut)
+    words = random_words(97)
+    n = 3 * PERIOD + 100
+    a, b = random_samples(n, 98), random_samples(n, 99)
+    await bus.write(R.INPUT_FMT, 0b10)
+    await set_up_fast_channel(bus, 0, words, input=0)
+    await set_up_fast_channel(bus, 1, words, input=1)
+    await bus.write(R.EVT_CTRL, R.EVT_ENABLE)
+    await bus.write(R.CTRL, R.CTRL_ENABLE)
+    counts = []
+    evt_at = PERIOD // 2  # the event pin rises right after the edge that sampled this sample
+
+    async def feed():
+        for i, (s0, s1) in enumerate(zip(a, b, strict=True)):
+            dut.pin_sample0.value = int(s0)
+            dut.pin_sample1.value = int(s1)
+            dut.pin_valid.value = 1
+            await RisingEdge(dut.clk)  # the edge the pins are sampled on
+            await Timer(1, unit="ns")
+            counts.append(int(dut.sample_cnt.value))
+            if i == evt_at:
+                dut.evt_in.value = 1
+        dut.pin_valid.value = 0
+        await RisingEdge(dut.clk)
+        await Timer(1, unit="ns")
+        counts.append(int(dut.sample_cnt.value))
+
+    feeder = cocotb.start_soon(feed())
+    dumps = [[], []]
+    while not feeder.done():
+        pending = await bus.read(R.DUMP_PENDING)
+        for k in range(2):
+            if pending & (1 << k):
+                dumps[k].extend(await read_dumps_now(bus, k))
+    await ClockCycles(dut.clk, 8)
+    for k in range(2):
+        dumps[k].extend(await read_dumps_now(bus, k) if await bus.read(R.DUMP_PENDING) & (1 << k) else [])
+    # after the edge that sampled sample i the count stands at i: its own count comes one
+    # clock later, and the last sample's with the clock after the stream
+    assert counts == list(range(n + 1))
+    assert await bus.read(R.SAMPLE_CNT_LO) == n
+    # the event is stamped with the sample the pins held at the second edge after it: two
+    # clocks of synchronizer to the count, of which the pins' register takes one back
+    assert await read_event(bus) == (1, evt_at + SYNC_CLOCKS)
+    for k, (codes, iq) in enumerate(((a, False), (b, True))):
+        expected = fast_model_on(dut, words, iq=iq).run(codes)
+        assert len(expected) == 3
+        assert_dumps_equal(dumps[k], expected, ignore_sample=True)
+        assert await bus.read(R.ch(k, R.DUMP_MISSED)) == 0

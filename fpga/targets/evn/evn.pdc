@@ -16,10 +16,12 @@ ldc_set_location -site {K7} [get_ports {spi_io[3]}]
 ldc_set_location -site {P6} [get_ports spi_cs_n]
 ldc_set_location -site {K5} [get_ports dump_irq]
 ldc_set_location -site {K8} [get_ports evt_in]
-# J17 (PMOD0): 3 sample sign, 4 sample mag. Pins 1 and 2 (D10, D9) are the GPLL0 dedicated
-# clock inputs and stay free for an external reference clock.
+# J17 (PMOD0): 3 sample sign, 4 sample mag of input 0; 7 sign, 8 mag of input 1. Pins 1 and 2
+# (D10, D9) are the GPLL0 dedicated clock inputs and stay free for an external reference clock.
 ldc_set_location -site {D7}  [get_ports sample_sign]
 ldc_set_location -site {D8}  [get_ports sample_mag]
+ldc_set_location -site {D6}  [get_ports sample1_sign]
+ldc_set_location -site {D5}  [get_ports sample1_mag]
 # LED0..LED4 and push button SW2
 ldc_set_location -site {E17} [get_ports {led_n[0]}]
 ldc_set_location -site {F13} [get_ports {led_n[1]}]
@@ -43,6 +45,8 @@ ldc_set_port -iobuf {IO_TYPE=LVCMOS33} [get_ports dump_irq]
 ldc_set_port -iobuf {IO_TYPE=LVCMOS33 PULLMODE=DOWN} [get_ports evt_in]
 ldc_set_port -iobuf {IO_TYPE=LVCMOS33 PULLMODE=DOWN} [get_ports sample_sign]
 ldc_set_port -iobuf {IO_TYPE=LVCMOS33 PULLMODE=DOWN} [get_ports sample_mag]
+ldc_set_port -iobuf {IO_TYPE=LVCMOS33 PULLMODE=DOWN} [get_ports sample1_sign]
+ldc_set_port -iobuf {IO_TYPE=LVCMOS33 PULLMODE=DOWN} [get_ports sample1_mag]
 ldc_set_port -iobuf {IO_TYPE=LVCMOS33} [get_ports {led_n[0]}]
 ldc_set_port -iobuf {IO_TYPE=LVCMOS33} [get_ports {led_n[1]}]
 ldc_set_port -iobuf {IO_TYPE=LVCMOS33} [get_ports {led_n[2]}]

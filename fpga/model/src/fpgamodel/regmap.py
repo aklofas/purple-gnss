@@ -10,7 +10,8 @@ ID_VALUE = 0x50474E53  # "PGNS"
 # oversampled single-lane slave with unsigned command bytes, a quarter-chip code NCO limited to
 # a quarter chip per sample, and one code period per dump; 0x0300 six sums in every build with
 # EPOCH_TAIL fixed at 0x16 and the measurement latch at 0x18; 0x0400 one code length for all
-# channels of a build, read at 0x10 as CODE_LEN
+# channels of a build, read at 0x10 as CODE_LEN, and one sample input with its format in CTRL
+# bit 3 and its playback RAM at 0x100
 VERSION_BASE = 0x0500
 VERSION_LATCH = 1 << 16  # measurement latch implemented
 VERSION_START_SAMPLE = 1 << 17  # CH_START_SAMPLE implemented
@@ -23,8 +24,7 @@ VERSION_ALL = (
 # global block
 ID = 0x00
 VERSION = 0x01
-# bit0 enable, bit1 soft reset (keeps RAM contents), bit2 source (0 pins, 1 playback), bit3
-# sample format (0 real sign and magnitude, 1 complex with one bit per part)
+# bit0 enable, bit1 soft reset (keeps RAM contents), bit2 source (0 pins, 1 playback)
 CTRL = 0x02
 STATUS = 0x03  # bit0 pll_lock, bit1 playback running, bit2 playback done
 SAMPLE_CNT_LO = 0x04
@@ -43,8 +43,13 @@ LINK_STATUS = 0x0F  # 15:0 frames rejected by signature, 23:16 write overruns, 3
 CODE_LEN_MAX = 0x10  # chips of code memory per code: the largest CH_CODE_LEN
 N_SUMS = 0x11  # correlator sums per dump: 6, or 8 in a build with the data code
 CODE_EPOCHS = 0x12  # epochs per code period; a dump is CH_INTEG epochs
-PB_ADDR = 0x100
-PB_DATA = 0x101
+N_INPUTS = 0x14  # sample inputs: 2
+# bit i set: input i carries complex samples of one bit per part; clear: real sign and magnitude
+INPUT_FMT = 0x15
+PB_ADDR0 = 0x100  # input 0's playback memory: the word index and the data word
+PB_DATA0 = 0x101
+PB_ADDR1 = 0x110  # input 1's
+PB_DATA1 = 0x111
 EVT_CTRL = 0x200  # bit0 enable, bit1 edge (0 rising, 1 falling)
 EVT_SEQ = 0x201  # events stamped since reset: read before and after the stamp words
 EVT_SAMPLE_LO = 0x202  # global sample count at the latest event's edge
@@ -54,7 +59,6 @@ EVT_MISSED = 0x204  # events dropped for arriving within 16 samples of the last 
 CTRL_ENABLE = 1 << 0
 CTRL_RESET = 1 << 1
 CTRL_SOURCE_PLAYBACK = 1 << 2
-CTRL_SAMPLE_IQ = 1 << 3
 STATUS_PLL_LOCK = 1 << 0
 STATUS_PB_RUNNING = 1 << 1
 STATUS_PB_DONE = 1 << 2
@@ -64,7 +68,7 @@ EVT_FALLING = 1 << 1
 # channel block
 CH_BASE = 0x1000
 CH_STRIDE = 0x100
-CH_CTRL = 0x00  # bit0 enable
+CH_CTRL = 0x00  # bit0 enable; bits 3:2 the sample input, taken from a write that finds it disabled
 CH_START_SAMPLE_LO = 0x01  # global sample count of the first sample accepted after the enable
 CH_START_SAMPLE_HI = 0x02
 CARR_STEP = 0x03
@@ -99,6 +103,23 @@ MEAS_SAMPLE_HI = 0x35
 CH_CODE_LEN = 0x36  # chips per code period, CH_CODE_LEN_MIN to CODE_LEN_MAX; only while disabled
 CH_CODE_LEN_MIN = 4
 CODE_WR_DATA_CODE = 0x200  # the CODE_WR_ADDR bit that selects the data code's memory
+CH_CTRL_ENABLE = 1 << 0
+CH_CTRL_INPUT_SHIFT = 2
+
+
+def ch_ctrl(enable: bool = True, input: int = 0) -> int:
+    """The CH_CTRL word for an enable bit and a sample input."""
+    return (CH_CTRL_ENABLE if enable else 0) | (input << CH_CTRL_INPUT_SHIFT)
+
+
+def pb_addr(input: int) -> int:
+    """Address of the word index of an input's playback memory."""
+    return (PB_ADDR0, PB_ADDR1)[input]
+
+
+def pb_data(input: int) -> int:
+    """Address of the data word of an input's playback memory."""
+    return (PB_DATA0, PB_DATA1)[input]
 
 
 def epoch_tail(n_sums: int) -> int:

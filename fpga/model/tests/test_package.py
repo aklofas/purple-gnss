@@ -40,7 +40,9 @@ def test_regmap_0x0500_sizes_the_dump_burst_by_the_build():
     assert R.VERSION_BASE == 0x0500 and R.VERSION_ALL == 0x000F0500
     assert (R.CODE_LEN_MAX, R.N_SUMS, R.CODE_EPOCHS) == (0x10, 0x11, 0x12)
     assert (R.CH_CODE_LEN, R.CH_CODE_LEN_MIN) == (0x36, 4)
-    assert R.CTRL_SAMPLE_IQ == 1 << 3
+    assert (R.N_INPUTS, R.INPUT_FMT) == (0x14, 0x15) and not hasattr(R, "CTRL_SAMPLE_IQ")
+    assert [R.pb_addr(0), R.pb_data(0), R.pb_addr(1), R.pb_data(1)] == [0x100, 0x101, 0x110, 0x111]
+    assert [R.ch_ctrl(), R.ch_ctrl(False, 1), R.ch_ctrl(True, 1)] == [1, 4, 5]
     # the sums follow the head; a build with a data code has two more, and the tail is the
     # first offset after the build's sums
     assert (R.IE, R.QL, R.IPD, R.QPD) == (0x10, 0x15, 0x16, 0x17)
