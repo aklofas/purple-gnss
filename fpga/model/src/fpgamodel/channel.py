@@ -16,7 +16,9 @@ into two more sums. The code phase is a chip index and a
 34 bits, so the phase advances by less than one chip per sample. The chip index passing
 the code's end ends a code period and applies the shadow step words,
 and every `integ` periods (1 to 20) it also dumps the sums, increments the epoch counter
-and applies a new integration length. A disabled channel ignores samples altogether.
+and applies a new integration length. A restart makes the period under way the last of its
+integration, or, on a disabled channel, zeroes the sums and the count of periods. A disabled
+channel ignores samples altogether.
 """
 
 from dataclasses import dataclass
@@ -123,6 +125,7 @@ class Channel:
         self.integ = 1  # code periods per dump
         self._integ_shadow = 1
         self._periods = 0  # code periods completed since the last dump
+        self._restart = False  # the period under way is the last of its integration
         self._acc = [0] * self.n_sums  # ie, qe, ip, qp, il, ql and, with a data code, ipd, qpd
         self.dump_code_frac = 0  # code NCO fraction right after the last dump's wrap
         self.dump_chip_q = 0  # and its quarter-chip index there: 0 below a quarter chip per sample
@@ -155,6 +158,19 @@ class Channel:
         if not self.enabled:
             self.integ = self._integ_shadow
 
+    def restart(self) -> None:
+        """Start the integration again. Enabled: the code period under way becomes the last of
+        the current integration, so its end dumps the sums, starts the count of periods again
+        and takes a new integration length, as any dump does. Disabled: the sums and the
+        count of periods are zeroed at once, and a restart still waiting for its period's end
+        is dropped; the last dump's values stay."""
+        if self.enabled:
+            self._restart = True
+        else:
+            self._restart = False
+            self._periods = 0
+            self._acc = [0] * self.n_sums
+
     def set_phase(self, carr_phase: int, code_frac: int, chip_q: int) -> None:
         """Set the NCO accumulators directly; only while disabled."""
         if self.enabled:
@@ -177,11 +193,13 @@ class Channel:
         return (v + half) % (2 * half) - half
 
     def _period_end(self) -> Dump | None:
-        """The chip index wrapped: take the shadow steps, and dump if `integ` periods are done."""
+        """The chip index wrapped: take the shadow steps, and dump if `integ` periods are done
+        or a restart waits for this period's end."""
         self.carr_step, self.code_step = self._shadow
         self._periods += 1
-        if self._periods < self.integ:
+        if self._periods < self.integ and not self._restart:
             return None
+        self._restart = False
         self._periods = 0
         self.integ = self._integ_shadow
         self.dump_code_frac = self.code_acc
