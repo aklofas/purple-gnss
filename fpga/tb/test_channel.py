@@ -1,6 +1,6 @@
 import pytest
 
-from tb.conftest import PILOT, TB, needs_captures, needs_pilot_captures, run_scheduled, schedule
+from tb.conftest import SMALL, TB, needs_captures, needs_pilot_captures, run_scheduled, schedule
 
 HIGH_CODE_RATE = [
     "code_step_just_under_one_chip_per_sample",
@@ -29,11 +29,19 @@ CASES = [
     "random_code_high_rate_half_chip",
     "l5_ratio_with_valid_gaps",
     "measurement_latch_at_l5_ratio",
-    "iq_samples_in_an_l1_build",
     *HIGH_CODE_RATE,
 ]
 
-# in a build with 10,230-chip codes and the data code
+# with 1,023-chip memories and no data code
+SMALL_CASES = [
+    "aligned_clean",
+    "random_code_high_rate_half_chip",
+    "enable_right_after_phase_load",
+    "code_step_just_under_one_chip_per_sample",
+    "iq_samples_in_an_l1_build",
+]
+
+# whole 10,230-chip codes with a data code, and codes shorter than the memory
 PILOT_CASES = [
     "pilot_and_data_dumps_match_model",
     "data_chip_at_one_chip_per_sample_across_the_wrap",
@@ -55,12 +63,13 @@ PILOT_CASES = [
 
 # build name: (top level, parameters, cases)
 BUILDS = {
-    "l1": ("tb_channel", {}, CASES),
-    "pilot": ("tb_channel", PILOT, PILOT_CASES),
+    "ref": ("tb_channel", {}, [*CASES, *PILOT_CASES]),
+    "small": ("tb_channel", SMALL, SMALL_CASES),
     "acc20": ("tb_channel", {"ACC_W": 20}, ["accumulator_wrap"]),
+    # a memory of exactly 2^CODE_AW chips
     "len1024": (
         "tb_channel",
-        {"CODE_LEN": 1024},
+        {"CODE_LEN": 1024, "DATA_CODE": 0},
         ["code_len_1024_dumps", "random_code_high_rate_half_chip_1024", *HIGH_CODE_RATE],
     ),
 }

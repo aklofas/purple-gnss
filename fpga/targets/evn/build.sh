@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build the EVN bitstream: build.sh [N_CHANNELS] -> build/n<N>/top.bit and report.txt
-# With a second argument l5 every channel has 10,230-chip codes and the data code (GPS L5,
-# Galileo E5a): build.sh [N_CHANNELS] l5 -> build/l5n<N>/
+# Every channel has code memories of 10,230 chips and the data code. With a second argument
+# ca the memories hold 1,023 chips and there is no data code (GPS L1 C/A alone):
+# build.sh [N_CHANNELS] ca -> build/ca<N>/
 set -euo pipefail
 cd "$(dirname "$0")"
 N=${1:-1}
@@ -13,8 +14,8 @@ case "$N" in
 esac
 case "$KIND" in
     "") OUT=build/n$N; PARAMS="" ;;
-    l5) OUT=build/l5n$N; PARAMS="chparam -set CODE_LEN 10230 -set DATA_CODE 1 top;" ;;
-    *)  echo "unknown build kind '$KIND' (only l5)" >&2; exit 1 ;;
+    ca) OUT=build/ca$N; PARAMS="chparam -set CODE_LEN 1023 -set DATA_CODE 0 top;" ;;
+    *)  echo "unknown build kind '$KIND' (only ca)" >&2; exit 1 ;;
 esac
 RTL=../../rtl
 rm -rf "$OUT"   # a failed run must not leave the previous run's bitstream behind

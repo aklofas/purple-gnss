@@ -1,6 +1,6 @@
 import pytest
 
-from tb.conftest import PILOT, needs_captures, run_scheduled, schedule
+from tb.conftest import SMALL, needs_captures, run_scheduled, schedule
 
 CASES = [
     "read_id_and_version",
@@ -40,12 +40,13 @@ CASES = [
     "board_sequence_over_spi",
     "board_sequence_over_spi_quad",
     pytest.param("board_sequence_over_spi_recording", marks=needs_captures),
+    "pilot_dump_read_on_four_lanes_and_on_one",
 ]
 
 # build name: (top level, parameters, cases)
 BUILDS = {
     "n1": ("rx_spi", {"N_CHANNELS": 1}, CASES),
-    "pilot": ("rx_spi", {"N_CHANNELS": 1, **PILOT}, ["pilot_dump_read_on_four_lanes_and_on_one"]),
+    "small": ("rx_spi", {"N_CHANNELS": 1, **SMALL}, ["board_sequence_over_spi"]),
 }
 
 

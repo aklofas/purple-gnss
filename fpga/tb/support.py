@@ -31,6 +31,25 @@ RECORDING = "L1_20211226_082401_24MHz_I.bin"
 PILOT_RECORDING = "L5_20211226_082401_24MHz_IQ.bin"  # GPS L5 and Galileo E5a at zero IF, I/Q
 FS, F_IF = 24e6, 6.0e6
 CLK_NS = 10
+CA_LEN = 1023  # chips of a GPS L1 C/A code, and of the benches' short random codes
+
+
+def ca_data_words(seed: int) -> np.ndarray:
+    """32 words for the data code's memory under a 1,023-chip code that has no data code:
+    random, the same for the bench and its model by `seed`. An unwritten memory would leave
+    the data code's two sums unknown in simulation; with these they are compared like the
+    other six."""
+    return np.random.default_rng([seed, 0xDA7A]).integers(0, 2**32, size=32, dtype=np.uint64)
+
+
+def n_sums_of(dut) -> int:
+    """Sums per dump of the build under test, as its N_SUMS reads."""
+    return 8 if int(dut.DATA_CODE.value) else 6
+
+
+def data_words_of(dut, seed: int) -> np.ndarray | None:
+    """`ca_data_words(seed)` in a build with the data code, None in one without."""
+    return ca_data_words(seed) if n_sums_of(dut) == 8 else None
 
 
 def captures_dir(recording: str = RECORDING) -> Path | None:
@@ -327,12 +346,16 @@ async def program_channel(
     spacing_q: int = 1,
     integ: int | None = None,
     enable: bool = True,
+    code_len: int | None = None,
 ) -> None:
     """Program channel k, the way every bench does unless the order of the writes is what
-    it tests: the code words (and the data code's) into their memories, the step words
-    (carrier, code), the phase words (carrier phase, code fraction, quarter-chip index), the
-    spacing, the integration length when given, and the enable. `code_words` None leaves
-    the code memories as they are."""
+    it tests: the code's length when given (first: it zeroes the code phase), the code
+    words (and the data code's) into their memories, the step words (carrier, code), the
+    phase words (carrier phase, code fraction, quarter-chip index), the spacing, the
+    integration length when given, and the enable. `code_words` None leaves the code
+    memories as they are."""
+    if code_len is not None:
+        await bus.write(R.ch(k, R.CH_CODE_LEN), code_len)
     if code_words is not None:
         await write_code_words(bus, k, 0, code_words)
     if data_words is not None:
@@ -349,9 +372,10 @@ async def start_playback(bus: RegAccess, n_samples: int) -> None:
     await bus.write(R.PLAYBACK_CTRL, 1)
 
 
-async def read_dump(bus: RegAccess, k: int, n_sums: int = 6) -> tuple[Dump | None, bool]:
+async def read_dump(bus: RegAccess, k: int, n_sums: int | None = None) -> tuple[Dump | None, bool]:
     """The channel's holding registers as a Dump (sample = -1: the core does not know it),
-    cleared, and whether to read again at once. `n_sums` is the build's N_SUMS.
+    cleared, and whether to read again at once. `n_sums` is the build's N_SUMS, taken from
+    the build's parameter unless the caller has read the register.
 
     A dump that lands during the read replaces the registers the moment it does, EPOCH with
     them. One burst reads EPOCH, the build's sums and EPOCH again: a change means
@@ -360,6 +384,8 @@ async def read_dump(bus: RegAccess, k: int, n_sums: int = 6) -> tuple[Dump | Non
     Otherwise the clear goes out and EPOCH is read a third time: a change there means a dump
     landed around the clear and sits in the registers, acknowledged or not, so the dump read
     is good and the caller must read again at once, whatever DUMP_PENDING says."""
+    if n_sums is None:
+        n_sums = n_sums_of(bus.dut)
     words = await bus.read_words(R.ch(k, R.DUMP_BURST), R.dump_burst_words(n_sums))
     epoch = words[0]
     if words[-1] != epoch:
@@ -401,7 +427,7 @@ async def read_event(bus: RegAccess) -> tuple[int, int]:
     return seq, (hi << 32) | lo
 
 
-async def read_dumps_now(bus: RegAccess, k: int, n_sums: int = 6) -> list[Dump]:
+async def read_dumps_now(bus: RegAccess, k: int, n_sums: int | None = None) -> list[Dump]:
     """Every dump channel k holds right now: `read_dump` again while it asks for it."""
     dumps: list[Dump] = []
     torn = 0
@@ -419,7 +445,7 @@ async def read_dumps_now(bus: RegAccess, k: int, n_sums: int = 6) -> list[Dump]:
 
 
 async def collect_dumps(
-    bus: RegAccess, n_channels: int, poll_cycles: int = 20, n_sums: int = 6
+    bus: RegAccess, n_channels: int, poll_cycles: int = 20, n_sums: int | None = None
 ) -> list[list[Dump]]:
     """Read every dump of every channel until playback is done and nothing is pending."""
     dumps: list[list[Dump]] = [[] for _ in range(n_channels)]

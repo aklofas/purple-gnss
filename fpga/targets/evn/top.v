@@ -16,8 +16,8 @@
 // SW2 is reset.
 module top #(
     parameter N_CHANNELS = 1,
-    parameter CODE_LEN   = 1023,   // chips per code of every channel
-    parameter DATA_CODE  = 0       // 1: channels with the data code and its prompt sums
+    parameter CODE_LEN   = 10230,  // chips of code memory per code of every channel
+    parameter DATA_CODE  = 1       // 1: channels with the data code and its prompt sums
 ) (
     input  wire       btn_rst_n,
     input  wire       spi_sck,

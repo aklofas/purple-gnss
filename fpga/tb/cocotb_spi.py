@@ -19,6 +19,7 @@ from fpgamodel.channel import Channel, code_step, nco_step, synthetic_codes, syn
 from fpgamodel.compare import start_phase
 from fpgamodel.quantize import code_bits, pack_words, to_sign_mag
 from tb.support import (
+    CA_LEN,
     CLK_NS,
     F_IF,
     FS,
@@ -28,6 +29,7 @@ from tb.support import (
     captures_dir,
     channel_steps,
     collect_dumps,
+    data_words_of,
     program_channel,
     read_dump,
     start_playback,
@@ -854,11 +856,16 @@ async def board_sequence_setup(spi, prn: int, doppler: float, code_offset_s: flo
 
     assert await spi.read(R.ID) == R.ID_VALUE
     assert await spi.read(R.VERSION) == R.VERSION_ALL
+    await spi.write(R.ch(0, R.CH_CODE_LEN), CA_LEN)
     words = [int(w) for w in code_bits(gps_ca(prn))]
     await spi.write(R.ch(0, R.CODE_WR_ADDR), 0)
     await spi.write_words(R.ch(0, R.CODE_WR_DATA), words[:16], increment=False)
     assert await spi.read(R.ch(0, R.CODE_WR_ADDR)) == 16
     await spi.write_words(R.ch(0, R.CODE_WR_DATA), words[16:], increment=False)
+    data = data_words_of(spi.dut, prn)
+    if data is not None:  # the build has the data code: its memory is written too
+        await spi.write(R.ch(0, R.CODE_WR_ADDR), R.CODE_WR_DATA_CODE)
+        await spi.write_words(R.ch(0, R.CODE_WR_DATA), [int(w) for w in data], increment=False)
     packed = pack_words(codes)
     await spi.write(R.PB_ADDR, 0)
     await spi.write_words(R.PB_DATA, packed, increment=False)
@@ -874,7 +881,7 @@ async def board_sequence(spi, prn: int, doppler: float, code_offset_s: float, co
     carr_step, code_step, frac, chip_q = await board_sequence_setup(spi, prn, doppler, code_offset_s, codes)
     dumps = await collect_dumps(spi, 1)
 
-    m = Channel(code_bits(gps_ca(prn)))
+    m = Channel(code_bits(gps_ca(prn)), code_len=CA_LEN, data_bits=data_words_of(spi.dut, prn))
     m.set_steps(carr_step, code_step)
     m.set_phase(0, frac, chip_q)
     m.enabled = True
@@ -916,7 +923,7 @@ async def board_sequence_over_spi_recording(dut):
 
 @cocotb.test()
 async def pilot_dump_read_on_four_lanes_and_on_one(dut):
-    # a build with 10,230-chip codes and the data code: both codes go in over SPI at their
+    # 10,230-chip codes and the data code: both codes go in over SPI at their
     # addresses, and a dump comes back as one burst of ten words, on four lanes and on one
     spi = await start(dut, quad=True)
     assert await spi.read_words(R.CODE_LEN_MAX, 3) == [10230, 8, 1]

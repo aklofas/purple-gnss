@@ -37,6 +37,7 @@ from fpgamodel.loop import (
 )
 from fpgamodel.quantize import code_bits, pack_words, to_iq_sign, to_sign_mag
 from tb.support import (
+    CA_LEN,
     CLK_NS,
     F_IF,
     FS,
@@ -44,6 +45,7 @@ from tb.support import (
     RECORDING,
     SpiMaster,
     assert_dumps_equal,
+    ca_data_words,
     captures_dir,
     program_channel,
     read_dumps_now,
@@ -80,7 +82,13 @@ async def closed_loop_rtl(dut):
 
     tracker = Tracker(FS, F_IF, best.doppler, best.cn0, skip_first=True)  # starts mid-period
     words = code_bits(gps_ca(best.prn))
-    await program_channel(spi, 0, words, tracker.steps(), phase=(0, frac, chip_q))
+    # a build with the data code sums it too: its memory is written, and the loop does not
+    # look at the two sums
+    n_sums = await spi.read(R.N_SUMS)
+    data = ca_data_words(best.prn) if n_sums == 8 else None
+    await program_channel(
+        spi, 0, words, tracker.steps(), data_words=data, phase=(0, frac, chip_q), code_len=CA_LEN
+    )
     await spi.write(R.CTRL, R.CTRL_ENABLE)
     dut.stream_en.value = 1
 
@@ -94,7 +102,7 @@ async def closed_loop_rtl(dut):
             await ClockCycles(dut.clk, 8)  # a dump from the last sample is still in the pipeline
             if not int(dut.dump_irq.value):
                 break  # done, and nothing pending
-        for d in await read_dumps_now(spi, 0):
+        for d in await read_dumps_now(spi, 0, n_sums):
             steps = tracker.update(d)
             await spi.write_words(R.ch(0, R.CARR_STEP), list(steps))
             dumps.append(d)
@@ -107,7 +115,7 @@ async def closed_loop_rtl(dut):
     assert await spi.read(R.LINK_STATUS) == 0  # no frame rejected, overrun or underrun
 
     # the same samples and step schedule through the model: bit-exact closed loop
-    m = Channel(code_bits(gps_ca(best.prn)))
+    m = Channel(code_bits(gps_ca(best.prn)), code_len=CA_LEN, data_bits=data)
     m.set_steps(*Tracker(FS, F_IF, best.doppler).steps())
     m.set_phase(0, frac, chip_q)
     m.enabled = True

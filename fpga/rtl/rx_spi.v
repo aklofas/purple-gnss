@@ -4,10 +4,10 @@
 // drives; lane 0 is MOSI and lane 1 MISO of a single-lane master.
 module rx_spi #(
     parameter N_CHANNELS = 1,
-    parameter CODE_LEN   = 1023,
+    parameter CODE_LEN   = 10230,
     parameter ACC_W      = 25,
     parameter PB_DEPTH   = 147456,
-    parameter DATA_CODE  = 0
+    parameter DATA_CODE  = 1
 ) (
     input  wire       clk,
     input  wire       rst,

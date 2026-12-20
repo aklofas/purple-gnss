@@ -17,11 +17,11 @@
 // samples and code chips) in place.
 module rx_core #(
     parameter N_CHANNELS = 1,
-    parameter CODE_LEN   = 1023,
+    parameter CODE_LEN   = 10230,
     parameter CODE_AW    = ($clog2(CODE_LEN) > 6) ? $clog2(CODE_LEN) : 6,
     parameter ACC_W      = 25,
     parameter PB_DEPTH   = 147456,
-    parameter DATA_CODE  = 0
+    parameter DATA_CODE  = 1
 ) (
     input  wire        clk,
     input  wire        rst,
