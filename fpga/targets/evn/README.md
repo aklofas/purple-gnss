@@ -32,7 +32,9 @@ names and the constraint SCK was timed against with the file's `create_clock` (a
 `create_clock` that names no net is only a warning to nextpnr, which then times SCK against
 12 MHz), and prints the utilization and the fmax of the fabric clock and of the SPI clock
 domain. Every check comes before the bitstream is packed, so a failed one leaves no `top.bit`.
-`report.txt` also records the source commit, the SHA-256 of `top.bit` (two images of the same
+`report.txt` also records the source commit, the image's `BUILD_ID` word (the commit's first
+seven digits and a bit for uncommitted changes, which the loaded image reads back at 0x0013),
+the SHA-256 of `top.bit` (two images of the same
 map version read the same `VERSION`: compare `sha256sum build/n1/top.bit` with it before
 loading) and the versions of the three tools.
 

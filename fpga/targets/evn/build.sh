@@ -17,6 +17,16 @@ case "$KIND" in
     ca) OUT=build/ca$N; PARAMS="chparam -set CODE_LEN 1023 -set DATA_CODE 0 top;" ;;
     *)  echo "unknown build kind '$KIND' (only ca)" >&2; exit 1 ;;
 esac
+# the image's BUILD_ID word: the commit's first seven hexadecimal digits above four bits,
+# the lowest of them set when tracked files differ from the commit; 0 outside a checkout
+if HEAD=$(git rev-parse HEAD 2>/dev/null); then
+    git update-index -q --refresh > /dev/null 2>&1 || true
+    DIRTY=0
+    git diff-index --quiet HEAD -- || DIRTY=1
+    BUILD_ID=${HEAD:0:7}$DIRTY
+else
+    BUILD_ID=00000000
+fi
 RTL=../../rtl
 rm -rf "$OUT"   # a failed run must not leave the previous run's bitstream behind
 mkdir -p "$OUT"
@@ -24,7 +34,7 @@ mkdir -p "$OUT"
 SOURCES=$(sed "s|^|$RTL/|" "$RTL/sources.txt" | tr '\n' ' ')  # the list the benches build from
 yosys -q -l "$OUT/yosys.log" -p "
     read_verilog $SOURCES top.v;
-    chparam -set N_CHANNELS $N top;
+    chparam -set N_CHANNELS $N -set BUILD_ID 32'h$BUILD_ID top;
     $PARAMS
     synth_nexus -top top -json $OUT/top.json"
 
@@ -63,6 +73,7 @@ python3 report.py "$OUT" "$N" $KIND > "$OUT/report.txt"
 prjoxide pack --compress "$OUT/top.fasm" "$OUT/top.bit"
 {
     echo "source $(git describe --always --dirty --tags 2>/dev/null || echo unknown)"
+    echo "build id 0x$BUILD_ID"
     echo "top.bit sha256 $(sha256sum "$OUT/top.bit" | cut -d' ' -f1)"
     echo "tools $(yosys -V | cut -d' ' -f1-2), $(nextpnr-nexus --version 2>&1 |
         sed -n 's/.*(Version \(.*\))/\1/p'), $(prjoxide --version)"

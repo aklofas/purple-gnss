@@ -80,6 +80,7 @@ CASES = [
     "event_stamp_counts_samples_not_clocks",
     "link_status_reads_the_slave_counters",
     "version_and_build_words",
+    "build_id_reads_what_the_build_was_given",
     "dump_block_unused_offsets_read_the_tail",
     "measurement_block_at_0x30",
     *LENGTH_CASES,
@@ -126,6 +127,12 @@ BUILDS = {
     "n2": ("rx_core", {"N_CHANNELS": 2}, CASES),  # the board's playback RAM depth
     "small": ("rx_core", {"N_CHANNELS": 2, **SMALL}, SMALL_CASES),
     "n3": ("rx_core", {"N_CHANNELS": 3}, N3_CASES),
+    # a build that was given its identity word
+    "id": (
+        "rx_core",
+        {"N_CHANNELS": 1, **SMALL, "BUILD_ID": 0x1234_5671},
+        ["build_id_reads_what_the_build_was_given"],
+    ),
     "n12": ("rx_core", {"N_CHANNELS": 12}, ["last_channel_tracks_like_the_first"]),
     # the last slot of the map's first half: channel 15 is decoded and read back
     "n16": ("rx_core", {"N_CHANNELS": 16}, ALL_SLOTS),

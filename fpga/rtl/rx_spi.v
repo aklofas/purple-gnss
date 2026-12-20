@@ -7,7 +7,8 @@ module rx_spi #(
     parameter CODE_LEN   = 10230,
     parameter ACC_W      = 25,
     parameter PB_DEPTH   = 147456,
-    parameter DATA_CODE  = 1
+    parameter DATA_CODE  = 1,
+    parameter [31:0] BUILD_ID = 32'd0
 ) (
     input  wire       clk,
     input  wire       rst,
@@ -41,7 +42,7 @@ module rx_spi #(
 
     rx_core #(
         .N_CHANNELS(N_CHANNELS), .CODE_LEN(CODE_LEN), .ACC_W(ACC_W), .PB_DEPTH(PB_DEPTH),
-        .DATA_CODE(DATA_CODE)
+        .DATA_CODE(DATA_CODE), .BUILD_ID(BUILD_ID)
     ) core (
         .clk(clk), .rst(rst),
         .pin_valid(pin_valid), .pin_sample0(pin_sample0), .pin_sample1(pin_sample1),
