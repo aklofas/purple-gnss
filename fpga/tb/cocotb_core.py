@@ -10,20 +10,26 @@ import cocotb
 import numpy as np
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge, Timer
+from pyrx.acquisition import acquire_l1ca, acquire_signal
 from pyrx.codes import CA_CHIP_RATE, gps_ca
+from pyrx.samples import read_samples
 from pyrx.signals import L1_FREQ
-from pyrx.signalspec import L5
+from pyrx.signalspec import E5A, L5
 from pyrx.synth import synth_l1ca
 
 from fpgamodel import regmap as R
 from fpgamodel.channel import Channel, Measurement, code_step, nco_step, synthetic_pilot_codes
 from fpgamodel.compare import start_phase
-from fpgamodel.quantize import code_bits, pack_words, to_sign_mag
+from fpgamodel.quantize import code_bits, pack_words, to_iq_sign, to_sign_mag
 from tb.support import (
     CA_LEN,
     CLK_NS,
+    PILOT_RECORDING,
+    RECORDING,
     BusDriver,
     assert_dumps_equal,
+    captures_dir,
+    channel_steps,
     collect_dumps,
     configure_channel,
     data_words_of,
@@ -42,6 +48,7 @@ from tb.support import (
 )
 
 FS, F_IF = 8e6, 2e6
+REC_FS, REC_IF = 24e6, 6e6  # the recordings' rate and the L1 one's IF
 N_CHANNELS = 2
 PB_DEPTH = 147_456
 PRN = 7
@@ -1652,44 +1659,57 @@ async def collect_dumps_and_latches(bus, n_channels: int) -> tuple[list, list]:
     raise AssertionError("playback not done and served")
 
 
-async def two_bands(dut, l1_input: int) -> None:
-    """The C/A channel (slot 0) on input `l1_input` and the L5 channel (slot 1) on the other,
-    each stream in its input's memory: every dump and every latch is the model's."""
+async def track_on_inputs(dut, setups, streams, fmt: int, period: int) -> None:
+    """Slot k set up as `setups[k]`: (input, code words, data code words, steps, phase words,
+    code length or None for the memory's); `streams[i]` in input i's playback memory; `fmt`
+    the INPUT_FMT word; a strobe every `period` samples; one start. Every dump and every latch
+    of every slot is the model's on its input's samples."""
     bus = await start(dut)
     assert build_of(dut) == (10230, 8)
-    l5_input = 1 - l1_input
-    l1_codes, l5_codes = two_band_streams()
-    ca, ca_data, l1_steps, l1_phase = l1_setup(dut)
-    pilot, data, l5_steps = l5_setup()
-    await program_channel(
-        bus, 0, ca, l1_steps, data_words=ca_data, phase=l1_phase, code_len=CA_LEN, input=l1_input
-    )
-    await program_channel(bus, 1, pilot, l5_steps, data_words=data, input=l5_input)
-    await load_playback(bus, l1_codes, input=l1_input)
-    await load_playback(bus, l5_codes, input=l5_input)
-    await bus.write(R.INPUT_FMT, 1 << l5_input)
-    await bus.write(R.MEAS_PERIOD, STROBE_EVERY)
+    n = len(streams[0])
+    assert len(streams[1]) == n
+    for k, (input_, code, data, steps_, phase, length) in enumerate(setups):
+        await program_channel(
+            bus, k, code, steps_, data_words=data, phase=phase, code_len=length, input=input_
+        )
+    for input_, codes in enumerate(streams):
+        await load_playback(bus, codes, input=input_)
+    await bus.write(R.INPUT_FMT, fmt)
+    await bus.write(R.MEAS_PERIOD, period)
     # bit 3 was the one sample format of map 0x0400: set here, it changes nothing
     await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK | (1 << 3))
-    await start_playback(bus, N2)  # one start for both memories
-    dumps, latches = await collect_dumps_and_latches(bus, 2)
+    await start_playback(bus, n)  # one start for both memories
+    dumps, latches = await collect_dumps_and_latches(bus, len(setups))
 
-    strobes = range(STROBE_EVERY, N2, STROBE_EVERY)
-    m1 = Channel(ca, code_len=CA_LEN, data_bits=ca_data)
-    m1.set_steps(*l1_steps)
-    m1.set_phase(*l1_phase)
-    m5 = Channel(pilot, code_len=10230, data_bits=data)
-    m5.sample_iq = True
-    m5.set_steps(*l5_steps)
-    m1.enabled = m5.enabled = True
-    for k, (m, codes) in enumerate(((m1, l1_codes), (m5, l5_codes))):
-        expected, latched = run_with_latches(m, codes, strobes)
-        assert len(expected) >= 5 and len(latched) == 7
+    strobes = range(period, n, period)
+    for k, (input_, code, data, steps_, phase, length) in enumerate(setups):
+        m = Channel(code, code_len=length or 10230, data_bits=data)
+        m.sample_iq = bool((fmt >> input_) & 1)
+        m.set_steps(*steps_)
+        m.set_phase(*phase)
+        m.enabled = True
+        expected, latched = run_with_latches(m, streams[input_], strobes)
+        assert len(expected) >= 5 and len(latched) == len(strobes) >= 6
         assert_dumps_equal(dumps[k], expected, ignore_sample=True)
         assert latches[k] == latched, k
         assert [x.sample for x in latched] == list(strobes)
         assert await bus.read(R.ch(k, R.DUMP_MISSED)) == 0
-    assert await bus.read(R.SAMPLE_CNT_LO) == N2
+    assert await bus.read(R.SAMPLE_CNT_LO) == n
+
+
+async def two_bands(dut, l1_input: int) -> None:
+    """The synthetic C/A channel (slot 0) on input `l1_input` and the L5 channel (slot 1) on
+    the other, each stream in its input's memory."""
+    ca, ca_data, l1_steps, l1_phase = l1_setup(dut)
+    pilot, data, l5_steps = l5_setup()
+    setups = [
+        (l1_input, ca, ca_data, l1_steps, l1_phase, CA_LEN),
+        (1 - l1_input, pilot, data, l5_steps, (0, 0, 0), None),
+    ]
+    streams = list(two_band_streams())
+    if l1_input:
+        streams.reverse()
+    await track_on_inputs(dut, setups, streams, 1 << (1 - l1_input), STROBE_EVERY)
 
 
 @cocotb.test()
@@ -1814,3 +1834,45 @@ async def pin_samples_are_registered_once(dut):
         assert len(expected) == 3
         assert_dumps_equal(dumps[k], expected, ignore_sample=True)
         assert await bus.read(R.ch(k, R.DUMP_MISSED)) == 0
+
+
+# ---- the L1 recording and the L5 band recording through one image ------------------------
+REC_PRN = 18  # GPS PRN 18 is in both recordings, on L1 C/A and on L5
+REC_PILOTS = ((L5, 18), (E5A, 8))
+
+
+async def recordings(dut, l1_input: int) -> None:
+    """The first PB_DEPTH samples of the two recordings, the L1 one (2-bit real) on input
+    `l1_input` and the L5 band one (1-bit I/Q of pyrx's samples) on the other: GPS PRN 18
+    C/A in slot 0, GPS L5 PRN 18 and Galileo E5a PRN 8 in slots 1 and 2, each placed by
+    pyrx's acquisition on the first 20 ms."""
+    fs, f_if = REC_FS, REC_IF
+    x1 = read_samples(captures_dir() / RECORDING, fs, iq=False, duration=0.020).real
+    x5 = read_samples(captures_dir(PILOT_RECORDING) / PILOT_RECORDING, fs, iq=True, duration=0.020)
+    acq = acquire_l1ca(x1, fs, f_if, REC_PRN)
+    assert acq.detected
+    chip_q, frac = start_phase(acq.code_offset, CA_CHIP_RATE * (1 + acq.doppler / L1_FREQ))
+    ca, ca_data = code_bits(gps_ca(REC_PRN)), data_words_of(dut, REC_PRN)
+    setups = [(l1_input, ca, ca_data, channel_steps(acq.doppler, fs, f_if), (0, frac, chip_q), CA_LEN)]
+    for spec, prn in REC_PILOTS:
+        acq = acquire_signal(x5, fs, 0.0, spec, prn)
+        assert acq.detected
+        rate = spec.chip_rate * (1 + acq.doppler / spec.carrier)
+        chip_q, frac = start_phase(acq.code_offset, rate, spec.code_length)
+        steps_ = nco_step(acq.doppler, fs), code_step(rate, fs)
+        codes_ = code_bits(spec.code(prn)), code_bits(spec.data_code(prn))
+        setups.append((1 - l1_input, *codes_, steps_, (0, frac, chip_q), None))
+    streams = [to_sign_mag(x1[:PB_DEPTH]), to_iq_sign(x5[:PB_DEPTH])]
+    if l1_input:
+        streams.reverse()
+    await track_on_inputs(dut, setups, streams, 1 << (1 - l1_input), 24_000)
+
+
+@cocotb.test()
+async def recording_l1_on_input_0_l5_and_e5a_on_input_1(dut):
+    await recordings(dut, l1_input=0)
+
+
+@cocotb.test()
+async def recording_inputs_exchanged(dut):
+    await recordings(dut, l1_input=1)
