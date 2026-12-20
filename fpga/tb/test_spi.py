@@ -1,6 +1,6 @@
 import pytest
 
-from tb.conftest import RTL, build, needs_captures, run_cocotb
+from tb.conftest import PILOT, needs_captures, run_scheduled, schedule
 
 CASES = [
     "read_id_and_version",
@@ -42,28 +42,13 @@ CASES = [
     pytest.param("board_sequence_over_spi_recording", marks=needs_captures),
 ]
 
-
-SOURCES = ("channel.v", "ch_slot.v", "playback.v", "event_stamp.v", "rx_core.v", "cdc_fifo.v", "spi_slave.v", "rx_spi.v")
-
-
-@pytest.fixture(scope="module")
-def spi_build():
-    return build(
-        "rx_spi",
-        [RTL / name for name in SOURCES],
-        {"N_CHANNELS": 1},
-    )
+# build name: (top level, parameters, cases)
+BUILDS = {
+    "n1": ("rx_spi", {"N_CHANNELS": 1}, CASES),
+    "pilot": ("rx_spi", {"N_CHANNELS": 1, **PILOT}, ["pilot_dump_read_on_four_lanes_and_on_one"]),
+}
 
 
-@pytest.mark.parametrize("case", CASES)
-def test_spi(spi_build, case):
-    run_cocotb(spi_build, "rx_spi", "tb.cocotb_spi", case)
-
-
-def test_spi_pilot_build():
-    runner = build(
-        "rx_spi",
-        [RTL / name for name in SOURCES],
-        {"N_CHANNELS": 1, "CODE_LEN": 10230, "DATA_CODE": 1},
-    )
-    run_cocotb(runner, "rx_spi", "tb.cocotb_spi", "pilot_dump_read_on_four_lanes_and_on_one")
+@pytest.mark.parametrize(("build", "case"), schedule(BUILDS))
+def test_spi(build, case):
+    run_scheduled(BUILDS, "tb.cocotb_spi", build, case)

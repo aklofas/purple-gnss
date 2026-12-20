@@ -1,6 +1,6 @@
 import pytest
 
-from tb.conftest import RTL, TB, build, needs_captures, needs_pilot_captures, run_cocotb
+from tb.conftest import PILOT, TB, needs_captures, needs_pilot_captures, run_scheduled, schedule
 
 HIGH_CODE_RATE = [
     "code_step_just_under_one_chip_per_sample",
@@ -45,35 +45,19 @@ PILOT_CASES = [
 ]
 
 
-@pytest.fixture(scope="module")
-def channel_build():
-    return build("tb_channel", [RTL / "channel.v", TB / "tb_channel.v"])
+# build name: (top level, parameters, cases)
+BUILDS = {
+    "l1": ("tb_channel", {}, CASES),
+    "pilot": ("tb_channel", PILOT, PILOT_CASES),
+    "acc20": ("tb_channel", {"ACC_W": 20}, ["accumulator_wrap"]),
+    "len1024": (
+        "tb_channel",
+        {"CODE_LEN": 1024},
+        ["code_len_1024_dumps", "random_code_high_rate_half_chip_1024", *HIGH_CODE_RATE],
+    ),
+}
 
 
-@pytest.fixture(scope="module")
-def pilot_channel_build():
-    parameters = {"CODE_LEN": 10230, "DATA_CODE": 1}
-    return build("tb_channel", [RTL / "channel.v", TB / "tb_channel.v"], parameters)
-
-
-@pytest.mark.parametrize("case", CASES)
-def test_channel(channel_build, case):
-    run_cocotb(channel_build, "tb_channel", "tb.cocotb_channel", case)
-
-
-@pytest.mark.parametrize("case", PILOT_CASES)
-def test_pilot_channel(pilot_channel_build, case):
-    run_cocotb(pilot_channel_build, "tb_channel", "tb.cocotb_channel", case)
-
-
-def test_channel_20_bit_accumulators_wrap():
-    runner = build("tb_channel", [RTL / "channel.v", TB / "tb_channel.v"], {"ACC_W": 20})
-    run_cocotb(runner, "tb_channel", "tb.cocotb_channel", "accumulator_wrap")
-
-
-@pytest.mark.parametrize(
-    "case", ["code_len_1024_dumps", "random_code_high_rate_half_chip_1024", *HIGH_CODE_RATE]
-)
-def test_channel_code_len_1024(case):
-    runner = build("tb_channel", [RTL / "channel.v", TB / "tb_channel.v"], {"CODE_LEN": 1024})
-    run_cocotb(runner, "tb_channel", "tb.cocotb_channel", case)
+@pytest.mark.parametrize(("build", "case"), schedule(BUILDS))
+def test_channel(build, case):
+    run_scheduled(BUILDS, "tb.cocotb_channel", build, case, (TB / "tb_channel.v",))
