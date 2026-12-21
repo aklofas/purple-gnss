@@ -131,8 +131,17 @@ nanosecond pulses on chip select at the FPGA, more with a single ground wire and
 pins at their fastest drive setting; the slave ignores pulses shorter than a fabric clock, and
 with it the sequence below ran clean at every rate tried (4.27 to 21.3 MHz, and 32 MHz
 sampled late, with the builds of register map 0x0400), on two ground wires and on one, at
-the fastest drive setting. A moderate drive setting on the MCU's
-data pins is still the better choice for this link. The slave releases every lane
+the fastest drive setting. A later run on one ground wire did not repeat that: at the
+fastest setting, on four lanes at 16 and 21.3 MHz, the slave received one clock edge too many
+in some write frames of 256 words. The checked frame's CRC-16 failed on each such frame and
+`LINK_STATUS2` counted it; the builds of map 0x0400 returned wrong sums at 16 MHz in the same
+run with `LINK_STATUS` zero. With the four data pins at medium speed (`OSPEEDR` 01; the clock
+and chip select pins still at the fastest) the builds with the checked frame ran clean at
+every rate in that run, and the builds of map 0x0400 at 16 MHz. At the fastest setting the
+second ground wire did the same: with it in, the playback passed more than 160 times at 21.3 MHz
+and more than 60 times at 16 MHz without a counted frame, where minutes before, on one wire, none of ten
+passes at either rate was clean, and the builds of map 0x0400 passed 20 of 20 at 16 MHz.
+Use both: two ground wires, and medium speed on the MCU's data pins. The slave releases every lane
 when it is not sending read data, so no read returns a driven idle level: from an FPGA that is
 not configured a one-lane read returns zeros (the device keeps weak pull-downs on its pins
 then, as the loaded design does on the lanes), and a four-lane read by the OCTOSPI at
@@ -273,6 +282,10 @@ What has run on a board: with the builds of register map 0x0400, whose channels 
 kind per build, these steps returned the model's sums in every dump, six from the L1 C/A
 builds and eight from the one-channel build with a GPS L5 signal of the recording and from
 the first and last channel of the eight-channel build with a GPS L5 and a Galileo E5a
-signal. Those builds spoke the frame before this one, without a count or a CRC. No build of
-register map 0x0500 has been loaded on a board, with either frame: for these builds, and
-for the checked frame, the sequence has run in simulation only.
+signal. Those builds spoke the frame before this one, without a count or a CRC. With the
+builds of register map 0x0500 and the checked frame, the L1 C/A steps returned the model's
+sums from a one-channel build and from the first and last channel of a ten-channel build,
+and the two bands at once (an L1 C/A channel on input 0 and a pilot channel with a GPS L5
+signal of the recording on input 1, on the first and last slot of the ten-channel build and
+with the slots swapped) the model's sums from both channels. A Galileo E5a signal has run
+with these builds in simulation only.
