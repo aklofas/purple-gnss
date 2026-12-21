@@ -39,6 +39,7 @@ CASES = [
     "read_against_silent_lanes_fails_the_check",
     "read_underrun_is_counted_and_realigns",
     "read_cut_short_after_the_header_leaves_the_next_read_clean",
+    "read_in_a_fabric_stall_at_a_frame_end_is_marked",
     "cs_glitch_right_after_the_frame_start_does_not_end_it",
     "cs_glitches_inside_a_frame_do_not_end_it",
     "cs_glitches_on_consecutive_fabric_edges_do_not_end_a_frame",

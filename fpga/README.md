@@ -533,8 +533,7 @@ ones. A byte that must be the complement of the byte before it cannot come from 
 hold still.
 
 The CRC-16 is of the words as the slave sent them: it covers the link, not the fetch behind
-it ([Frame spacing](#frame-spacing) has the one known case, which takes a stopped fabric
-clock).
+it.
 
 ### Writes
 
@@ -555,16 +554,17 @@ that fails has written its earlier words as the wire carried them. For a master:
   were written, and the index moved with them.
 - A write has no reply, so read the link's counters around the writes that matter.
   `LINK_STATUS2` counts the write frames whose last word did not land: a CRC-16 that did
-  not match, a frame that ended before its CRC-16 was complete, a word that found no room
-  on its way to the fabric side. Bits 15:0 and 23:16 of `LINK_STATUS` count the frames,
+  not match, a frame that ended after its header and before its CRC-16 was complete, a word
+  that found no room on its way to the fabric side. Bits 15:0 and 23:16 of `LINK_STATUS` count the frames,
   writes among them, that were rejected by their header or lost a request; a write whose
   header was rejected or found no room is counted there only. When any of the three counts
   has changed over a round of writes, repeat the round's writes. The counts do not say which
   frame it was, and they do not need to: every write of a service round can be repeated, a
   step update as its one frame and an acknowledgment by its count.
 
-Two kinds of write are lost without a count: one that follows another frame without a
-frame end between them ([Frame spacing](#frame-spacing)), and one sent during a hard reset
+Three kinds of write are lost without a count: one whose frame ends inside its header,
+one that follows another frame without a frame end between them
+([Frame spacing](#frame-spacing)), and one sent during a hard reset
 ([Readiness](#readiness)).
 
 ### The two CRCs
@@ -623,11 +623,13 @@ of SCK. What a shorter gap does is undefined, and nothing counts it. With the lo
   its lanes again as soon as CS is low, all four after a four-lane read, while the master
   sends its next header on them.
 - From three edges on, the next frame is a frame of its own as long as the fabric clock runs.
-  If the fabric clock stops between the third edge and the fourth and starts again only
-  after the next frame's header, a read that was cut short before its first word can leave
-  that word behind: the next read then returns it in place of its own first word, in some
-  runs under a CRC-16 and a closing byte that pass, since the slave's CRC is of the words it
-  sent.
+  If the fabric clock stops between the third edge and the fourth, the queue of read words
+  is cleared on the slave's side and not on the fabric's, and it can show words of the read
+  before, whether that read was whole or cut short. The slave does not send them:
+  a read that finds a word waiting when its header ends is answered as an underrun, with
+  zeros and the complemented CRC-16, and counted as one. When the clock is back inside the
+  read's header the read is answered as usual, unless it came back in the header's last
+  clocks, when the read is still marked.
 - No frame ends while the fabric clock is stopped: the first frame of the stall is taken, as
   far as the queue to the fabric side holds it, and what is sent after it is ignored like
   the frame after a short gap.
