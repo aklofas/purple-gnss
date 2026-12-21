@@ -52,21 +52,22 @@
 // at most two fabric clock edges in the gap no frame end is seen, and a frame that has had
 // its words ignores the next frame's clocks (one cut short takes them for its own: a write
 // as data; a read drives its lanes again as soon as CS is low, all four after a four-lane
-// read, against the master's next header); from three edges on the next frame is its own,
-// unless the fabric clock stops between the third and the fourth and starts again only
-// after the next frame's header, when a read cut short before its first word can leave
-// that word for the next read, under a CRC-16 of what was sent. For as long as the fabric
-// clock does not run, no frame end is seen at all. SCK edges between the CS rise and the
-// third edge still clock the frame: a partial word is dropped only if SCK is idle.
+// read, against the master's next header); from three edges on the next frame is its own.
+// If the fabric clock stops between the third and the fourth, the response FIFO is cleared
+// on this side only and shows words of the read before: a read that finds one waiting when
+// its header ends is answered as an underrun. For as long as the fabric clock does not
+// run, no frame end is seen at all. SCK edges between the CS rise and the third edge still
+// clock the frame: a partial word is dropped only if SCK is idle.
 //
 // The pulse tolerance is for the framing only: CS releases the lanes for a pulse's length,
 // so read data sampled under one is not the slave's, and nothing counts it.
 //
 // wr_failed counts the write frames whose last word did not reach the bus: a CRC-16 that
-// did not match, a frame that ended before its CRC-16 was complete, a word that found the
-// request FIFO full. The fabric side counts it, from the count in the header: a write frame
-// that is followed by a frame end, or by the next header, with words still owed. A write
-// whose header itself found the FIFO full is not seen there, and is an overrun only.
+// did not match, a frame that ended after its header and before its CRC-16 was complete, a
+// word that found the request FIFO full. The fabric side counts it, from the count in the
+// header: a write frame that is followed by a frame end, or by the next header, with words
+// still owed. A write whose header itself found the FIFO full is not seen there, and is an
+// overrun only.
 //
 // bad_frames, overruns, underruns and wr_failed count frames modulo their widths, so that
 // two reads can be compared for as long as the core runs; clr zeroes them. An overrun
@@ -147,6 +148,9 @@ module spi_slave (
     // path from the pin to the request FIFO is one comparison
     wire        chk_good  = chk_ok && (io_i[0] == crc8[7]);
     wire        hdr_bad   = sig_bad || (hdr_done && !chk_good);
+    // a read that finds a word waiting when its header ends: the fabric side missed the
+    // frame end before it (its clock stood). The read is answered as an underrun
+    wire        stale     = hdr_done && chk_good && c_read && !resp_empty;
     wire        frame_last = words_left == 8'd0;
     wire        wr_word   = (phase == P_WRITE) && word_last;
     wire        rd_end    = (phase == P_READ) && word_last && frame_last;
@@ -209,6 +213,9 @@ module spi_slave (
                         phase      <= !chk_good ? P_IGNORE : c_read ? P_DUMMY : P_WRITE;
                         cnt        <= 6'd0;
                         words_left <= sh[14:7] - 8'd1;
+                        // no word of this frame can be waiting yet: its request leaves
+                        // on this edge. One that is there is an earlier read's
+                        if (stale) starved <= 1'b1;
                     end
                 end
                 P_WRITE: begin
@@ -290,7 +297,7 @@ module spi_slave (
             if (req_we && req_full) begin
                 ovr_bin <= ovr_next; ovr_gray <= (ovr_next >> 1) ^ ovr_next;
             end
-            if (rd_pop && resp_empty && !starved) begin
+            if ((rd_pop && resp_empty && !starved) || stale) begin
                 und_bin <= und_next; und_gray <= (und_next >> 1) ^ und_next;
             end
         end

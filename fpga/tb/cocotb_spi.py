@@ -943,6 +943,72 @@ async def read_cut_short_after_the_header_leaves_the_next_read_clean(dut):
     assert await link_status(spi) == (0, 0, 0)
 
 
+@cocotb.test()
+async def read_in_a_fabric_stall_at_a_frame_end_is_marked(dut):
+    # the fabric clock stops right after the third edge of a frame end: the slave's side of
+    # the response queue has been cleared and the fabric side has not, so the queue shows
+    # words of the read before, whole or cut short. A read sent while the clock stands must
+    # not return them as its own: it is answered right when the clock is back inside its
+    # header, marked as an underrun when the clock is back after its dummy clocks, and one
+    # or the other when the clock is back in between
+    spi = await start(dut)
+    await spi.write(R.MEAS_PERIOD, 0x0BADF00D)
+    marked = 0
+    for quad in (False, True):
+        m = SpiMaster(dut, RATED_NS, quad)
+        word = 8 if quad else 32  # clocks
+        # the read before: its words, and the clocks sent after its header (None: all of it)
+        for n1, cut in ((1, None), (2, None), (3, None), (1, 0), (1, 6), (4, 8 + word),
+                        (8, 8 + 3 * word)):
+            for run in range(12):
+                n2, back = 1 + run % 2, ("header", "dummy", "late")[run // 2 % 3]
+                head = m.head(False, R.MEAS_PERIOD, n1, increment=False)
+                if cut is None:
+                    got = await m.transfer(head, n_in=4 * n1 + 3, quad=quad, dummy=8, end=False)
+                    assert frame.check_read(head, got) == [0x0BADF00D] * n1
+                else:
+                    await m.transfer(head, end=False)
+                    for _ in range(cut):  # the slave may drive: sampled by nobody
+                        await Timer(m.half_ns, unit="ns")
+                        dut.spi_sck.value = 1
+                        await Timer(m.half_ns, unit="ns")
+                        dut.spi_sck.value = 0
+                await Timer(random.randint(1, 12000), unit="ps")
+                dut.spi_cs_n.value = 1
+                m._open = False
+                for _ in range(3):
+                    await RisingEdge(dut.clk)
+                await Timer(1, unit="ns")
+                spi.fabric.cancel()
+                await Timer(50, unit="ns")
+                frame_ns = (48 + n2 * word + 3 * word // 4) * RATED_NS
+                back_ns = {"header": random.randint(15, int(40 * RATED_NS) - 30),
+                           "dummy": random.randint(int(40 * RATED_NS) - 30, int(46 * RATED_NS)),
+                           "late": random.randint(int(46 * RATED_NS), int(frame_ns) + 100)}[back]
+
+                async def restart(after_ns=back_ns):
+                    await Timer(after_ns, unit="ns")
+                    spi.fabric = fabric_clock(dut)
+
+                cocotb.start_soon(restart())
+                head = m.head(False, R.ID, n2)
+                got = await m.transfer(head, n_in=4 * n2 + 3, quad=quad, dummy=8)
+                where = (quad, n1, cut, n2, back, back_ns)
+                try:
+                    words = frame.check_read(head, got)
+                except frame.FrameError:
+                    marked += 1
+                    assert got[:4 * n2] == bytes(4 * n2), where  # an underrun's zeros
+                else:
+                    assert words == [R.ID_VALUE, R.VERSION_ALL][:n2], where
+                    assert back != "late", where
+                await Timer(int(frame_ns) + 200, unit="ns")
+                await ClockCycles(dut.clk, 30)
+                assert await spi.read(R.ID) == R.ID_VALUE, where
+    assert marked >= 2 * 7 * 4  # every read the clock came back too late for
+    assert await link_status(spi) == (0, 0, marked % 256)
+
+
 async def word_in(master: SpiMaster, quad: bool) -> tuple[int, bool]:
     """A read word as the pins carry it, and whether the slave drove the lanes at every
     sample of it: under a pulse on chip select it lets go, and the word is not read data."""
