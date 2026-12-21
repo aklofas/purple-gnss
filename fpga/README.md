@@ -667,9 +667,22 @@ on four lanes at the same rates and on one lane at 4.27 and 21.3 MHz, the first 
 channel of an eight-channel build on four lanes at 21.3 MHz and at 32 MHz sampled late, and
 those two channels at 21.3 MHz with a Galileo E5a signal as well. Those runs were of the
 builds with register map 0x0400, which had one kind of channel per build, and of the frame
-before this one, without a count or a CRC; the builds of map 0x0500 and the checked frame
-have run in simulation only. The pin timing that follows was measured on the
-slave of map 0x0300. Read data changed 14 to 18 ns after the falling edge of SCK, measured at the master's
+before this one, without a count or a CRC. The builds of map 0x0500 with the checked frame
+ran the sequence as well: one channel returned the model's dumps on one lane and on four at
+the same four rates, and the first and last channel of a ten-channel build on four lanes at
+those rates and on one lane at 21.3 MHz. With an L1 C/A channel on one sample input and a
+pilot channel on the other in one playback, on the first and last slot of that build, both
+returned the model's sums from the L1 and the GPS L5 samples on four lanes at the four rates
+and on one lane at 4.27 and 21.3 MHz (the Galileo E5a signal was not run). Both link counter
+words stayed zero and no read failed its check. Frames a healthy master never sends were
+counted as the register table says and wrote nothing, on one lane and on four at 4.27 and
+21.3 MHz: a wrong check byte on a write and on a read and a write in the frame format before
+this one in `LINK_STATUS` bits 15:0, a wrong CRC-16 on a write and a write that ended inside
+its CRC-16 in `LINK_STATUS2`. That run had the MCU's data pins at medium speed; at their
+fastest setting, on one ground wire, some 256-word write frames on four lanes at 16 and
+21.3 MHz reached the slave with one clock edge too many and were counted in `LINK_STATUS2`
+([Wiring to the Nucleo](targets/evn/README.md#wiring-to-the-nucleo)). The pin timing that
+follows was measured on the slave of map 0x0300. Read data changed 14 to 18 ns after the falling edge of SCK, measured at the master's
 end of the wires, so a master that samples on the next rising edge needs SCK low for that long
 plus its own setup time: above about 20 MHz, sample half a clock late (the OCTOSPI's SSHIFT).
 
@@ -677,8 +690,8 @@ The shape (command, address, count and check byte, dummy cycles, data) is the ST
 OCTOSPI's indirect mode: instruction 8 bits on one line, then the word address, the count and
 the check byte as one address of 32 bits on one line (the peripheral sends an address high
 byte first, so AR = address << 16 | count << 8 | check byte; an address of 16 bits and two
-alternate bytes would be the same frame if ABR's high byte goes out first, which the
-reference manual does not say), 8 dummy cycles on reads and 0
+alternate bytes are the same frame, since ABR's high byte goes out first: the reference
+manual does not say so, the board run showed it), 8 dummy cycles on reads and 0
 on writes, data on one line or four with the CRC-16 and the closing byte as part of it: DLR =
 4n + 2 for a read of n words (4n + 3 bytes) and 4n + 1 for a write (4n + 2 bytes), CKMODE 0,
 DLYBYP 1, SSHIFT as above, CSHT long enough for the gap between frames (NCS stays high for CSHT + 1 clock cycles:
