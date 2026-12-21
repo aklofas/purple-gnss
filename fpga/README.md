@@ -26,9 +26,10 @@ cells as nextpnr counts them, each a LUT4 site, and 84 EBR):
 
 | Channels | LUT4 | FF | EBR | fmax, fabric clock | fmax, SCK | Bitstream (compressed) |
 |---|---|---|---|---|---|---|
-| 1 (`build.sh`) | 4,210 | 2,178 | 38 | 123.1 MHz | 263.3 MHz | 339 KB |
-| 11 (`build.sh 11`) | 21,201 | 12,908 | 58 | 83.1 MHz | 164.5 MHz | 693 KB |
-| 12 with 1,023-chip code memories and no data code (`build.sh 12 ca`) | 19,612 | 12,488 | 48 | 77.2 MHz | 237.2 MHz | 660 KB |
+| 1 (`build.sh`) | 4,399 | 2,240 | 38 | 124.5 MHz | 200.6 MHz | 342 KB |
+| 10 (`build.sh 10`) | 19,612 | 11,897 | 56 | 84.0 MHz | 179.9 MHz | 658 KB |
+| 11 (`build.sh 11`) | 21,931 | 12,970 | 58 | 77.5 MHz | 183.1 MHz | 707 KB |
+| 12 with 1,023-chip code memories and no data code (`build.sh 12 ca`) | 19,977 | 12,550 | 48 | 84.3 MHz | 166.2 MHz | 659 KB |
 
 The LUT4 column is nextpnr's count of logic cells in use, carry and wide-function cells
 included, the unit of the device's 32,256. The SCK column is its figure for the paths inside
@@ -37,23 +38,25 @@ at the master. LUT4 counts move by a few percent from one version of the tools t
 and with an unrelated small change (each build's `report.txt` names the versions); the
 flip-flop and EBR counts do not.
 
-Eleven channels are what the device takes with this toolchain. The count stated is the
+Ten channels are what the device takes with this toolchain. The count stated is the
 largest that places and routes from three placement seeds (`SEED=1`, `2`, `3`) with the
 fabric clock at least 20 % above its 40.1 MHz constraint and the SCK domain at least 20 %
-above its 25 MHz. Eleven channels fill 66 % of the logic cells and route from all three
-in five to seven minutes, at 76.0 to 83.1 MHz and 154.3 to 164.5 MHz. Twelve
-(22,782 cells, 71 %) were tried from six seeds and route from two, seeds 2 and 3, at 62.6
-and 69.1 MHz. From seeds 1, 4, 5 and 6 the router was stopped after 45 minutes: at its best
-it still had 181 overused wires from seed 6 (459 iterations), 191 from seed 1 (418), 1,287
-from seed 5 and 4,878 from seed 4. Thirteen (25,015 cells, 78 %) did not route from any of
-seeds 1 to 3 in 45 minutes. A build that routes from one seed is a valid image, so a
-twelve-channel one can be had by trying seeds, two in six here; it is not a count to plan on.
+above its 25 MHz. Ten channels fill 61 % of the logic cells and route from all three
+in six to seven minutes, at 84.0 to 96.6 MHz and 170.2 to 179.9 MHz. Eleven
+(21,931 cells, 68 %) were tried from six seeds and route from five, in five to eleven
+minutes, at 68.4 to 84.4 MHz and 179.1 to 216.2 MHz. From seed 2 the router was stopped
+after 45 minutes and 1,117 iterations: at its best it had 6 overused wires left (iteration
+849), and 251 when it was stopped. Twelve (23,889 cells, 74 %) did not route from any of
+seeds 1 to 6 in 45 minutes (at best 168 overused wires, from seed 2), nor thirteen (24,990
+cells, 77 %) from seeds 1 to 3 (at best 884). A build that routes from one seed is a valid
+image, so an eleven-channel one can be had by trying seeds, five in six here; a count that
+fails one seed of the first three is not the count stated.
 
 Each of the two playback RAMs takes 18 EBR: a 32-bit word only fits the block's 512 × 36 geometry,
 so 9,216 words need 18 blocks (packing 18 samples into 36-bit words would hold 165,888 samples
 in the same 18 blocks; 16 blocks hold 131,072 samples as 32-bit words). A channel adds about
-1,700 LUT4, 1,073 flip-flops and two EBR, one per code memory ((11 channels − 1
-channel) / 10). In a synthesis that keeps the modules apart, with a carry or wide-function
+1,700 LUT4, 1,073 flip-flops and two EBR, one per code memory ((10 channels − 1
+channel) / 9). In a synthesis that keeps the modules apart, with a carry or wide-function
 cell counted as two logic cells, three fifths of a channel's logic and 792 of its
 flip-flops are the correlator (`rtl/channel.v`: the NCOs, the code lookup, the eight
 accumulators, their holding registers and the measurement latch), and two fifths and 281
@@ -66,7 +69,7 @@ would find the other two where the run left them; one that writes all three, as
 [Phase words](#phase-words) asks, would see no difference. That is the remaining trim
 when the channel count matters. With 1,023-chip code memories and no data code
 (`build.sh 12 ca`) a channel has one EBR and six sums, and twelve route from seed 1, the
-only one tried, with the fabric clock at 77.2 MHz.
+only one tried, with the fabric clock at 84.3 MHz.
 The fabric clock on the EVN is 37.5 MHz; the target design's is 38.4 MHz. The SPI slave's frame
 logic is a second clock domain, clocked by SCK and constrained at its rated 25 MHz.
 
@@ -235,8 +238,10 @@ toolchain ([Boards](#boards)).
 `rx_core` exposes everything on a 16-bit word-address, 32-bit data bus (`fpgamodel.regmap`
 holds the same constants). A write lands on the clock where `bus_we` is high; a read returns
 its word the clock after `bus_re`. Unmapped addresses read zero and ignore writes. Reads have
-no side effects: the SPI slave fetches up to three words past every read, so no register
-snapshots, latches or clears on a read; anything that needs a snapshot takes it on a write.
+no side effects: the SPI slave fetches a read frame's words ahead of sending them, whether or
+not the master goes on to clock them out, and a master repeats a read whose check failed, so
+no register snapshots, latches or clears on a read; anything that needs a snapshot takes it on
+a write.
 
 Global block at `0x0000`:
 
@@ -256,14 +261,14 @@ Global block at `0x0000`:
 | 0x0C | `PLAYBACK_LEN` | RW | samples to play; a run plays at most `PB_DEPTH` of them, and the register reads back what was written, not the clamped length. 0 is done at once, and 0 is its reset value |
 | 0x0D | `PB_DEPTH` | R | size of each playback RAM in samples |
 | 0x0E | `MEAS_SEQ` | R | measurement strobes since reset; read it before and after a channel's `MEAS_*` words and read again if it changed |
-| 0x0F | `LINK_STATUS` | R | the SPI slave's error counters; each counts frames modulo its width (65,536, 256 and 256), so compare two reads. Bits 15:0: frames rejected for a command byte without the signature. Bits 23:16: frames in which a request found no room on its way to the fabric side, a write word or a frame's command and address, a read's included (only a stalled fabric clock does this; from the first request refused, the rest of the frame is dropped too). Bits 31:24: read frames in which a word was due and had not arrived (the frame returns zeros from that word on); the slave takes the next word at the last bit of the one it is sending, so a frame can count here for a word the master did not go on to clock out. A soft reset zeroes all three, on the fabric side: an event still on its way across from the SCK side when the reset is written counts after it |
+| 0x0F | `LINK_STATUS` | R | the SPI slave's error counters; each counts frames modulo its width (65,536, 256 and 256), so compare two reads. Bits 15:0: frames rejected by their header, for a command byte without the signature or a check byte that does not match; nothing of such a frame reaches the bus. Bits 23:16: frames in which a request found no room on its way to the fabric side, a write word or a frame's header, a read's included (only a stalled fabric clock does this; from the first request refused, the rest of the frame is dropped too). Bits 31:24: read frames in which a word was due and had not arrived (the frame returns zeros from that word on and the complement of its CRC-16); the slave takes a word of the frame at the last bit of the one before it, so a read cut short can count here for a word the master did not go on to clock out. A soft reset zeroes all three, on the fabric side: an event still on its way across from the SCK side when the reset is written counts after it |
 | 0x10 | `CODE_LEN_MAX` | R | chips of code memory per code, the largest `CH_CODE_LEN` a channel takes: 1023 or 10230 |
 | 0x11 | `N_SUMS` | R | correlator sums per dump: 6, or 8 in a build with the data code |
 | 0x12 | `CODE_EPOCHS` | R | epochs per code period: 1 in every build so far. An epoch is `CH_CODE_LEN` / `CODE_EPOCHS` chips, `CH_INTEG` counts epochs per dump and `DUMP_CNT` counts dumps, so a build for a code that is dumped several times per period needs no other map |
 | 0x13 | `BUILD_ID` | R | which image this is: bits 31:4 the first seven hexadecimal digits of the commit it was built from, bit 0 set when the tree had uncommitted changes, bits 3:1 zero (`targets/evn/build.sh` sets it and writes it into `report.txt`); 0 in simulation and in a build made outside a checkout |
 | 0x14 | `N_INPUTS` | R | sample inputs: 2 |
 | 0x15 | `INPUT_FMT` | RW | bit i: the format of input i's samples (0 real, 1 complex, see above; reset 0; write it while the channels on that input are disabled: a change while one runs corrupts that dump, and since a disabled channel keeps its partial sums, enable each of them with the integration restart (`CH_CTRL` bit 1) or discard its first dump after a change) |
-| 0x16 | `LINK_STATUS2` | R | bits 15:0: write frames whose last word did not land, counted modulo 65,536: a CRC-16 that did not match, a frame that ended before its CRC-16 was complete, a word that found no room on its way to the fabric side (such a frame counts in `LINK_STATUS` bits 23:16 as well). A write frame whose header found no room is an overrun in `LINK_STATUS` and is not counted here. A soft reset zeroes it. Bits 31:16 read zero |
+| 0x16 | `LINK_STATUS2` | R | bits 15:0: write frames whose last word did not land, counted modulo 65,536: a CRC-16 that did not match, a frame that ended before its CRC-16 was complete, a word that found no room on its way to the fabric side (such a frame counts in `LINK_STATUS` bits 23:16 as well). A write frame whose header found no room is an overrun in `LINK_STATUS` and is not counted here, and neither is one rejected by its header (`LINK_STATUS` bits 15:0): [Writes](#writes) says what a master does with the three counts. A soft reset zeroes it. Bits 31:16 read zero |
 | 0x40 + k | `DUMP_ACK[k]` | W | one word per channel, k = 0 to 31: a write clears channel k's bit of `DUMP_PENDING` if, and only if, the word (all 32 bits) equals the `DUMP_CNT` of the dump in the channel's holding registers; a dump that lands on the clock of the write wins. A word for a channel the build does not have is ignored. Reads 0 |
 | 0x100 | `PB_ADDR0` | RW | word index into input 0's playback RAM; a `PB_DATA0` write at or past the end (`PB_DEPTH` / 16 words) is dropped and leaves it there |
 | 0x101 | `PB_DATA0` | W | 16 samples of input 0, bits [2i+1:2i] = sample 16·addr+i; auto-increments `PB_ADDR0`; burst it with a fixed address (command bit 6 = 0) |
@@ -344,7 +349,9 @@ the low 16 bits of head and tail agree, and it is channel k's when bits 31:24 of
 k and bits 23:16 are zero. If not, discard what was read and read again without
 acknowledging (the new dump is pending, and `DUMP_MISSED` counted the one it replaced). Take
 the burst's length from `N_SUMS`: a longer burst still ends on `DUMP_TAIL`, since the rest of
-the dump block reads it, but eight words from a build with eight sums end on `IPD`.
+the dump block reads it, but eight words from a build with eight sums end on `IPD`. The burst
+is one read frame: head and tail are compared on a burst that has passed the frame's own check
+([Reads](#reads)), and one that failed it is read again like any read.
 
 Then write the head's word, the dump's count, to `DUMP_ACK[k]`. The pending bit clears only
 if that is the count of the dump in the holding registers when the write lands, so a dump
@@ -361,9 +368,10 @@ Three rules go with it:
   dump after it is count 1. So the count acknowledged last is 0 for a channel never
   acknowledged and after every reset: a count kept across a reset could equal that of a
   later dump not yet read.
-- A write has no reply. If an acknowledgment does not arrive, the bit stays set and the next
-  service reads the same `DUMP_CNT` again: drop a dump whose count has already been taken,
-  and acknowledge it again.
+- A write has no reply. The link's counters say when a write frame did not land
+  ([Writes](#writes)), and the service does not depend on them: if an acknowledgment does not
+  arrive, the bit stays set and the next service reads the same `DUMP_CNT` again: drop a dump
+  whose count has already been taken, and acknowledge it again.
 - `DUMP_MISSED` counts a dump that lands while the bit is set, also when the earlier dump was
   read and only its acknowledgment was still on the way. The record of a lost dump is
   `DUMP_CNT`, which counts every dump: a step of more than one between two dumps read is the
@@ -434,32 +442,144 @@ lane 0 as MOSI and lane 1 as MISO; the data phase alone can use all four lanes.
 |---|---|
 | 8 | command byte, on lane 0 |
 | 16 | word address, high byte first, on lane 0 |
+| 8 | word count N, on lane 0: 1 to 255, and 0 for 256 |
+| 8 | check byte, on lane 0: the CRC-8 of the four bytes before it |
 | read: 8 | dummy clocks while the slave fetches the first word; the slave drives no lane (a master may: an OCTOSPI reading on one line keeps lane 0 driven and holds lanes 2 and 3 at 0 and 1) |
-| 32 or 8 per word | 32-bit data words, high byte first: on one lane (lane 0 in for a write, lane 1 out for a read), or on four lanes with the high nibble of each byte first and lane 3 its most significant bit |
+| 32 or 8 per word | N 32-bit data words, high byte first: on one lane (lane 0 in for a write, lane 1 out for a read), or on four lanes with the high nibble of each byte first and lane 3 its most significant bit |
+| 16 or 4 | the CRC-16 of the five header bytes and the N words, high byte first, on the lanes the data used and from the side that sent the data |
+| read: 8 or 2 | closing byte, from the slave: the complement of the CRC-16's low byte as the slave sent it |
 
 | Command bit | Meaning |
 |---|---|
 | 7 | 1 write, 0 read |
 | 6 | 1 auto-increment the word address per word, 0 fixed |
 | 5 | 1 data on four lanes, 0 on one |
-| 4:0 | the signature `10110` |
+| 4:0 | the signature `00001` |
 
-So the commands are 0x16 and 0x56 (read, fixed and auto-increment), 0x36 and 0x76 the same on
-four lanes, 0x96 and 0xD6 the writes, 0xB6 and 0xF6 the four-lane writes
-(`fpgamodel.regmap.CMD_*`). A frame whose command byte lacks the signature is ignored up to
-its CS rise and counted in `LINK_STATUS`. The signature is compared once, when the command
-byte is complete, so it finds a frame that has slipped by then and nothing later: with these
-eight commands, one or two stray or lost clocks ahead of the command byte always fail it, a
-stray clock just before the byte's last bit fails it half the time, longer slips can pass
-(three stray clocks ahead of 0xB6 always do), and a slip after the command byte is not seen.
-Words keep coming for as long as CS is held low, the address advancing by one
-per word in auto-increment mode. Raising CS ends the frame and drops a partial word, once CS
-has been high over three fabric clock edges with SCK idle ([Frame end](#frame-end),
+So the commands are 0x01 and 0x41 (read, fixed and auto-increment), 0x21 and 0x61 the same on
+four lanes, 0x81 and 0xC1 the writes, 0xA1 and 0xE1 the four-lane writes
+(`fpgamodel.regmap.CMD_*`). `fpgamodel.frame` is the reference for the frame and its two
+CRCs: the bench's SPI master builds every frame with it and checks every read with it. Three
+frames as the bytes on the wire, each with its header first:
+
+```
+write CODE_STEP_HI = 1, channel 0        81 10 0E 01 85  00 00 00 01  17 D9
+write CARR_STEP, CODE_STEP, channel 0    C1 10 03 02 FE  40 00 00 00  2B A5 E3 54  A2 5C
+read ID                                  01 00 00 01 C0
+the slave's reply                        50 47 4E 53  2C 1A  E5
+```
+
+(the step words are those for 6 MHz and 1.023 Mchip/s at 24 MHz; the reply follows the
+read's eight dummy clocks: the word, the CRC-16, the closing byte).
+
+A frame carries the words its header announces and no more, so a longer burst goes as
+several frames: the 9,216 words of a playback RAM as 36 frames of 256, the 320 words of a
+10,230-chip code as two. In auto-increment mode the next frame starts at the address after
+the last word of the one before; a burst into `PB_DATA0`, `PB_DATA1` or `CODE_WR_DATA` uses
+the same fixed address in every frame, since those registers advance their own index. After
+a frame's last clock, the last of a write's CRC-16 or of a read's closing byte, the slave
+ignores SCK until the frame ends: further clocks write nothing, fetch nothing and count
+nothing. Raising CS ends the frame and drops what was incomplete, once CS has been high over
+three fabric clock edges with SCK idle ([Frame end](#frame-end),
 [Frame spacing](#frame-spacing)).
 
-The slave drives lane 1, or all four in a four-lane read, only while it sends read data; at
-every other time, and whenever CS is high, all four lanes are high impedance, so a top level
-or a board pulls them to a level. Its outputs change on the falling edge of SCK.
+The slave drives lane 1, or all four in a four-lane read, only while it sends a read's
+words, CRC-16 and closing byte; at every other time, and whenever CS is high, all four lanes
+are high impedance, so a top level or a board pulls them to a level. Its outputs change on
+the falling edge of SCK.
+
+### Header checks
+
+The header is checked twice. A frame that fails either check is ignored up to its CS rise
+and counted once in `LINK_STATUS` bits 15:0: nothing of it reaches the bus, and the slave
+drives no lane.
+
+The signature is compared when the command byte is complete. It rejects every frame of the
+format before this one (that of `VERSION` `0x000F0500`, whose commands end in `10110`),
+as sent and slipped by one or two clocks, and a slave of that format rejects these eight
+commands. It also rejects a frame that has slipped ahead of the command byte: with these
+commands, one, two or three stray clocks ahead of the byte, or its first one, two or three
+clocks lost, always fail it, whatever the neighboring bits are.
+
+The check byte is compared at the header's end: the CRC-8 of the command, the address and
+the count ([The two CRCs](#the-two-crcs)). It catches every error of up to three bits in
+the header's 40 and every error burst within eight bits, so a wrong address or count is
+turned away before the first word moves. A header that is wrong in a way both checks pass
+(727 of the 91,390 patterns of four wrong bits do pass the check byte) is left to the
+CRC-16, which covers the header as each side has it: but the words before the last of a
+write burst have then already gone where the damaged header said.
+
+### Reads
+
+After the dummy clocks the slave sends the N words, the CRC-16 and the closing byte, and
+releases the lanes. The master computes the CRC-16 over the header it sent and the words it
+received, and takes the words only if that CRC and the closing byte are both right
+(`fpgamodel.frame.check_read`). A read that fails is repeated, which is always safe: no
+register reacts to a read.
+
+If a word was not there in time (an underrun, counted in `LINK_STATUS` bits 31:24), the
+slave sends zeros from that word on and then a CRC-16 with every bit inverted, so the master
+discards the frame without having to read a counter. The closing byte, the complement of
+the low byte sent, is then the low byte of the right CRC.
+
+The closing byte is there for the read that nobody answers. After a header the slave
+rejected, in a frame it ignores, or from an FPGA that is not configured or is held in
+reset, the master samples lanes at rest: zeros on one lane, and 0x88 in every byte on four
+lanes with a master that holds lane 3 high and lane 2 low until the data (the target README
+has the observation). For 512 of the 16,777,216 headers of each read command, two for each
+count, the CRC-16 of the header and of data that is all 0x00 is itself 0x0000, and for as
+many it is 0x8888 over data that is all 0x88: a CRC alone would take those replies for good
+ones. A byte that must be the complement of the byte before it cannot come from lanes that
+hold still.
+
+The CRC-16 is of the words as the slave sent them: it covers the link, not the fetch behind
+it ([Frame spacing](#frame-spacing) has the one known case, which takes a stopped fabric
+clock).
+
+### Writes
+
+The master sends the N words and then the CRC-16 of the header and those words. Words 1 to
+N − 1 go to the bus as they arrive. Word N is held back, and goes to the bus on the clock
+edge that brings the last bit of a matching CRC-16; if any bit of the CRC differs, or the
+frame ends first, it is dropped. So a one-word write lands whole or not at all, and a burst
+that fails has written its earlier words as the wire carried them. For a master:
+
+- On a running channel, write `CARR_STEP` and `CODE_STEP` as one auto-increment frame of
+  two words, every time. `CODE_STEP`, the frame's last word, commits both, so the update
+  lands whole or not at all. A frame that fails leaves its `CARR_STEP` staged, and the next
+  whole frame replaces it; a `CODE_STEP` written in a frame of its own after that would
+  commit the staged word. `CODE_STEP_HI`, which is not next to them, is a one-word frame of
+  its own before the two.
+- After a burst into a playback RAM or a code memory that failed, write the index
+  (`PB_ADDR0`, `PB_ADDR1`, `CODE_WR_ADDR`) again and repeat the frame: its earlier words
+  were written, and the index moved with them.
+- A write has no reply, so read the link's counters around the writes that matter.
+  `LINK_STATUS2` counts the write frames whose last word did not land: a CRC-16 that did
+  not match, a frame that ended before its CRC-16 was complete, a word that found no room
+  on its way to the fabric side. Bits 15:0 and 23:16 of `LINK_STATUS` count the frames,
+  writes among them, that were rejected by their header or lost a request; a write whose
+  header was rejected or found no room is counted there only. When any of the three counts
+  has changed over a round of writes, repeat the round's writes. The counts do not say which
+  frame it was, and they do not need to: every write of a service round can be repeated, a
+  step update as its one frame and an acknowledgment by its count.
+
+Two kinds of write are lost without a count: one that follows another frame without a
+frame end between them ([Frame spacing](#frame-spacing)), and one sent during a hard reset
+([Readiness](#readiness)).
+
+### The two CRCs
+
+| | Polynomial | Start value | Over |
+|---|---|---|---|
+| CRC-8, the check byte | 0x07 (x^8 + x^2 + x + 1) | 0xFF | command, address, count |
+| CRC-16 | 0x1021 (x^16 + x^12 + x^5 + 1) | 0xFFFF | the five header bytes and the N words |
+
+Both take the bits in the order one lane carries them, the most significant first, with no
+reflection and no final inversion; on four lanes a nibble is four such bits, lane 3 first.
+The dummy clocks are not covered. Over the ASCII bytes `123456789` they give 0xFB and 0x29B1
+(the CRC-16 is the one catalogs list as CRC-16/CCITT-FALSE). The CRC-16 catches every error
+of up to three bits in the 8,248 bits of the longest frame, its own 16 included, and every
+error burst within 16 bits.
 
 ### Frame end
 
@@ -481,12 +601,14 @@ periods plus the routing and setup of the two crossings (about 3 ns in the EVN b
 rated SCK is 25 MHz, well inside that at any fabric clock a board has (34.9 MHz at the slowest
 on the EVN: 240 ns against 143 ns); in simulation the first word was in time at each of 150 random phases for
 SCK up to 1.1 times the fabric clock, and at 40 MHz against 34.9 MHz every word of a long burst was
-right. A read that outruns its data returns zeros from the missing word on and is counted in
-`LINK_STATUS`. Later words have a whole word time to arrive. Writes are taken at one word per
-fabric clock, far faster than a link can send them; if the fabric clock stalls and a word finds
-no room, that word and the rest of its frame are dropped and the frame is counted. A read
-fetches ahead of what it sends, up to three words past its last one (the same address again in
-fixed mode), which is why no register reacts to a read.
+right. A read that outruns its data returns zeros from the missing word on, then the
+complement of its CRC-16, and is counted in `LINK_STATUS`. Later words have a whole word time
+to arrive. Writes are taken at one word per fabric clock, far faster than a link can send
+them; if the fabric clock stalls and a word finds no room, that word and the rest of its frame
+are dropped and the frame is counted, as an overrun and in `LINK_STATUS2`. A read fetches the
+words its header announces and none past them, the first when the header arrives and the
+others as the queue to the SCK side has room, so a read that the master cuts short or
+discards has still fetched: that is why no register reacts to a read.
 
 ### Frame spacing
 
@@ -494,15 +616,21 @@ CS must stay high for at least five fabric clocks between frames (143 ns at the 
 clock), with SCK idle, and it must fall at least one SCK period before the first rising edge
 of SCK. What a shorter gap does is undefined, and nothing counts it. With the logic as it is:
 
-- A gap that at most two fabric clock edges fall into leaves the frame open. The next frame's
-  clocks are more of its data: a write goes on writing at the old address, and a read drives
+- A gap that at most two fabric clock edges fall into leaves the frame open. A frame that
+  has had its last clock ignores the next frame's clocks: nothing reaches the bus and no lane
+  is driven, so a read there fails the master's check and a write there is lost. A frame
+  that was cut short takes them for its own: a write as more of its data, and a read drives
   its lanes again as soon as CS is low, all four after a four-lane read, while the master
-  sends its next command on them.
+  sends its next header on them.
 - From three edges on, the next frame is a frame of its own as long as the fabric clock runs.
-  If the fabric clock stops between the third edge and the fourth, a read that was cut short
-  before its first word leaves that word behind, and the next read returns it.
-- No frame ends while the fabric clock is stopped: whatever is sent then continues the first
-  frame of the stall.
+  If the fabric clock stops between the third edge and the fourth and starts again only
+  after the next frame's header, a read that was cut short before its first word can leave
+  that word behind: the next read then returns it in place of its own first word, in some
+  runs under a CRC-16 and a closing byte that pass, since the slave's CRC is of the words it
+  sent.
+- No frame ends while the fabric clock is stopped: the first frame of the stall is taken, as
+  far as the queue to the fabric side holds it, and what is sent after it is ignored like
+  the frame after a short gap.
 
 A frame is over only at that third edge, and SCK still clocks it until then: a write cut short
 inside a word stays unwritten only if SCK is idle after CS rises.
@@ -519,9 +647,11 @@ input, see the target README) it ignores frames without counting them, and a fra
 when the reset ends is parsed from wherever it stands, so a hard reset must not come while a
 frame is in flight. A master that may be running when the FPGA is configured or reset reads
 `ID` and `VERSION` until both are right, giving up after a timeout, and then writes a soft
-reset, which zeroes `LINK_STATUS`, before its first other write. Those reads are safe to
-repeat blindly: whichever part of one the slave sees is the whole read or a frame it rejects
-and counts.
+reset, which zeroes `LINK_STATUS` and `LINK_STATUS2`, before its first other write. Those
+reads are safe to repeat blindly as one-word reads on one lane (`01 00 00 01 C0` and
+`01 00 01 01 D5`): a read the slave does not answer fails the master's check, and no part
+of either that a slave coming out of reset could take for a header passes the slave's two
+checks, whichever level lane 0 holds after the header.
 
 ### Master timing and settings
 
@@ -533,22 +663,27 @@ returned the model's eight sums from recorded GPS L5 samples, one bit per part: 
 on four lanes at the same rates and on one lane at 4.27 and 21.3 MHz, the first and last
 channel of an eight-channel build on four lanes at 21.3 MHz and at 32 MHz sampled late, and
 those two channels at 21.3 MHz with a Galileo E5a signal as well. Those runs were of the
-builds with register map 0x0400, which had one kind of channel per build; the builds of
-map 0x0500 have run in simulation only. The pin timing that follows was measured on the
+builds with register map 0x0400, which had one kind of channel per build, and of the frame
+before this one, without a count or a CRC; the builds of map 0x0500 and the checked frame
+have run in simulation only. The pin timing that follows was measured on the
 slave of map 0x0300. Read data changed 14 to 18 ns after the falling edge of SCK, measured at the master's
 end of the wires, so a master that samples on the next rising edge needs SCK low for that long
 plus its own setup time: above about 20 MHz, sample half a clock late (the OCTOSPI's SSHIFT).
 
-The shape (command, address, dummy cycles, data, burst) is the STM32 OCTOSPI's indirect mode:
-instruction 8 bits on one line, address 16 bits on one line, 8 dummy cycles on reads and 0 on
-writes, data on one line or four, DLR = 4n − 1 for n words, CKMODE 0, DLYBYP 1, SSHIFT as
-above, CSHT long enough for the gap between frames (NCS stays high for CSHT + 1 clock cycles:
+The shape (command, address, count and check byte, dummy cycles, data) is the STM32
+OCTOSPI's indirect mode: instruction 8 bits on one line, address 16 bits on one line, two
+alternate bytes on one line (the count, then the check byte), 8 dummy cycles on reads and 0
+on writes, data on one line or four with the CRC-16 and the closing byte as part of it: DLR =
+4n + 2 for a read of n words (4n + 3 bytes) and 4n + 1 for a write (4n + 2 bytes), CKMODE 0,
+DLYBYP 1, SSHIFT as above, CSHT long enough for the gap between frames (NCS stays high for CSHT + 1 clock cycles:
 CSHT of at least 5 · f_SCK / f_fabric, rounded up, minus 1, which is 3 at 25 MHz against 34.9 MHz), DEVSIZE large enough never to bind, and every other field at its reset value of 0: DQSE,
 CSBOUND, REFRESH, MAXTRAN and DMM among them (a data strobe corrupts the reads, and a
 chip-select boundary or a refresh period lets NCS go in the middle of a burst), which matters
 to a configuration copied from a memory's. The one profile: SCK up to 25 MHz, the kernel clock
 over PRESCALER + 1, on one lane or four. Words go high byte first, so a little-endian MCU swaps the bytes of each
-word.
+word. The STM32H7's CRC unit computes both CRCs: it takes a polynomial of 8 or 16 bits and a
+start value (POLYSIZE, CRC_POL, CRC_INIT), and both are used without input or output
+reversal.
 
 ## Closed-loop tracking
 

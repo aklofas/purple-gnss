@@ -7,7 +7,7 @@
 // is write, bit 6 auto-increments the word address, bit 5 puts the data on all four lanes
 // (high nibble first, lane 3 the most significant bit) instead of lane 0 in and lane 1 out,
 // and bits 4:0 must be the signature 00001. A frame without the signature, as one shifted
-// by one or two clocks ahead of the command byte always is, or with a check byte that does
+// by one, two or three clocks ahead of the command byte always is, or with a check byte that does
 // not match, is ignored to its end and counted once (the signature is compared at the
 // command byte, the check byte at the header's end). A read has eight dummy clocks between
 // the header and the data, in which the slave does not drive, and after its words the
@@ -53,8 +53,9 @@
 // its words ignores the next frame's clocks (one cut short takes them for its own: a write
 // as data; a read drives its lanes again as soon as CS is low, all four after a four-lane
 // read, against the master's next header); from three edges on the next frame is its own,
-// unless the fabric clock stops between the third and the fourth, when a read cut short
-// before its first word leaves that word for the next read. For as long as the fabric
+// unless the fabric clock stops between the third and the fourth and starts again only
+// after the next frame's header, when a read cut short before its first word can leave
+// that word for the next read, under a CRC-16 of what was sent. For as long as the fabric
 // clock does not run, no frame end is seen at all. SCK edges between the CS rise and the
 // third edge still clock the frame: a partial word is dropped only if SCK is idle.
 //
