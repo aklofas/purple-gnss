@@ -1260,6 +1260,34 @@ async def soft_reset_clears_link_status(dut):
 
 
 @cocotb.test()
+async def link_counters_wrap_and_go_on(dut):
+    # the four counters count modulo their widths, so that firmware can compare two reads
+    # for as long as the core runs: each set two below its top, then three events of its
+    # kind, reads 1. A soft reset still zeroes all four
+    spi = await start(dut)
+    for counter, value in ((dut.spi.bad_frames, 0xFFFE), (dut.spi.overruns, 0xFE),
+                           (dut.spi.underruns, 0xFE), (dut.spi.wr_failed, 0xFFFE)):
+        await RisingEdge(dut.clk)
+        counter.value = value
+    await ClockCycles(dut.clk, 2)
+    assert await link_status(spi) == (0xFFFE, 0xFE, 0xFE)
+    assert await link_status2(spi) == 0xFFFE
+    for _ in range(3):
+        await rejected_frame(spi)
+        await underrun_frame(dut)
+        await spi.abort_mid_word(R.MEAS_PERIOD, 0)  # a write cut short
+        dut.spi.req_full.value = Force(1)  # a header that finds the queue full: an overrun
+        await spi.transfer(spi.head(False, R.ID, 1), end=False)
+        dut.spi.req_full.value = Release()
+        await spi.end()
+    assert await link_status(spi) == (1, 1, 1)
+    assert await link_status2(spi) == 1
+    await spi.write(R.CTRL, R.CTRL_RESET)
+    assert await link_status(spi) == (0, 0, 0)
+    assert await link_status2(spi) == 0
+
+
+@cocotb.test()
 async def hard_reset_of_one_fabric_clock_clears_link_status(dut):
     # a reset that is high over a single fabric clock edge clears the counts as a long one
     # does: the SCK side's event counts are cleared at once, and the value of them still on
