@@ -543,7 +543,8 @@ class SpiMaster:
     auto-increment, four data lanes, and the signature; two address bytes; the word count;
     the check byte), then that many 32-bit words; a read has eight dummy clocks before its
     data and ends in a CRC-16 and a closing byte, which `read_words` checks on every frame
-    (`frame.check_read`). The header goes out on lane 0; the data goes out on lane 0 and comes back on lane
+    (`frame.check_read`); a write ends in its CRC-16 (`frame.write_frame`). The header goes
+    out on lane 0; the data goes out on lane 0 and comes back on lane
     1, or with `quad` uses all four lanes, high nibble first with lane 3 the most
     significant bit. A burst longer than a frame carries goes as several frames. The master
     is asynchronous to the fabric clock, as the board's is: a transaction starts at a random
@@ -606,6 +607,15 @@ class SpiMaster:
         command = R.CMD_WRITE if write else R.CMD_READ
         command |= (R.CMD_INCR if increment else 0) | (R.CMD_QUAD if quad else 0)
         return frame.header(command, addr, n)
+
+    def write_frame(self, addr: int, words, increment: bool = True,
+                    quad: bool | None = None) -> tuple[bytes, bytes]:
+        """A write frame's header, and the bytes after it: the words and the CRC-16."""
+        words = [int(w) for w in words]
+        head = self.head(True, addr, len(words), increment, quad)
+        data = frame.write_frame(head[0], addr, words)
+        assert data[:5] == head
+        return head, data[5:]
 
     async def _begin(self, phase_ps: int | None) -> None:
         if phase_ps is None:
@@ -674,10 +684,11 @@ class SpiMaster:
 
     async def write_words(self, addr: int, words, increment: bool = True, quad: bool | None = None) -> None:
         quad = self.quad if quad is None else quad
-        out = words_be(words)
-        for at, n in frame.chunks(addr, len(out) // 4, increment):
-            await self.transfer(self.head(True, at, n, increment, quad), out[:4 * n], quad=quad)
-            out = out[4 * n:]
+        words = list(words)
+        for at, n in frame.chunks(addr, len(words), increment):
+            head, out = self.write_frame(at, words[:n], increment, quad)
+            await self.transfer(head, out, quad=quad)
+            words = words[n:]
 
     async def read_words(self, addr: int, n: int, increment: bool = True, quad: bool | None = None) -> list[int]:
         quad = self.quad if quad is None else quad
@@ -717,7 +728,7 @@ class SpiMaster:
         """A whole single-word write behind one stray clock: every bit lands a place late."""
         await self.transfer(b"", end=False)
         await self.clock(0)
-        await self.transfer(self.head(True, addr, 1, increment=False, quad=False), words_be([data]))
+        await self.transfer(*self.write_frame(addr, [data], increment=False, quad=False))
 
     async def raw_frame(self, data: bytes) -> None:
         """Bytes on lane 0 in one chip-select assertion, the slave expected to drive nothing."""
@@ -726,11 +737,11 @@ class SpiMaster:
     async def write_words_cs_glitch(self, addr: int, words, glitch_clocks: int) -> None:
         """An auto-increment write burst with CS pulsed high for `glitch_clocks` fabric clocks
         after the first word; the slave then takes the following bytes for a new header."""
-        await self.transfer(self.head(True, addr, len(words), quad=False), words_be(words[:1]),
-                            end=False)
+        head, out = self.write_frame(addr, words, quad=False)
+        await self.transfer(head, out[:4], end=False)
         await Timer(self.half_ns, unit="ns")
         self.dut.spi_cs_n.value = 1
         await Timer(glitch_clocks * CLK_NS, unit="ns")
         self.dut.spi_cs_n.value = 0
         await Timer(self.half_ns, unit="ns")
-        await self.transfer(b"", words_be(words[1:]))
+        await self.transfer(b"", out[4:])

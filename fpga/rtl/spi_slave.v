@@ -14,8 +14,11 @@
 // slave sends a CRC-16 (polynomial 0x1021 from 0xFFFF, over the five header bytes as it
 // received them and the words as it sent them, high byte first) and a closing byte, the
 // complement of the CRC's low byte as sent. The slave drives lane 1, or all four, only
-// while it sends read data and this tail. After the last word a write's header announced,
-// or a read's closing byte, the slave ignores SCK until the frame ends.
+// while it sends read data and this tail. A write's words are followed by the same CRC-16
+// from the master, over the header and the words. The words before the last go to the bus
+// as they arrive; the last is held back and goes on the clock edge that brings the last
+// bit of a matching CRC-16, or not at all. After a write's CRC-16 or a read's closing byte
+// the slave ignores SCK until the frame ends.
 //
 // The frame logic runs on SCK itself (inputs taken on the rising edge, outputs changed on
 // the falling edge). A frame ends, and a partial word is dropped, when CS has stayed high
@@ -58,6 +61,13 @@
 // The pulse tolerance is for the framing only: CS releases the lanes for a pulse's length,
 // so read data sampled under one is not the slave's, and nothing counts it.
 //
+// wr_failed counts the write frames whose last word did not reach the bus: a CRC-16 that
+// did not match, a frame that ended before its CRC-16 was complete, a word that found the
+// request FIFO full. The fabric side counts it, from the count in the header: a write frame
+// that is followed by a frame end, or by the next header, with words still owed. A write
+// whose header itself found the FIFO full is not seen there, and is an overrun only.
+// wr_failed wraps; clr zeroes it.
+//
 // bad_frames, overruns and underruns count frames and saturate; clr zeroes them. An overrun
 // is any request refused, a read's command and address included; an underrun is a response
 // FIFO found empty when a word of the frame is taken, which happens at the last bit of the
@@ -83,7 +93,8 @@ module spi_slave (
     input  wire [31:0] bus_rdata,
     output reg  [15:0] bad_frames,
     output reg  [7:0]  overruns,
-    output reg  [7:0]  underruns
+    output reg  [7:0]  underruns,
+    output reg  [15:0] wr_failed
 );
     // The frame end: CS high over three fabric clock edges in a row. The chain counts them
     // and CS low clears it by itself, without a clock, so pulses shorter than a fabric clock
@@ -109,15 +120,17 @@ module spi_slave (
 
     // ================= SCK domain =================================================
     localparam [2:0] P_HEADER = 3'd0, P_DUMMY = 3'd1, P_READ = 3'd2, P_WRITE = 3'd3,
-                     P_IGNORE = 3'd4, P_TAIL = 3'd5;
+                     P_IGNORE = 3'd4, P_TAIL = 3'd5, P_WCRC = 3'd6;
     reg [2:0]  phase;
     reg [5:0]  cnt;       // clocks into the header, the dummy phase or the current word
-    reg [30:0] sh;
+    reg [31:0] sh;        // the bits coming in; a write's last word while its CRC-16 arrives
     reg        c_read, c_incr, c_quad;
     reg [7:0]  crc8;      // over the header's first four bytes, then shifted out bit by bit
-    reg        chk_ok;    // every bit of the check byte so far was the CRC's
+    reg        chk_ok;    // every bit so far of the check byte, or of a write's CRC-16,
+                          // was the one computed here
     reg [7:0]  words_left;  // words of the frame after the one under way
-    reg [15:0] crc16;     // over the header as received and a read's words as sent
+    reg [15:0] crc16;     // over the header and the words, as received or as sent; shifted
+                          // out bit by bit against a write's CRC-16
     reg        starved;   // a read word was not there: zeros until the frame ends
     reg        dropped;   // a request found its FIFO full: none after it until the frame ends
     reg [31:0] hold;      // the next word to send, taken over on the falling edge
@@ -140,7 +153,8 @@ module spi_slave (
                          || ((phase == P_READ) && word_last && !frame_last);
 
     // the CRC-16 takes the bits in the order one lane carries them, four per clock on four
-    // lanes: the header's from the pin, a read's words as they stand on the outputs
+    // lanes: the header's and a write's words from the pins, a read's words as they stand
+    // on the outputs
     function [15:0] crc16_bit(input [15:0] c, input b);
         crc16_bit = {c[14:0], 1'b0} ^ ((c[15] ^ b) ? 16'h1021 : 16'h0000);
     endfunction
@@ -148,6 +162,12 @@ module spi_slave (
         crc16_nibble = crc16_bit(crc16_bit(crc16_bit(crc16_bit(c, n[3]), n[2]), n[1]), n[0]);
     endfunction
     wire [15:0] crc_sent  = c_quad ? crc16_nibble(crc16, osr[31:28]) : crc16_bit(crc16, osr[31]);
+    wire [15:0] crc_rcvd  = c_quad ? crc16_nibble(crc16, io_i) : crc16_bit(crc16, io_i[0]);
+    // a write's CRC-16 is compared as it arrives, like the check byte: on the frame's last
+    // edge the path from the pins to the request FIFO is one comparison per lane
+    wire        crc_match = c_quad ? (io_i == crc16[15:12]) : (io_i[0] == crc16[15]);
+    wire        crc_last  = c_quad ? (cnt[1:0] == 2'd3) : (cnt[3:0] == 4'd15);
+    wire        wr_last   = (phase == P_WCRC) && crc_last && chk_ok && crc_match;
     // what follows a read's words: the CRC-16, inverted after an underrun, and the
     // complement of its low byte as sent
     wire [15:0] tail_crc  = starved ? ~crc_sent : crc_sent;
@@ -155,9 +175,10 @@ module spi_slave (
 
     // a request is written on the very edge that brings its last bit. At the header's last
     // edge sh holds the address, the count and seven bits of the check byte
-    wire        req_we    = ((hdr_done && chk_good) || wr_word) && !dropped;
+    wire        req_we    = ((hdr_done && chk_good) || (wr_word && !frame_last) || wr_last)
+                         && !dropped;
     wire [32:0] req_wdata = hdr_done ? {1'b1, 6'd0, sh[14:7], c_read, c_incr, sh[30:15]}
-                                     : {1'b0, word_now};
+                          : (phase == P_WCRC) ? {1'b0, sh} : {1'b0, word_now};
 
     always @(posedge sck or posedge frame_rst) begin
         if (frame_rst) begin
@@ -170,7 +191,7 @@ module spi_slave (
             if (req_we && req_full) dropped <= 1'b1;
             case (phase)
                 P_HEADER: begin
-                    sh    <= {sh[29:0], io_i[0]};
+                    sh    <= {sh[30:0], io_i[0]};
                     cnt   <= cnt + 6'd1;
                     crc16 <= crc16_bit(crc16, io_i[0]);
                     if (!cnt[5]) begin        // command, address, count: into the CRC
@@ -190,12 +211,19 @@ module spi_slave (
                     end
                 end
                 P_WRITE: begin
-                    sh  <= word_now[30:0];
-                    cnt <= word_last ? 6'd0 : cnt + 6'd1;
+                    sh    <= word_now;
+                    cnt   <= word_last ? 6'd0 : cnt + 6'd1;
+                    crc16 <= crc_rcvd;
                     if (word_last) begin
                         words_left <= words_left - 8'd1;
-                        if (frame_last) phase <= P_IGNORE;
+                        if (frame_last) phase <= P_WCRC;  // the last word waits in sh
                     end
+                end
+                P_WCRC: begin
+                    cnt    <= cnt + 6'd1;
+                    crc16  <= c_quad ? {crc16[11:0], 4'd0} : {crc16[14:0], 1'b0};
+                    chk_ok <= chk_ok && crc_match;
+                    if (crc_last) phase <= P_IGNORE;
                 end
                 P_DUMMY, P_READ: begin
                     cnt <= (rd_pop || rd_end) ? 6'd0 : cnt + 6'd1;
@@ -272,24 +300,28 @@ module spi_slave (
     // fabric clocks after CS has fallen
     wire cs_high = end_q[1];
 
-    reg        rd_open, incr_r;
+    reg        rd_open, wr_open, incr_r;
     reg [15:0] addr_r;
-    reg [7:0]  rd_left;   // words of the read still to fetch after the one under way
+    reg [7:0]  left;      // words the frame still owes after the next: a read's to fetch,
+                          // a write's to arrive
     reg [1:0]  fetch;     // 0 idle, 1 bus_re is out, 2 the word is on bus_rdata
     wire       req_re  = !req_empty;
     wire       resp_we = rd_open && (fetch == 2'd2) && !cs_high;
+    // a write frame that a frame end or the next header finds short of its words
+    wire       wr_short = wr_open && (req_re ? req_rdata[32] : cs_high);
 
     always @(posedge clk) begin
         bus_we <= 1'b0;
         bus_re <= 1'b0;
         if (rst) begin
-            rd_open <= 1'b0; incr_r <= 1'b0; addr_r <= 16'd0; fetch <= 2'd0;
+            rd_open <= 1'b0; wr_open <= 1'b0; incr_r <= 1'b0; addr_r <= 16'd0; fetch <= 2'd0;
         end else if (req_re) begin
-            if (req_rdata[32]) begin          // a frame's command and address
+            if (req_rdata[32]) begin          // a frame's command, address and count
                 addr_r  <= req_rdata[15:0];
                 incr_r  <= req_rdata[16];
                 rd_open <= req_rdata[17];
-                rd_left <= req_rdata[25:18] - 8'd1;
+                wr_open <= !req_rdata[17];
+                left    <= req_rdata[25:18] - 8'd1;
                 fetch   <= 2'd0;
                 if (req_rdata[17]) begin      // a read: its first fetch goes out at once
                     bus_re   <= 1'b1;
@@ -300,11 +332,14 @@ module spi_slave (
                 bus_we    <= 1'b1;
                 bus_addr  <= addr_r;
                 bus_wdata <= req_rdata[31:0];
+                left      <= left - 8'd1;
+                if (left == 8'd0) wr_open <= 1'b0;      // that was the frame's last word
                 if (incr_r) addr_r <= addr_r + 16'd1;
             end
         end else if (cs_high) begin           // the frame is over: stop fetching (a read whose
                                               // request arrives after its end stops here too)
             rd_open <= 1'b0;
+            wr_open <= 1'b0;
             fetch   <= 2'd0;
         end else if (rd_open) begin
             case (fetch)
@@ -315,9 +350,9 @@ module spi_slave (
                 end
                 2'd1: fetch <= 2'd2;
                 default: begin
-                    fetch   <= 2'd0;
-                    rd_left <= rd_left - 8'd1;
-                    if (rd_left == 8'd0) rd_open <= 1'b0;   // that was the frame's last word
+                    fetch <= 2'd0;
+                    left  <= left - 8'd1;
+                    if (left == 8'd0) rd_open <= 1'b0;      // that was the frame's last word
                     if (incr_r) addr_r <= addr_r + 16'd1;
                 end
             endcase
@@ -362,14 +397,15 @@ module spi_slave (
             bad_s1 <= 8'd0; bad_s2 <= 8'd0; ovr_s1 <= 8'd0; ovr_s2 <= 8'd0;
             und_s1 <= 8'd0; und_s2 <= 8'd0;
             bad_seen <= 8'd0; ovr_seen <= 8'd0; und_seen <= 8'd0;
-            bad_frames <= 16'd0; overruns <= 8'd0; underruns <= 8'd0;
+            bad_frames <= 16'd0; overruns <= 8'd0; underruns <= 8'd0; wr_failed <= 16'd0;
         end else begin
             bad_seen <= bad_now;
             ovr_seen <= ovr_now;
             und_seen <= und_now;
             if (clr) begin
-                bad_frames <= 16'd0; overruns <= 8'd0; underruns <= 8'd0;
+                bad_frames <= 16'd0; overruns <= 8'd0; underruns <= 8'd0; wr_failed <= 16'd0;
             end else begin
+                if (wr_short) wr_failed <= wr_failed + 16'd1;
                 bad_frames <= bad_sum[16] ? 16'hFFFF : bad_sum[15:0];
                 overruns   <= ovr_sum[8] ? 8'hFF : ovr_sum[7:0];
                 underruns  <= und_sum[8] ? 8'hFF : und_sum[7:0];

@@ -90,6 +90,7 @@ async def start(dut) -> BusDriver:
     dut.link_bad_frames.value = 0
     dut.link_overruns.value = 0
     dut.link_underruns.value = 0
+    dut.link_wr_failed.value = 0
     bus = BusDriver(dut)
     dut.rst.value = 1
     await ClockCycles(dut.clk, 4)
@@ -133,7 +134,7 @@ async def unmapped_reads_zero_writes_ignored(dut):
     held = {R.MEAS_PERIOD: 0x1357_9BDF, R.ch(0, R.CH_INTEG): 7, R.ch(1, R.CH_INTEG): 9}
     for addr, value in held.items():
         await bus.write(addr, value)
-    unmapped = (0x0FFF, 0x07, 0x16, 0x17, 0x3F, 0x60, 0x102, 0x112, 0x205, R.ch(N_CHANNELS, 0),
+    unmapped = (0x0FFF, 0x07, 0x17, 0x3F, 0x60, 0x102, 0x112, 0x205, R.ch(N_CHANNELS, 0),
                 R.ch(N_CHANNELS, R.CH_INTEG), R.ch(0, 0xFF), R.ch(0, 0x37), 0x2000, 0x3000, 0xFFFF)
     for addr in unmapped:
         await bus.write(addr, 0xDEADBEEF)
@@ -1154,6 +1155,18 @@ async def link_status_reads_the_slave_counters(dut):
     assert await bus.read(R.LINK_STATUS) == 0x7856_1234
     await bus.write(R.LINK_STATUS, 0)  # read-only
     assert await bus.read(R.LINK_STATUS) == 0x7856_1234
+
+
+@cocotb.test()
+async def link_status2_reads_the_slave_s_count(dut):
+    bus = await start(dut)
+    assert await bus.read(R.LINK_STATUS2) == 0
+    dut.link_wr_failed.value = 0xBEEF
+    await RisingEdge(dut.clk)
+    assert await bus.read(R.LINK_STATUS2) == 0x0000_BEEF
+    await bus.write(R.LINK_STATUS2, 0)  # read-only
+    assert await bus.read(R.LINK_STATUS2) == 0x0000_BEEF
+    assert await bus.read(R.LINK_STATUS) == 0
 
 
 # ---- what the build is, the dump block, the data code, I/Q samples ------------------------

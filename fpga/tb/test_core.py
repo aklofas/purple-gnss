@@ -81,6 +81,7 @@ CASES = [
     "event_stamp_falling_edge_and_disable",
     "event_stamp_counts_samples_not_clocks",
     "link_status_reads_the_slave_counters",
+    "link_status2_reads_the_slave_s_count",
     "version_and_build_words",
     "build_id_reads_what_the_build_was_given",
     "dump_block_unused_offsets_read_the_tail",

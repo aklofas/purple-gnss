@@ -128,6 +128,11 @@ async def link_status(spi) -> tuple[int, int, int]:
     return word & 0xFFFF, (word >> 16) & 0xFF, word >> 24
 
 
+async def link_status2(spi) -> int:
+    """Write frames whose last word did not land, read on a slow clock."""
+    return await SpiMaster(spi.dut).read(R.LINK_STATUS2)
+
+
 OLD_SIGNATURE = 0b10110  # of the frame before the header had a count and a check byte
 
 
@@ -154,7 +159,7 @@ async def underrun_frame(dut, n: int = 1, quad: bool = False) -> None:
 
 async def rejected_frame(spi) -> None:
     """A one-word write whose command byte has the last bit of its signature inverted."""
-    await spi.transfer(spi.head(True, R.MEAS_PERIOD, 1), words_be([1]), flip=7)
+    await spi.transfer(*spi.write_frame(R.MEAS_PERIOD, [1], quad=False), flip=7)
 
 
 # SCK periods against the bench's 10 ns fabric clock: the rated 25 MHz against the slowest
@@ -224,9 +229,10 @@ async def header_single_bit_errors_are_rejected_and_counted(dut):
     rejected = 0
     for write, increment, quad in COMMANDS:
         head = fast.head(write, R.MEAS_PERIOD, 2, increment, quad)
+        out = fast.write_frame(R.MEAS_PERIOD, [0x11111111, 0x22222222], increment, quad)[1]
         for bit in range(40):
             if write:
-                await fast.transfer(head, words_be([0x11111111, 0x22222222]), quad=quad, flip=bit)
+                await fast.transfer(head, out, quad=quad, flip=bit)
             else:
                 await fast.transfer(head, n_in=8, quad=quad, dummy=8, flip=bit, driven=False)
         await ClockCycles(dut.clk, 20)
@@ -235,6 +241,7 @@ async def header_single_bit_errors_are_rejected_and_counted(dut):
         assert await link_status(spi) == (rejected, 0, 0), (write, increment, quad)
         log.clear()
     assert await spi.read_words(R.MEAS_PERIOD, 4) == [0, 1, 0, 0]
+    assert await link_status2(spi) == 0  # a frame rejected by its header is counted there alone
 
 
 @cocotb.test()
@@ -298,8 +305,8 @@ async def frames_slipped_by_one_and_two_clocks_are_rejected(dut):
 @cocotb.test()
 async def count_of_zero_is_256_words(dut):
     # the count byte holds 1 to 255, and 0 for 256 words: frames of 1, 255 and 256 words, on
-    # one lane and on four, put exactly their words on the bus. Each write frame is sent
-    # with a word more than it announces, which the slave must not take
+    # one lane and on four, put exactly their words on the bus. Each write frame is
+    # followed by four more bytes of clocks, which the slave must not take for a word
     spi = await start(dut)
     log: list = []
     cocotb.start_soon(watch_bus(dut, log))
@@ -307,11 +314,11 @@ async def count_of_zero_is_256_words(dut):
     for quad in (False, True):
         m = SpiMaster(dut, RATED_NS, quad)
         for n in (1, 255, 256):
-            words = [int(w) for w in rng.integers(0, 2**32, size=n + 1)]
-            head = m.head(True, 0x4000, n)
+            words = [int(w) for w in rng.integers(0, 2**32, size=n)]
+            head, out = m.write_frame(0x4000, words)
             assert head[3] == n % 256
             log.clear()
-            await m.transfer(head, words_be(words), quad=quad)
+            await m.transfer(head, out + bytes.fromhex("0BADF00D"), quad=quad)
             await ClockCycles(dut.clk, 20)
             assert log == [("w", 0x4000 + i, words[i]) for i in range(n)], (quad, n)
             log.clear()
@@ -319,6 +326,7 @@ async def count_of_zero_is_256_words(dut):
             await ClockCycles(dut.clk, 20)
             assert log == [("r", R.ID)] * n, (quad, n)
     assert await link_status(spi) == (0, 0, 0)
+    assert await link_status2(spi) == 0
 
 
 @cocotb.test()
@@ -404,7 +412,8 @@ async def cs_rise_mid_word_drops_it_and_clears(dut):
     # whole words, then five nibbles of a third, which would be MEAS_PERIOD's
     quad = SpiMaster(dut, quad=True)
     first = R.MEAS_PERIOD - 2
-    await quad.transfer(quad.head(True, first, 3), words_be([0, 0]), quad=True, end=False)
+    head, out = quad.write_frame(first, [0, 0, 0xFFFFFFFF])
+    await quad.transfer(head, out[:8], quad=True, end=False)
     for nibble in (0xF, 0xF, 0xF, 0xF, 0xF):
         await quad.clock(nibble)
     await quad.end()
@@ -414,6 +423,7 @@ async def cs_rise_mid_word_drops_it_and_clears(dut):
     await spi.write(R.PLAYBACK_LEN, 77)  # the next frame parses cleanly
     assert await spi.read(R.PLAYBACK_LEN) == 77
     assert await link_status(spi) == (0, 0, 0)
+    assert await link_status2(spi) == 2  # the two frames cut short, each counted once
 
 
 @cocotb.test()
@@ -423,17 +433,18 @@ async def write_overrun_is_counted_not_corrupted(dut):
     spi = await start(dut)
     words = [int(w) for w in np.random.default_rng(3).integers(0, 2**32, size=12)]
     await spi.write(R.PB_ADDR0, 0)
-    await spi.transfer(spi.head(True, R.PB_DATA0, len(words), increment=False),
-                       words_be(words[:2]), end=False)
+    head, out = spi.write_frame(R.PB_DATA0, words, increment=False)
+    await spi.transfer(head, out[:8], end=False)
     await Timer(5 * CLK_NS, unit="ns")  # the first two are through
     spi.fabric.cancel()
-    await spi.transfer(b"", words_be(words[2:]), end=False)
+    await spi.transfer(b"", out[8:], end=False)
     spi.fabric = cocotb.start_soon(Clock(dut.clk, CLK_NS, unit="ns").start())
     await spi.end()
     await ClockCycles(dut.clk, 20)
     accepted = await spi.read(R.PB_ADDR0)
     assert accepted == 6  # two, then a queue of four
     assert await link_status(spi) == (0, 1, 0)  # one frame lost words
+    assert await link_status2(spi) == 1  # and its last word is among them
     assert [int(dut.core.pb.mem0[i].value) for i in range(accepted)] == words[:accepted]
     assert await spi.read(R.ID) == R.ID_VALUE
 
@@ -452,16 +463,18 @@ async def write_overrun_drops_the_rest_of_the_frame(dut):
     cocotb.start_soon(watch_bus(dut, writes))
     base = 0x4000  # unmapped: the bus sees the writes, no register takes them
     words = [int(w) for w in np.random.default_rng(4).integers(0, 2**32, size=12)]
-    await spi.transfer(spi.head(True, base, len(words)), words_be(words[:2]), end=False)
+    head, out = spi.write_frame(base, words)
+    await spi.transfer(head, out[:8], end=False)
     await Timer(5 * CLK_NS, unit="ns")
     spi.fabric.cancel()
-    await spi.transfer(b"", words_be(words[2:8]), end=False)  # four queue up, two find the queue full
+    await spi.transfer(b"", out[8:32], end=False)  # four queue up, two find the queue full
     spi.fabric = fabric_clock(dut)
     await ClockCycles(dut.clk, 12)  # the queue has room again
-    await spi.transfer(b"", words_be(words[8:]))
+    await spi.transfer(b"", out[32:])
     await ClockCycles(dut.clk, 20)
     assert writes == [("w", base + i, words[i]) for i in range(6)]
     assert await link_status(spi) == (0, 1, 0)
+    assert await link_status2(spi) == 1
     # the next frame is whole again
     writes.clear()
     await spi.write_words(base, words[:3])
@@ -475,19 +488,23 @@ async def frame_whose_header_finds_the_queue_full_is_dropped_whole(dut):
     # whole and counted once, also when room comes back during its words, which would
     # otherwise go to the address of the frame before. No frame sequence gets the slave
     # here (a frame end takes fabric clock edges, and the same edges empty the queue), so
-    # the bench holds the queue's full flag itself over the header
+    # the bench holds the queue's full flag itself over the header. Such a write never
+    # reaches the fabric side, which counts the write frames that end short: it is an
+    # overrun and nothing else
     spi = await start(dut)
     writes: list = []
     cocotb.start_soon(watch_bus(dut, writes))
     await spi.write_words(0x4000, [0x11])
     await ClockCycles(dut.clk, 20)
     dut.spi.req_full.value = Force(1)
-    await spi.transfer(spi.head(True, 0x5000, 2), end=False)
+    head, out = spi.write_frame(0x5000, [0x44, 0x55])
+    await spi.transfer(head, end=False)
     dut.spi.req_full.value = Release()
-    await spi.transfer(b"", words_be([0x44, 0x55]))
+    await spi.transfer(b"", out)
     await ClockCycles(dut.clk, 20)
     assert writes == [("w", 0x4000, 0x11)]
     assert await link_status(spi) == (0, 1, 0)
+    assert await link_status2(spi) == 0
     writes.clear()
     await spi.write_words(0x5000, [0x44, 0x55])
     await ClockCycles(dut.clk, 20)
@@ -512,6 +529,7 @@ async def second_frame_in_a_fabric_stall_is_ignored(dut):
     await ClockCycles(dut.clk, 20)
     assert writes == [("w", 0x4000, 0x11), ("w", 0x4001, 0x22), ("w", 0x4002, 0x33)]
     assert await link_status(spi) == (0, 0, 0)
+    assert await link_status2(spi) == 0  # the ignored write is lost without a count
     writes.clear()
     await spi.write_words(0x5000, [0x44, 0x55])
     await ClockCycles(dut.clk, 20)
@@ -572,6 +590,193 @@ async def valid_write_in_a_fabric_stall_is_ignored(dut):
     assert await spi.read(R.MEAS_PERIOD) == 0xCAFEF00D
     assert await spi.read(R.PLAYBACK_LEN) == 0
     assert await link_status(spi) == (0, 0, 0)
+    assert await link_status2(spi) == 0
+
+
+def flipped(data: bytes, bit: int) -> bytes:
+    out = bytearray(data)
+    out[bit // 8] ^= 0x80 >> (bit % 8)
+    return bytes(out)
+
+
+@cocotb.test()
+async def write_single_bit_errors_leave_the_last_word_unlanded(dut):
+    # a one-word and a three-word write with each bit of the data and of the CRC-16 inverted
+    # in turn, on one lane and on four: the words before the last reach the bus as the wire
+    # carried them, the last word never does, and every such frame is counted once in
+    # LINK_STATUS2 and nowhere else
+    spi = await start(dut)
+    log: list = []
+    cocotb.start_soon(watch_bus(dut, log))
+    failed = 0
+    bursts = ([0x600DF00D], [0x11111111, 0x22222222, 0x33333333])
+    for quad in (False, True):
+        m = SpiMaster(dut, RATED_NS, quad)
+        for words in bursts:
+            head, out = m.write_frame(0x4000, words)
+            for bit in range(8 * len(out)):
+                log.clear()
+                await m.transfer(head, out, quad=quad, flip=40 + bit)
+                await ClockCycles(dut.clk, 6)
+                carried = flipped(out, bit)[:4 * len(words) - 4]
+                landed = [("w", 0x4000 + i // 4, int.from_bytes(carried[i:i + 4], "big"))
+                          for i in range(0, len(carried), 4)]
+                assert log == landed, (quad, len(words), bit)
+                failed += 1
+            assert await link_status2(spi) == failed
+    assert failed == 2 * (48 + 112) and await link_status(spi) == (0, 0, 0)
+    for quad in (False, True):  # the same frames as they should be
+        for words in bursts:
+            log.clear()
+            await spi.write_words(0x4000, words, quad=quad)
+            await ClockCycles(dut.clk, 6)
+            assert log == [("w", 0x4000 + i, word) for i, word in enumerate(words)]
+    assert await link_status2(spi) == failed
+
+
+@cocotb.test()
+async def write_ended_inside_its_data_or_crc_counts_once(dut):
+    # a three-word write with chip select raised at each byte boundary after the header,
+    # those inside the CRC-16 included, and one clock before the frame's last: the whole
+    # words before the cut land if they are not the last, the last never does, and each
+    # frame is counted once in LINK_STATUS2
+    spi = await start(dut)
+    log: list = []
+    cocotb.start_soon(watch_bus(dut, log))
+    words = [0x11111111, 0x22222222, 0x33333333]
+    failed = 0
+    for quad in (False, True):
+        m = SpiMaster(dut, RATED_NS, quad)
+        head, out = m.write_frame(0x4000, words)
+        for cut in range(len(out) + 1):
+            log.clear()
+            if cut < len(out):
+                await m.transfer(head, out[:cut], quad=quad)
+            else:  # every clock but the last
+                await m.transfer(head, out[:-1], quad=quad, end=False)
+                if quad:
+                    await m.clock(out[-1] >> 4)
+                else:
+                    for i in range(7):
+                        await m.clock((out[-1] >> (7 - i)) & 1)
+                await m.end()
+            await ClockCycles(dut.clk, 6)
+            assert log == [("w", 0x4000 + i, words[i]) for i in range(min(cut // 4, 2))], (quad, cut)
+            failed += 1
+        assert await link_status2(spi) == failed
+    assert failed == 30 and await link_status(spi) == (0, 0, 0)
+    await spi.write_words(0x4000, words)
+    assert await link_status2(spi) == failed
+
+
+@cocotb.test()
+async def write_cut_short_is_counted_at_the_next_header_too(dut):
+    # the fabric side counts a short write when it sees the frame end, and it looks at a
+    # frame end only when no request waits. With the fabric clock stopping twice a frame's
+    # end can go by behind waiting requests: a six-word write cut after three words while
+    # the clock stands, three clock edges (the frame ends for the SCK side, and the fabric
+    # side takes that frame's header), then a second write while the clock stands again.
+    # When the clock is back the three words and the second header are taken one per clock,
+    # and the second header finds the first frame's words still owed: counted there. The
+    # second frame's own word found the queue full, an overrun, so that frame is counted too
+    spi = await start(dut)
+    log: list = []
+    cocotb.start_soon(watch_bus(dut, log))
+    await ClockCycles(dut.clk, 4)
+    spi.fabric.cancel()
+    head, out = spi.write_frame(0x4000, [1, 2, 3, 4, 5, 6])
+    await spi.transfer(head, out[:12])
+    spi.fabric = fabric_clock(dut)
+    for _ in range(3):
+        await RisingEdge(dut.clk)
+    spi.fabric.cancel()
+    await spi.write_words(0x5000, [0x44])
+    spi.fabric = fabric_clock(dut)
+    await ClockCycles(dut.clk, 20)
+    assert log == [("w", 0x4000, 1), ("w", 0x4001, 2), ("w", 0x4002, 3)]
+    assert await link_status(spi) == (0, 1, 0)
+    assert await link_status2(spi) == 2
+    log.clear()
+    await spi.write_words(0x5000, [0x44])
+    await ClockCycles(dut.clk, 6)
+    assert log == [("w", 0x5000, 0x44)]
+    assert await link_status2(spi) == 2
+
+
+@cocotb.test()
+async def step_update_lands_whole_or_not_at_all(dut):
+    # a loop update is CARR_STEP and CODE_STEP written as one frame: CODE_STEP, the frame's
+    # last word, commits both, and a last word lands only on a matching CRC-16. With any one
+    # bit of the data or of the CRC inverted the channel's steps stay as they were; the
+    # CARR_STEP of such a frame is left staged, and the next whole frame replaces it
+    spi = await start(dut)
+    slot = dut.core.g[0].slot
+
+    def steps() -> tuple[int, int]:
+        return int(slot.carr_step.value), int(slot.code_step.value)
+
+    old, new = [0x11111111, 0x22222222], [0xAAAAAAAA, 0xBBBBBBBB]
+    await spi.write_words(R.ch(0, R.CARR_STEP), old)
+    assert steps() == tuple(old)
+    failed = 0
+    for quad in (False, True):
+        m = SpiMaster(dut, RATED_NS, quad)
+        head, out = m.write_frame(R.ch(0, R.CARR_STEP), new)
+        for bit in range(8 * len(out)):
+            await m.transfer(head, out, quad=quad, flip=40 + bit)
+            await ClockCycles(dut.clk, 6)
+            assert steps() == tuple(old), (quad, bit)
+            failed += 1
+    assert await link_status2(spi) == failed == 160
+    await spi.write_words(R.ch(0, R.CARR_STEP), new)
+    assert steps() == tuple(new)
+    assert await link_status2(spi) == failed
+
+
+@cocotb.test()
+async def good_write_is_never_counted_at_any_phase(dut):
+    # a write's last word is put in the queue on the clock edge of the CRC-16's last bit,
+    # and chip select may rise half a clock later: the word is still crossing to the fabric
+    # side when the frame end sets out behind it. At the rated SCK and at one a tenth faster
+    # than the fabric clock, 400 one-word and 400 two-word writes each, every one at its own
+    # phase of the fabric clock, on one lane and on four: all land, none is counted
+    spi = await start(dut)
+    log: list = []
+    cocotb.start_soon(watch_bus(dut, log))
+    for period in (RATED_NS, 9.09):  # 9.09 ns: 1.1 times the 10 ns fabric clock's rate
+        expected = []
+        log.clear()
+        for i in range(800):
+            m = SpiMaster(dut, period, quad=bool(i & 1))
+            words = [i] if i < 400 else [i, 0xFFFFFFFF - i]
+            await m.write_words(0x4000 + i, words)
+            expected += [("w", 0x4000 + i + j, word) for j, word in enumerate(words)]
+        await ClockCycles(dut.clk, 6)
+        assert log == expected, period
+        assert await link_status2(spi) == 0, period
+        assert await link_status(spi) == (0, 0, 0), period
+
+
+@cocotb.test()
+async def clocks_after_a_write_change_nothing(dut):
+    # 1 to 40 more clocks after a write's CRC-16, on one lane and on four: no lane is
+    # driven, nothing more is written, nothing is counted, and the next frame is its own
+    spi = await start(dut)
+    log: list = []
+    cocotb.start_soon(watch_bus(dut, log))
+    for quad in (False, True):
+        for trailing in range(1, 41):
+            tight = SpiMaster(dut, RATED_NS, quad, cs_high_ns=5 * CLK_NS)
+            log.clear()
+            await tight.transfer(*tight.write_frame(0x4000, [trailing, 0xFFFFFFFF]), quad=quad,
+                                 end=False)
+            for i in range(trailing):
+                await tight.clock(0xF * (i & 1))
+            await tight.end()
+            await ClockCycles(dut.clk, 6)
+            assert log == [("w", 0x4000, trailing), ("w", 0x4001, 0xFFFFFFFF)], (quad, trailing)
+    assert await link_status(spi) == (0, 0, 0)
+    assert await link_status2(spi) == 0
 
 
 @cocotb.test()
@@ -780,8 +985,8 @@ async def cs_glitch_right_after_the_frame_start_does_not_end_it(dut):
                     n += 1
                     where = (quad, width_ps, at_ps, phase_ps)
                     pulse = cocotb.start_soon(pulse_cs_after_fall(dut, at_ps, width_ps))
-                    await fast.transfer(fast.head(True, R.MEAS_PERIOD, 1, increment=False),
-                                        words_be([n]), quad=quad, phase_ps=phase_ps, end=False)
+                    await fast.transfer(*fast.write_frame(R.MEAS_PERIOD, [n], increment=False),
+                                        quad=quad, phase_ps=phase_ps, end=False)
                     await pulse
                     await fast.end()
                     assert int(dut.core.meas_period.value) == n, where
@@ -823,12 +1028,13 @@ async def cs_glitches_on_consecutive_fabric_edges_do_not_end_a_frame(dut):
             for n_edges in (2, 3, 6):
                 where = (quad, period, n_edges)
                 await fast.write(R.PB_ADDR0, 0)
-                await fast.transfer(fast.head(True, R.PB_DATA0, len(words), increment=False),
-                                    end=False)
-                for i, word in enumerate(words):
+                head, out = fast.write_frame(R.PB_DATA0, words, increment=False)
+                await fast.transfer(head, end=False)
+                for i in range(len(words)):
                     if i % 8 == 4:
                         pulses = cocotb.start_soon(pulse_cs_on_fabric_edges(dut, n_edges, 6000))
-                    await fast.transfer(b"", words_be([word]), quad=quad, end=False)
+                    await fast.transfer(b"", out[4 * i:4 * i + 4], quad=quad, end=False)
+                await fast.transfer(b"", out[-2:], quad=quad, end=False)
                 await pulses
                 await fast.end()
                 assert await spi.read(R.PB_ADDR0) == len(words), where
@@ -847,6 +1053,7 @@ async def cs_glitches_on_consecutive_fabric_edges_do_not_end_a_frame(dut):
                 await started[-1]
                 await fast.end()
     assert await link_status(spi) == (0, 0, 0)
+    assert await link_status2(spi) == 0
 
 
 @cocotb.test()
@@ -863,8 +1070,8 @@ async def cs_glitches_inside_a_frame_do_not_end_it(dut):
             await fast.write(R.PB_ADDR0, 0)
             active = [True]
             glitcher = cocotb.start_soon(glitch_cs(dut, active, (1, 3, 8)))
-            await fast.transfer(fast.head(True, R.PB_DATA0, len(words), increment=False),
-                                words_be(words), quad=quad, end=False)
+            await fast.transfer(*fast.write_frame(R.PB_DATA0, words, increment=False),
+                                quad=quad, end=False)
             active[0] = False
             pulses = await glitcher
             await Timer(20, unit="ns")
@@ -884,6 +1091,7 @@ async def cs_glitches_inside_a_frame_do_not_end_it(dut):
             await Timer(20, unit="ns")
             await fast.end()
     assert await link_status(spi) == (0, 0, 0)
+    assert await link_status2(spi) == 0
 
 
 @cocotb.test()
@@ -932,22 +1140,23 @@ async def write_after_a_cs_gap_of_up_to_six_fabric_clocks(dut):
     first, second = 0x600DF00D, 0x12345678
     for quad in (False, True):
         m = SpiMaster(dut, RATED_NS, quad)
-        head1 = m.head(True, R.MEAS_PERIOD, 1, increment=False)
-        head2 = m.head(True, R.PLAYBACK_LEN, 1, increment=False)
+        frame1 = m.write_frame(R.MEAS_PERIOD, [first], increment=False)
+        frame2 = m.write_frame(R.PLAYBACK_LEN, [second], increment=False)
         for n_edges in range(7):
             for after_ns in (1, 4):
                 where = (quad, n_edges, after_ns)
                 writes.clear()
-                await m.transfer(head1, words_be([first]), quad=quad, end=False)
+                await m.transfer(*frame1, quad=quad, end=False)
                 await cs_high_over_fabric_edges(dut, n_edges, after_ns)
                 await Timer(m.half_ns, unit="ns")
-                await m.transfer(head2, words_be([second]), quad=quad)
+                await m.transfer(*frame2, quad=quad)
                 await ClockCycles(dut.clk, 20)
                 expected = [("w", R.MEAS_PERIOD, first)]
                 if not unseen(n_edges):
                     expected.append(("w", R.PLAYBACK_LEN, second))
                 assert writes == expected, where
     assert await link_status(spi) == (0, 0, 0)
+    assert await link_status2(spi) == 0  # the ignored writes are lost without a count
 
 
 @cocotb.test()
@@ -1036,13 +1245,16 @@ async def soft_reset_clears_link_status(dut):
     spi = await start(dut)
     await rejected_frame(spi)
     await underrun_frame(dut)
+    await spi.abort_mid_word(R.MEAS_PERIOD, 0)  # a write cut short
     spi.fabric.cancel()
     await spi.write_words(R.PB_DATA0, range(6), increment=False)  # more than the queue holds
     spi.fabric = fabric_clock(dut)
     await ClockCycles(dut.clk, 20)
     assert await link_status(spi) == (1, 1, 1)
+    assert await link_status2(spi) == 2  # the write cut short and the one that overran
     await spi.write(R.CTRL, R.CTRL_RESET)  # the frame that carries the reset ends normally
     assert await link_status(spi) == (0, 0, 0)
+    assert await link_status2(spi) == 0  # and is not counted itself
     await spi.write(R.MEAS_PERIOD, 5)
     assert await spi.read(R.MEAS_PERIOD) == 5
 
@@ -1056,7 +1268,9 @@ async def hard_reset_of_one_fabric_clock_clears_link_status(dut):
     for edges in (1, 2):
         await rejected_frame(spi)
         await underrun_frame(dut)
+        await spi.abort_mid_word(R.MEAS_PERIOD, 0)
         assert await link_status(spi) == (1, 0, 1), edges
+        assert await link_status2(spi) == 1, edges
         await RisingEdge(dut.clk)
         await Timer(2, unit="ns")
         dut.rst.value = 1
@@ -1066,6 +1280,7 @@ async def hard_reset_of_one_fabric_clock_clears_link_status(dut):
         dut.rst.value = 0
         await ClockCycles(dut.clk, 10)
         assert await link_status(spi) == (0, 0, 0), edges
+        assert await link_status2(spi) == 0, edges
 
 
 @cocotb.test()
@@ -1090,6 +1305,7 @@ async def cs_glitch_restarts_the_framing(dut):
     assert await spi.read(R.PLAYBACK_LEN) == 0
     assert await spi.read(R.ID) == R.ID_VALUE
     assert await link_status(spi) == (1, 0, 0)  # that header's command byte, 0x00, has no signature
+    assert await link_status2(spi) == 1  # the burst the pulse ended had two words to come
 
 
 @cocotb.test()

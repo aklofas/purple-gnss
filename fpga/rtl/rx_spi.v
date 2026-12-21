@@ -30,6 +30,7 @@ module rx_spi #(
 
     wire [15:0] bad_frames;
     wire [7:0]  overruns, underruns;
+    wire [15:0] wr_failed;
     wire        link_clear;
 
     spi_slave spi (
@@ -37,7 +38,8 @@ module rx_spi #(
         .sck(spi_sck), .cs_n(spi_cs_n), .io_i(spi_io_i), .io_o(spi_io_o), .io_oe(spi_io_oe),
         .bus_addr(bus_addr), .bus_wdata(bus_wdata), .bus_we(bus_we), .bus_re(bus_re),
         .bus_rdata(bus_rdata),
-        .bad_frames(bad_frames), .overruns(overruns), .underruns(underruns)
+        .bad_frames(bad_frames), .overruns(overruns), .underruns(underruns),
+        .wr_failed(wr_failed)
     );
 
     rx_core #(
@@ -48,6 +50,7 @@ module rx_spi #(
         .pin_valid(pin_valid), .pin_sample0(pin_sample0), .pin_sample1(pin_sample1),
         .pll_lock(pll_lock), .evt_in(evt_in),
         .link_bad_frames(bad_frames), .link_overruns(overruns), .link_underruns(underruns),
+        .link_wr_failed(wr_failed),
         .bus_addr(bus_addr), .bus_wdata(bus_wdata), .bus_we(bus_we), .bus_re(bus_re),
         .bus_rdata(bus_rdata), .link_clear(link_clear), .dump_irq(dump_irq)
     );
