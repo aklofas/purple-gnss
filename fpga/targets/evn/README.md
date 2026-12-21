@@ -186,8 +186,8 @@ wires and no supply wire between the boards.
 2. Put the six pins on OCTOSPI1 (alternate function 9 on PB2, PD11, PD12, PE2 and PD13, 10 on
    PG6; the OCTOSPI I/O manager's port 1) and configure it for indirect mode (IMODE and
    ADMODE = 1 line, DMODE = 1 line or 4):
-   instruction 8 bits, address 16 bits, two alternate bytes (ABMODE 1 line, ABSIZE 16 bits:
-   the word count, then the header's check byte), 8 dummy cycles on reads and none on
+   instruction 8 bits, address 32 bits (AR = the word address << 16 | the word count << 8 |
+   the header's check byte, sent high byte first), 8 dummy cycles on reads and none on
    writes, DLR = 4n + 2 for a read of n words and 4n + 1 for a write (the CRC-16 and a
    read's closing byte are clocked as data), CKMODE 0 (clock idle low), SSHIFT 0 (1 above about 20 MHz: the read
    data is 14 to 18 ns behind the falling edge of CLK), DLYBYP 1 (no delay block), DEVSIZE
