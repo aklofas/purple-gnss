@@ -23,6 +23,7 @@ from cocotb.utils import get_sim_time
 from pyrx.codes import CA_CHIP_RATE
 from pyrx.signals import L1_FREQ
 
+from fpgamodel import frame
 from fpgamodel import regmap as R
 from fpgamodel.channel import Dump, Measurement, code_step, nco_step
 from fpgamodel.quantize import code_bits, pack_words
@@ -538,17 +539,17 @@ async def watch_bus(dut, log: list) -> None:
 class SpiMaster:
     """Bit-banged SPI master (mode 0, MSB first) for rx_spi, satisfying RegAccess.
 
-    Transaction: command byte (`regmap.CMD_*`: write, auto-increment, four data lanes, and
-    the signature), two address bytes, then 32-bit words; a read has eight dummy clocks
-    before its data. Command and address go out on lane 0; the data goes out on lane 0 and
-    comes back on lane 1, or with `quad` uses all four lanes, high nibble first with lane 3
-    the most significant bit. The master is asynchronous to the fabric clock, as the board's
-    is: a transaction starts at a random offset from the clock (seeded by cocotb) unless the
-    case gives one, and
-    the default period, 82.6 ns, is not a multiple of it. On every clock it checks which
-    lanes the slave drives: none while chip select is high, during the command, the address,
-    the dummy clocks and a write's data; lane 1, or all four in a quad frame, during read
-    data.
+    Transaction: the header of `fpgamodel.frame` (command byte of `regmap.CMD_*`: write,
+    auto-increment, four data lanes, and the signature; two address bytes; the word count;
+    the check byte), then that many 32-bit words; a read has eight dummy clocks before its
+    data. The header goes out on lane 0; the data goes out on lane 0 and comes back on lane
+    1, or with `quad` uses all four lanes, high nibble first with lane 3 the most
+    significant bit. A burst longer than a frame carries goes as several frames. The master
+    is asynchronous to the fabric clock, as the board's is: a transaction starts at a random
+    offset from the clock (seeded by cocotb) unless the case gives one, and the default
+    period, 82.6 ns, is not a multiple of it. On every clock it checks which lanes the slave
+    drives: none while chip select is high, during the header, the dummy clocks and a write's
+    data; lane 1, or all four in a quad frame, during read data.
 
     Every frame, whole or malformed, goes through `head` and `transfer`.
     """
@@ -603,7 +604,7 @@ class SpiMaster:
         quad = self.quad if quad is None else quad
         command = R.CMD_WRITE if write else R.CMD_READ
         command |= (R.CMD_INCR if increment else 0) | (R.CMD_QUAD if quad else 0)
-        return bytes([command, addr >> 8, addr & 0xFF])
+        return frame.header(command, addr, n)
 
     async def _begin(self, phase_ps: int | None) -> None:
         if phase_ps is None:
@@ -673,12 +674,16 @@ class SpiMaster:
     async def write_words(self, addr: int, words, increment: bool = True, quad: bool | None = None) -> None:
         quad = self.quad if quad is None else quad
         out = words_be(words)
-        await self.transfer(self.head(True, addr, len(out) // 4, increment, quad), out, quad=quad)
+        for at, n in frame.chunks(addr, len(out) // 4, increment):
+            await self.transfer(self.head(True, at, n, increment, quad), out[:4 * n], quad=quad)
+            out = out[4 * n:]
 
     async def read_words(self, addr: int, n: int, increment: bool = True, quad: bool | None = None) -> list[int]:
         quad = self.quad if quad is None else quad
-        data = await self.transfer(self.head(False, addr, n, increment, quad), n_in=4 * n,
-                                   quad=quad, dummy=8)
+        data = b""
+        for at, count in frame.chunks(addr, n, increment):
+            data += await self.transfer(self.head(False, at, count, increment, quad),
+                                        n_in=4 * count, quad=quad, dummy=8)
         return [int.from_bytes(data[i:i + 4], "big") for i in range(0, 4 * n, 4)]
 
     async def write(self, addr: int, data: int) -> None:
@@ -718,7 +723,7 @@ class SpiMaster:
 
     async def write_words_cs_glitch(self, addr: int, words, glitch_clocks: int) -> None:
         """An auto-increment write burst with CS pulsed high for `glitch_clocks` fabric clocks
-        after the first word; the slave then parses the following bytes as a new header."""
+        after the first word; the slave then takes the following bytes for a new header."""
         await self.transfer(self.head(True, addr, len(words), quad=False), words_be(words[:1]),
                             end=False)
         await Timer(self.half_ns, unit="ns")

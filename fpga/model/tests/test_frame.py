@@ -4,10 +4,10 @@ import numpy as np
 import pytest
 
 from fpgamodel import frame
+from fpgamodel import regmap as R
 
-OLD_SIGNATURE = 0b10110
-SIGNATURE = 0b00001
-READ_COMMANDS = [flags << 5 | SIGNATURE for flags in range(4)]  # bit 7 clear
+OLD_SIGNATURE = 0b10110  # of the frame before the header had a count and a check byte
+READ_COMMANDS = [R.CMD_READ | incr | quad for incr in (0, R.CMD_INCR) for quad in (0, R.CMD_QUAD)]
 
 
 def serial_crc(data: bytes, width: int, poly: int, crc: int) -> int:
@@ -182,7 +182,7 @@ def test_signature_rule():
     candidates = [s for s in range(32) if passes(s)]
     assert len(candidates) == 15
     best = min(candidates, key=lambda s: (-(s ^ OLD_SIGNATURE).bit_count(), s))
-    assert best == SIGNATURE == 0b00001
+    assert best == R.CMD_SIGNATURE == 0b00001
     assert (best ^ OLD_SIGNATURE).bit_count() == 4
 
 

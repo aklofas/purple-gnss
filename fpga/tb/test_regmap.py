@@ -25,7 +25,7 @@ CHANNEL = [
 # offset or address bit that a list above already holds under its register's name
 NOT_OFFSETS = {
     "ID_VALUE", "VERSION_BASE", "VERSION_LATCH", "VERSION_START_SAMPLE", "VERSION_QUAD_LINK",
-    "VERSION_EVENT_STAMP", "VERSION_ALL", "CTRL_ENABLE", "CTRL_RESET", "CTRL_SOURCE_PLAYBACK",
+    "VERSION_EVENT_STAMP", "VERSION_CHECKED_FRAMES", "VERSION_ALL", "CTRL_ENABLE", "CTRL_RESET", "CTRL_SOURCE_PLAYBACK",
     "STATUS_PLL_LOCK", "STATUS_PB_RUNNING", "STATUS_PB_DONE", "EVT_ENABLE", "EVT_FALLING",
     "CH_BASE", "CH_STRIDE", "N_SLOTS", "DUMP_BURST", "CODE_WR_DATA_CODE", "CH_CODE_LEN_MIN",
     "CH_CTRL_ENABLE", "CH_CTRL_INTEG_RESTART", "CH_CTRL_INPUT_SHIFT",
@@ -55,7 +55,7 @@ def test_channel_offsets_match_regmap():
 def test_id_and_version_match_regmap():
     assert int(re.search(r"ID_VALUE\s*=\s*32'h([0-9A-Fa-f]+)", SOURCE)[1], 16) == R.ID_VALUE
     version = int(re.search(r"VERSION\s*=\s*32'h([0-9A-Fa-f]+)", SOURCE)[1], 16)
-    assert version == R.VERSION_ALL == 0x000F0500
+    assert version == R.VERSION_ALL == 0x001F0500
 
 
 def test_every_offset_in_regmap_is_in_a_list():

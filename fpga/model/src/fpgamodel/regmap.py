@@ -17,8 +17,10 @@ VERSION_LATCH = 1 << 16  # measurement latch implemented
 VERSION_START_SAMPLE = 1 << 17  # CH_START_SAMPLE implemented
 VERSION_QUAD_LINK = 1 << 18  # SCK-clocked SPI slave with a four-lane data phase
 VERSION_EVENT_STAMP = 1 << 19  # event-stamp block present
+VERSION_CHECKED_FRAMES = 1 << 20  # SPI frames with a word count, a check byte and CRCs
 VERSION_ALL = (
     VERSION_BASE | VERSION_LATCH | VERSION_START_SAMPLE | VERSION_QUAD_LINK | VERSION_EVENT_STAMP
+    | VERSION_CHECKED_FRAMES
 )
 
 # global block
@@ -159,8 +161,10 @@ def ch(k: int, offset: int) -> int:
 
 
 # SPI command byte: bit 7 write, bit 6 auto-increment, bit 5 data on four lanes, bits 4:0 a
-# fixed signature that a frame shifted by a clock does not carry
-CMD_SIGNATURE = 0b10110
+# fixed signature that a frame shifted by one or two clocks does not carry, and neither does
+# a command of the frame before `VERSION_CHECKED_FRAMES` (its signature was 10110), as sent
+# or shifted
+CMD_SIGNATURE = 0b00001
 CMD_SIGNATURE_MASK = 0x1F
 CMD_READ = CMD_SIGNATURE
 CMD_WRITE = 0x80 | CMD_SIGNATURE

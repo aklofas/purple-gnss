@@ -118,7 +118,7 @@ async def run_playback(bus, codes):
 async def id_version_and_constants(dut):
     bus = await start(dut)
     assert await bus.read(R.ID) == R.ID_VALUE
-    assert await bus.read(R.VERSION) == R.VERSION_ALL == 0x000F0500
+    assert await bus.read(R.VERSION) == R.VERSION_ALL == 0x001F0500
     assert await bus.read(R.N_CHANNELS) == N_CHANNELS
     assert await bus.read(R.PB_DEPTH) == PB_DEPTH
     assert await bus.read(R.STATUS) == R.STATUS_PLL_LOCK
@@ -1210,7 +1210,7 @@ async def version_and_build_words(dut):
     bus = await start(dut)
     code_len, n_sums = build_of(dut)
     assert (code_len, n_sums) in ((1023, 6), (10230, 8))
-    assert await bus.read(R.VERSION) == R.VERSION_ALL == 0x000F0500
+    assert await bus.read(R.VERSION) == R.VERSION_ALL == 0x001F0500
     assert await bus.read_words(R.CODE_LEN_MAX, 3) == [code_len, n_sums, 1]
     assert (R.CODE_LEN_MAX, R.N_SUMS, R.CODE_EPOCHS) == (0x10, 0x11, 0x12)
     for addr in (R.CODE_LEN_MAX, R.N_SUMS, R.CODE_EPOCHS):  # read-only
