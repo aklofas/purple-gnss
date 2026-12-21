@@ -27,9 +27,10 @@ def test_regmap_names_the_link_and_the_dump_burst():
     from fpgamodel import regmap as R
 
     assert R.VERSION_QUAD_LINK | R.VERSION_EVENT_STAMP == 0x000C0000
+    assert R.VERSION_CHECKED_FRAMES == 0x00100000
     assert R.DUMP_BURST == R.DUMP_HEAD and R.IE - R.DUMP_HEAD == 1
-    assert R.CMD_WRITE | R.CMD_INCR | R.CMD_QUAD == 0xF6
-    assert R.CMD_READ & R.CMD_SIGNATURE_MASK == R.CMD_SIGNATURE == 0b10110
+    assert R.CMD_WRITE | R.CMD_INCR | R.CMD_QUAD == 0xE1
+    assert R.CMD_READ & R.CMD_SIGNATURE_MASK == R.CMD_SIGNATURE == 0b00001
     assert (R.LINK_STATUS, R.EVT_CTRL, R.EVT_MISSED) == (0x0F, 0x200, 0x204)
     assert (R.CH_INTEG, R.CODE_STEP_HI) == (0x0D, 0x0E)
 
@@ -37,7 +38,7 @@ def test_regmap_names_the_link_and_the_dump_burst():
 def test_regmap_0x0500_sizes_the_dump_burst_by_the_build():
     from fpgamodel import regmap as R
 
-    assert R.VERSION_BASE == 0x0500 and R.VERSION_ALL == 0x000F0500
+    assert R.VERSION_BASE == 0x0500 and R.VERSION_ALL == 0x001F0500
     assert (R.CODE_LEN_MAX, R.N_SUMS, R.CODE_EPOCHS) == (0x10, 0x11, 0x12)
     assert (R.CH_CODE_LEN, R.CH_CODE_LEN_MIN) == (0x36, 4)
     assert R.BUILD_ID == 0x13

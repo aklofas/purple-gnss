@@ -45,8 +45,9 @@ module rx_core #(
 );
     localparam PB_AW = $clog2(PB_DEPTH / 16);
     localparam [31:0] ID_VALUE = 32'h50474E53;
-    localparam [31:0] VERSION  = 32'h000F0500;  // map 5.0; bits 16 to 19: measurement latch,
-                                                // CH_START_SAMPLE, quad SPI link, event stamp
+    localparam [31:0] VERSION  = 32'h001F0500;  // map 5.0; bits 16 to 20: measurement latch,
+                                                // CH_START_SAMPLE, quad SPI link, event stamp,
+                                                // checked SPI frames
     localparam N_SUMS     = (DATA_CODE != 0) ? 8 : 6;  // correlator sums per dump
     // the map has 32 channel slots, and CODE_WR_ADDR's word index, nine bits, stops one
     // past a code's last word: 511 words at most
