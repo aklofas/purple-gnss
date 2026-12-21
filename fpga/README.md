@@ -26,10 +26,10 @@ cells as nextpnr counts them, each a LUT4 site, and 84 EBR):
 
 | Channels | LUT4 | FF | EBR | fmax, fabric clock | fmax, SCK | Bitstream (compressed) |
 |---|---|---|---|---|---|---|
-| 1 (`build.sh`) | 4,399 | 2,240 | 38 | 124.5 MHz | 200.6 MHz | 342 KB |
-| 10 (`build.sh 10`) | 19,612 | 11,897 | 56 | 84.0 MHz | 179.9 MHz | 658 KB |
-| 11 (`build.sh 11`) | 21,931 | 12,970 | 58 | 77.5 MHz | 183.1 MHz | 707 KB |
-| 12 with 1,023-chip code memories and no data code (`build.sh 12 ca`) | 19,977 | 12,550 | 48 | 84.3 MHz | 166.2 MHz | 659 KB |
+| 1 (`build.sh`) | 4,538 | 2,240 | 38 | 116.9 MHz | 198.3 MHz | 344 KB |
+| 10 (`build.sh 10`) | 19,985 | 11,897 | 56 | 90.3 MHz | 175.3 MHz | 664 KB |
+| 11 (`build.sh 11`) | 21,569 | 12,970 | 58 | 59.5 MHz | 175.7 MHz | 709 KB |
+| 12 with 1,023-chip code memories and no data code (`build.sh 12 ca`) | 20,690 | 12,550 | 48 | 68.5 MHz | 181.5 MHz | 672 KB |
 
 The LUT4 column is nextpnr's count of logic cells in use, carry and wide-function cells
 included, the unit of the device's 32,256. The SCK column is its figure for the paths inside
@@ -41,16 +41,17 @@ flip-flop and EBR counts do not.
 Ten channels are what the device takes with this toolchain. The count stated is the
 largest that places and routes from three placement seeds (`SEED=1`, `2`, `3`) with the
 fabric clock at least 20 % above its 40.1 MHz constraint and the SCK domain at least 20 %
-above its 25 MHz. Ten channels fill 61 % of the logic cells and route from all three
-in six to seven minutes, at 84.0 to 96.6 MHz and 170.2 to 179.9 MHz. Eleven
-(21,931 cells, 68 %) were tried from six seeds and route from five, in five to eleven
-minutes, at 68.4 to 84.4 MHz and 179.1 to 216.2 MHz. From seed 2 the router was stopped
-after 45 minutes and 1,117 iterations: at its best it had 6 overused wires left (iteration
-849), and 251 when it was stopped. Twelve (23,889 cells, 74 %) did not route from any of
-seeds 1 to 6 in 45 minutes (at best 168 overused wires, from seed 2), nor thirteen (24,990
-cells, 77 %) from seeds 1 to 3 (at best 884). A build that routes from one seed is a valid
-image, so an eleven-channel one can be had by trying seeds, five in six here; a count that
-fails one seed of the first three is not the count stated.
+above its 25 MHz. Ten channels fill 62 % of the logic cells and route from all three
+in six to seven minutes, at 85.9 to 93.5 MHz and 170.4 to 175.3 MHz. Eleven
+(21,569 cells, 67 %) were tried from six seeds and route from two, seeds 1 and 6, in 12
+and 19 minutes, at 59.5 and 61.3 MHz and 175.7 and 124.6 MHz. From seeds 2 to 5 the
+router was stopped after 45 minutes with 757 to 2,231 overused wires, more than at its
+best in each run (216 to 1,522). Twelve (23,018 cells, 71 %) route from one seed of six,
+seed 6, at 59.9 MHz, and thirteen (25,083 cells, 78 %) from none of seeds 1 to 3. A
+build that routes from one seed is a valid image, so an eleven-channel one can be had by
+trying seeds. Which seeds route is chance at this fill: a version of the design that
+differed by one term in the SPI slave routed eleven from five of the same six seeds and
+twelve from none. A count that fails one seed of the first three is not the count stated.
 
 Each of the two playback RAMs takes 18 EBR: a 32-bit word only fits the block's 512 × 36 geometry,
 so 9,216 words need 18 blocks (packing 18 samples into 36-bit words would hold 165,888 samples
@@ -69,7 +70,7 @@ would find the other two where the run left them; one that writes all three, as
 [Phase words](#phase-words) asks, would see no difference. That is the remaining trim
 when the channel count matters. With 1,023-chip code memories and no data code
 (`build.sh 12 ca`) a channel has one EBR and six sums, and twelve route from seed 1, the
-only one tried, with the fabric clock at 84.3 MHz.
+only one tried, with the fabric clock at 68.5 MHz.
 The fabric clock on the EVN is 37.5 MHz; the target design's is 38.4 MHz. The SPI slave's frame
 logic is a second clock domain, clocked by SCK and constrained at its rated 25 MHz.
 
@@ -268,7 +269,7 @@ Global block at `0x0000`:
 | 0x13 | `BUILD_ID` | R | which image this is: bits 31:4 the first seven hexadecimal digits of the commit it was built from, bit 0 set when the tree had uncommitted changes, bits 3:1 zero (`targets/evn/build.sh` sets it and writes it into `report.txt`); 0 in simulation and in a build made outside a checkout |
 | 0x14 | `N_INPUTS` | R | sample inputs: 2 |
 | 0x15 | `INPUT_FMT` | RW | bit i: the format of input i's samples (0 real, 1 complex, see above; reset 0; write it while the channels on that input are disabled: a change while one runs corrupts that dump, and since a disabled channel keeps its partial sums, enable each of them with the integration restart (`CH_CTRL` bit 1) or discard its first dump after a change) |
-| 0x16 | `LINK_STATUS2` | R | bits 15:0: write frames whose last word did not land, counted modulo 65,536: a CRC-16 that did not match, a frame that ended before its CRC-16 was complete, a word that found no room on its way to the fabric side (such a frame counts in `LINK_STATUS` bits 23:16 as well). A write frame whose header found no room is an overrun in `LINK_STATUS` and is not counted here, and neither is one rejected by its header (`LINK_STATUS` bits 15:0): [Writes](#writes) says what a master does with the three counts. A soft reset zeroes it. Bits 31:16 read zero |
+| 0x16 | `LINK_STATUS2` | R | bits 15:0: write frames whose last word did not land, counted modulo 65,536: a CRC-16 that did not match, a frame that ended after its header and before its CRC-16 was complete, a word that found no room on its way to the fabric side (such a frame counts in `LINK_STATUS` bits 23:16 as well). A write frame whose header found no room is an overrun in `LINK_STATUS` and is not counted here, and neither is one rejected by its header (`LINK_STATUS` bits 15:0): [Writes](#writes) says what a master does with the three counts. A soft reset zeroes it. Bits 31:16 read zero |
 | 0x40 + k | `DUMP_ACK[k]` | W | one word per channel, k = 0 to 31: a write clears channel k's bit of `DUMP_PENDING` if, and only if, the word (all 32 bits) equals the `DUMP_CNT` of the dump in the channel's holding registers; a dump that lands on the clock of the write wins. A word for a channel the build does not have is ignored. Reads 0 |
 | 0x100 | `PB_ADDR0` | RW | word index into input 0's playback RAM; a `PB_DATA0` write at or past the end (`PB_DEPTH` / 16 words) is dropped and leaves it there |
 | 0x101 | `PB_DATA0` | W | 16 samples of input 0, bits [2i+1:2i] = sample 16·addr+i; auto-increments `PB_ADDR0`; burst it with a fixed address (command bit 6 = 0) |
@@ -673,8 +674,11 @@ end of the wires, so a master that samples on the next rising edge needs SCK low
 plus its own setup time: above about 20 MHz, sample half a clock late (the OCTOSPI's SSHIFT).
 
 The shape (command, address, count and check byte, dummy cycles, data) is the STM32
-OCTOSPI's indirect mode: instruction 8 bits on one line, address 16 bits on one line, two
-alternate bytes on one line (the count, then the check byte), 8 dummy cycles on reads and 0
+OCTOSPI's indirect mode: instruction 8 bits on one line, then the word address, the count and
+the check byte as one address of 32 bits on one line (the peripheral sends an address high
+byte first, so AR = address << 16 | count << 8 | check byte; an address of 16 bits and two
+alternate bytes would be the same frame if ABR's high byte goes out first, which the
+reference manual does not say), 8 dummy cycles on reads and 0
 on writes, data on one line or four with the CRC-16 and the closing byte as part of it: DLR =
 4n + 2 for a read of n words (4n + 3 bytes) and 4n + 1 for a write (4n + 2 bytes), CKMODE 0,
 DLYBYP 1, SSHIFT as above, CSHT long enough for the gap between frames (NCS stays high for CSHT + 1 clock cycles:
