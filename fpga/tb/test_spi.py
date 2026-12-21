@@ -47,6 +47,7 @@ CASES = [
     "clocks_after_a_read_change_nothing",
     "reads_fetch_exactly_their_words",
     "soft_reset_clears_link_status",
+    "link_counters_wrap_and_go_on",
     "hard_reset_of_one_fabric_clock_clears_link_status",
     "aborted_header_and_read_leave_no_trace",
     "cs_glitch_restarts_the_framing",

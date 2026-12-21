@@ -66,9 +66,9 @@
 // request FIFO full. The fabric side counts it, from the count in the header: a write frame
 // that is followed by a frame end, or by the next header, with words still owed. A write
 // whose header itself found the FIFO full is not seen there, and is an overrun only.
-// wr_failed wraps; clr zeroes it.
 //
-// bad_frames, overruns and underruns count frames and saturate; clr zeroes them. An overrun
+// bad_frames, overruns, underruns and wr_failed count frames modulo their widths, so that
+// two reads can be compared for as long as the core runs; clr zeroes them. An overrun
 // is any request refused, a read's command and address included; an underrun is a response
 // FIFO found empty when a word of the frame is taken, which happens at the last bit of the
 // word before it (the last dummy clock for the first). An event still crossing from the SCK
@@ -372,7 +372,7 @@ module spi_slave (
         .empty(resp_empty)
     );
 
-    // the event counts, followed from the SCK domain and added up with saturation
+    // the event counts, followed from the SCK domain and added up modulo their widths
     function [7:0] gray_to_bin(input [7:0] g);
         gray_to_bin = g ^ (g >> 1) ^ (g >> 2) ^ (g >> 3) ^ (g >> 4) ^ (g >> 5) ^ (g >> 6)
                     ^ (g >> 7);
@@ -384,9 +384,6 @@ module spi_slave (
     wire [7:0] und_now = gray_to_bin(und_s2);
     wire [7:0] ovr_new = ovr_now - ovr_seen;
     wire [7:0] und_new = und_now - und_seen;
-    wire [16:0] bad_sum = {1'b0, bad_frames} + {9'd0, bad_new};
-    wire [8:0]  ovr_sum = {1'b0, overruns} + {1'b0, ovr_new};
-    wire [8:0]  und_sum = {1'b0, underruns} + {1'b0, und_new};
     always @(posedge clk) begin
         bad_s1 <= bad_gray; bad_s2 <= bad_s1;
         ovr_s1 <= ovr_gray; ovr_s2 <= ovr_s1;
@@ -406,9 +403,9 @@ module spi_slave (
                 bad_frames <= 16'd0; overruns <= 8'd0; underruns <= 8'd0; wr_failed <= 16'd0;
             end else begin
                 if (wr_short) wr_failed <= wr_failed + 16'd1;
-                bad_frames <= bad_sum[16] ? 16'hFFFF : bad_sum[15:0];
-                overruns   <= ovr_sum[8] ? 8'hFF : ovr_sum[7:0];
-                underruns  <= und_sum[8] ? 8'hFF : und_sum[7:0];
+                bad_frames <= bad_frames + {8'd0, bad_new};
+                overruns   <= overruns + ovr_new;
+                underruns  <= underruns + und_new;
             end
         end
     end
