@@ -45,6 +45,7 @@ def test_header():
     for addr, n in ((0x1004, 0), (0x1004, 257), (0x10000, 1), (-1, 1)):
         with pytest.raises(ValueError):
             frame.header(0x81, addr, n)
+    assert frame.header(0x81, 0xFFFF, 256)[1:4] == b"\xff\xff\x00"
 
 
 def flipped(data: bytes, bit: int) -> bytes:
