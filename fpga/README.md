@@ -42,11 +42,12 @@ largest that places and routes from three placement seeds (`SEED=1`, `2`, `3`) w
 fabric clock at least 20 % above its 40.1 MHz constraint and the SCK domain at least 20 %
 above its 25 MHz. Eleven channels fill 66 % of the logic cells and route from all three
 in five to seven minutes, at 76.0 to 83.1 MHz and 154.3 to 164.5 MHz. Twelve
-(22,782 cells, 71 %) route from seeds 2 and 3, at 62.6 and 69.1 MHz,
-and not from seed 1: its router ran 418 iterations in 45 minutes and never had fewer than 191
-overused wires. Thirteen (25,015 cells, 78 %) did not route from any of the three in 45
-minutes. A build that routes from one seed is a valid image, so a twelve-channel one can
-be had by trying seeds; it is not a count to plan on.
+(22,782 cells, 71 %) were tried from six seeds and route from two, seeds 2 and 3, at 62.6
+and 69.1 MHz. From seeds 1, 4, 5 and 6 the router was stopped after 45 minutes: at its best
+it still had 181 overused wires from seed 6 (459 iterations), 191 from seed 1 (418), 1,287
+from seed 5 and 4,878 from seed 4. Thirteen (25,015 cells, 78 %) did not route from any of
+seeds 1 to 3 in 45 minutes. A build that routes from one seed is a valid image, so a
+twelve-channel one can be had by trying seeds, two in six here; it is not a count to plan on.
 
 Each of the two playback RAMs takes 18 EBR: a 32-bit word only fits the block's 512 × 36 geometry,
 so 9,216 words need 18 blocks (packing 18 samples into 36-bit words would hold 165,888 samples
