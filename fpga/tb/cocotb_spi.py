@@ -268,6 +268,38 @@ async def old_format_frames_are_rejected(dut):
 
 
 @cocotb.test()
+async def wrong_signature_under_a_right_check_byte_is_rejected(dut):
+    # each of the 31 other values of the command's low five bits, in each of the eight
+    # commands, in a frame that is whole otherwise: the check byte is that of the header as
+    # sent and a write carries its CRC-16. The signature alone rejects it
+    spi = await start(dut)
+    await spi.write(R.MEAS_PERIOD, 0x12345678)
+    log: list = []
+    cocotb.start_soon(watch_bus(dut, log))
+    fast = SpiMaster(dut, RATED_NS)
+    body = words_be([0xFFFFFFFF])
+    rejected = 0
+    for signature in range(32):
+        if signature == R.CMD_SIGNATURE:
+            continue
+        for flags in range(8):
+            command = flags << 5 | signature
+            head = bytes([command, R.MEAS_PERIOD >> 8, R.MEAS_PERIOD & 0xFF, 1])
+            head += bytes([frame.crc8(head)])
+            quad = bool(command & R.CMD_QUAD)
+            if command & 0x80:  # a write
+                await fast.transfer(head, body + frame.crc16(head + body).to_bytes(2, "big"), quad=quad)
+            else:
+                await fast.transfer(head, n_in=7, quad=quad, dummy=8, driven=False)
+            rejected += 1
+    await ClockCycles(dut.clk, 20)
+    assert log == []
+    assert await link_status(spi) == (rejected, 0, 0)
+    assert await link_status2(spi) == 0
+    assert await spi.read(R.MEAS_PERIOD) == 0x12345678
+
+
+@cocotb.test()
 async def frames_slipped_by_one_and_two_clocks_are_rejected(dut):
     # a frame behind one or two stray clocks, with lane 0 low or high in them, and a frame
     # whose first one or two clocks were lost, so that the top bits of the address stand

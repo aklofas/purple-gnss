@@ -13,6 +13,7 @@ CASES = [
     "bad_signature_frame_is_ignored_and_counted",
     "header_single_bit_errors_are_rejected_and_counted",
     "old_format_frames_are_rejected",
+    "wrong_signature_under_a_right_check_byte_is_rejected",
     "frames_slipped_by_one_and_two_clocks_are_rejected",
     "count_of_zero_is_256_words",
     "sck_at_1_to_4_and_1_to_1_of_the_fabric_clock",
