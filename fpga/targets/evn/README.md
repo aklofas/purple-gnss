@@ -10,9 +10,9 @@ From this directory (`fpga/targets/evn`):
 
 ```
 ./build.sh            # one channel: build/n1/top.bit, report.txt
-./build.sh 11         # eleven channels, the most that route from every seed tried: build/n11/
+./build.sh 10         # ten channels, the most that route from every seed tried: build/n10/
 ./build.sh 12 ca      # twelve channels with 1,023-chip code memories and no data code: build/ca12/
-SEED=2 ./build.sh 11  # the same design placed from another seed: build/n11-s2/
+SEED=2 ./build.sh 10  # the same design placed from another seed: build/n10-s2/
 openFPGALoader -b crosslinknx_evn build/n1/top.bit
 ```
 
@@ -139,7 +139,9 @@ then, as the loaded design does on the lanes), and a four-lane read by the OCTOS
 21.3 MHz returned `0x88888888` in every word, as it did while SW2 held the design in reset:
 that master drives IO3 high and IO2 low through the command and the address, and the
 pull-down had not brought lane 3 down by the end of the read. With a wire off, a read returns
-whatever the MCU's own pin floats to.
+whatever the MCU's own pin floats to. Those reads were of the frame without a CRC; a read
+frame now ends in a closing byte that lanes at rest cannot produce
+([Reads](../../README.md#reads)).
 
 One configuration pin was checked as an ordinary pin: with a bitstream from this toolchain,
 ball D14 (MSPI DQ2, pin 11 of the parallel configuration header J20) was seen toggling as an
@@ -184,24 +186,30 @@ wires and no supply wire between the boards.
 2. Put the six pins on OCTOSPI1 (alternate function 9 on PB2, PD11, PD12, PE2 and PD13, 10 on
    PG6; the OCTOSPI I/O manager's port 1) and configure it for indirect mode (IMODE and
    ADMODE = 1 line, DMODE = 1 line or 4):
-   instruction 8 bits, address 16 bits, 8 dummy cycles on reads and none on writes, DLR =
-   4n − 1 for n words, CKMODE 0 (clock idle low), SSHIFT 0 (1 above about 20 MHz: the read
+   instruction 8 bits, address 16 bits, two alternate bytes (ABMODE 1 line, ABSIZE 16 bits:
+   the word count, then the header's check byte), 8 dummy cycles on reads and none on
+   writes, DLR = 4n + 2 for a read of n words and 4n + 1 for a write (the CRC-16 and a
+   read's closing byte are clocked as data), CKMODE 0 (clock idle low), SSHIFT 0 (1 above about 20 MHz: the read
    data is 14 to 18 ns behind the falling edge of CLK), DLYBYP 1 (no delay block), DEVSIZE
    31 (the address is a word index, so the OCTOSPI's byte-based size check must never bind),
    and a prescaler for a CLK of up to 25 MHz (kernel clock / (PRESCALER + 1)). Every other
    OCTOSPI field stays at its reset value of 0 (DQSE, CSBOUND, REFRESH, MAXTRAN, DMM: do not
    start from a flash memory's configuration). Do not go
    much below 1 MHz: a dump's service in step 4 is a burst of eight words and a write,
-   about 345 CLK cycles on one line (410 with a poll of `DUMP_PENDING`) plus the host's
+   416 CLK cycles on one line (520 with a poll of `DUMP_PENDING`) plus the host's
    turnaround, against 0.64 ms between
    dumps (`DUMP_MISSED` counts up when it no longer fits). The OCTOSPI holds NCS high for at
    least a CLK cycle between commands; the slave wants five fabric clocks, 143 ns at the
    slowest, so from 7 MHz up set CSHT for it
    ([Frame spacing](../../README.md#frame-spacing)). Words go out high byte first, so
-   byte-swap each 32-bit word of a little-endian buffer. The command bytes are 0x16 read and
-   0x96 write, plus 0x40 to auto-increment the address and 0x20 for data on four lanes. Read
-   `ID` (0x0000) and expect `0x50474E53`, `VERSION` (0x0001) = `0x000F0500` (register map
-   0x0500), `LINK_STATUS` (0x000F) = 0.
+   byte-swap each 32-bit word of a little-endian buffer. The command bytes are 0x01 read and
+   0x81 write, plus 0x40 to auto-increment the address and 0x20 for data on four lanes.
+   Every frame carries its word count and check byte; append the CRC-16 to every write, and
+   take a read's words only when its CRC-16 and closing byte are right
+   ([SPI transaction](../../README.md#spi-transaction); `fpgamodel.frame` is the
+   reference). Read `ID` (0x0000) and expect `0x50474E53`,
+   `VERSION` (0x0001) = `0x001F0500` (register map 0x0500, checked frames), `LINK_STATUS`
+   (0x000F) = 0 and `LINK_STATUS2` (0x0016) = 0.
 3. On the host, acquire the first 3 ms of the recording `L1_20211226_082401_24MHz_I.bin`
    (real samples at 24 MHz, IF 6 MHz; `pyrx.acquisition.acquire_l1ca`,
    PRN 1 to 32, keep the strongest) and convert the samples with
@@ -215,7 +223,8 @@ wires and no supply wire between the boards.
    (`fpgamodel.quantize.code_bits(pyrx.codes.gps_ca(prn))`, also what `Channel` takes) to
    `CODE_WR_DATA` (0x100A) as two bursts of 16, reading `CODE_WR_ADDR` between them (expect
    16); `PB_ADDR0` (0x0100) = 0 and the 4,500 sample words (`fpgamodel.quantize.pack_words`) to
-   `PB_DATA0` (0x0101), then read `PB_ADDR0` (expect 4500); both data bursts use a fixed address
+   `PB_DATA0` (0x0101) as 18 frames, a frame holding at most 256 words, then read `PB_ADDR0`
+   (expect 4500); both data bursts use a fixed address
    (command bit 6 = 0), and the read-backs show how many words the link delivered. Then
    `CARR_STEP`, `CODE_STEP`, `CARR_PHASE` = 0, `CODE_PHASE_FRAC`, `CODE_CHIP` (0x1003 to
    0x1007); `CH_CTRL` (0x1000) = 1; `CTRL` = 5 (enable, playback source); `PLAYBACK_LEN` =
@@ -239,12 +248,12 @@ wires and no supply wire between the boards.
    In `fpga/tb/cocotb_spi.py`, `board_sequence_over_spi` is this sequence in simulation on
    one lane with synthetic samples, `board_sequence_over_spi_quad` the same on four lanes and
    `board_sequence_over_spi_recording` on one lane with the recording. At the end
-   `LINK_STATUS` must still read 0.
+   `LINK_STATUS` and `LINK_STATUS2` must still read 0.
 
 The default build (`./build.sh`, `build/n1/top.bit`) takes the same steps for a pilot signal
 with these differences: `CODE_LEN_MAX` (0x0010) reads 10230 and `N_SUMS` (0x0011) reads 8; both
 codes are loaded, the pilot's 320 words from `CODE_WR_ADDR` = 0 and the data code's from
-0x200; the samples are 1-bit I/Q (`fpgamodel.quantize.to_iq_sign` on `pyrx`'s samples of
+0x200, each as two frames (256 words and 64); the samples are 1-bit I/Q (`fpgamodel.quantize.to_iq_sign` on `pyrx`'s samples of
 `L5_20211226_082401_24MHz_IQ.bin`) and `INPUT_FMT` (0x0015) = 1 says so; `CODE_STEP_HI` (0x100E) is
 written before `CODE_STEP`; and a dump is a burst of ten words.
 `pilot_dump_read_on_four_lanes_and_on_one` in the same bench file exercises these differences
@@ -264,5 +273,6 @@ What has run on a board: with the builds of register map 0x0400, whose channels 
 kind per build, these steps returned the model's sums in every dump, six from the L1 C/A
 builds and eight from the one-channel build with a GPS L5 signal of the recording and from
 the first and last channel of the eight-channel build with a GPS L5 and a Galileo E5a
-signal. No build of register map 0x0500 has been loaded on a board: for these builds the
-sequence has run in simulation only.
+signal. Those builds spoke the frame before this one, without a count or a CRC. No build of
+register map 0x0500 has been loaded on a board, with either frame: for these builds, and
+for the checked frame, the sequence has run in simulation only.
