@@ -519,6 +519,22 @@ async def collect_dumps(
         )
 
 
+def words_be(words) -> bytes:
+    """32-bit words as the bytes a frame carries, high byte first."""
+    return b"".join(int(w).to_bytes(4, "big") for w in words)
+
+
+async def watch_bus(dut, log: list) -> None:
+    """Append ("w", address, data) for every write and ("r", address) for every read the slave
+    puts on the register bus."""
+    while True:
+        await RisingEdge(dut.clk)
+        if int(dut.bus_we.value):
+            log.append(("w", int(dut.bus_addr.value), int(dut.bus_wdata.value)))
+        if int(dut.bus_re.value):
+            log.append(("r", int(dut.bus_addr.value)))
+
+
 class SpiMaster:
     """Bit-banged SPI master (mode 0, MSB first) for rx_spi, satisfying RegAccess.
 
@@ -533,6 +549,8 @@ class SpiMaster:
     lanes the slave drives: none while chip select is high, during the command, the address,
     the dummy clocks and a write's data; lane 1, or all four in a quad frame, during read
     data.
+
+    Every frame, whole or malformed, goes through `head` and `transfer`.
     """
 
     def __init__(self, dut, sck_period_ns: float = 82.6, quad: bool = False,
@@ -547,6 +565,7 @@ class SpiMaster:
         dut.spi_io_i.value = 0
         dut.spi_cs_n.value = 1
         self.released_samples = 0  # read-data samples taken while the slave had let go
+        self._open = False  # a frame left open by transfer(..., end=False)
 
     def _expect_driven(self, lanes: int) -> None:
         if int(self.dut.spi_cs_n.value):
@@ -554,7 +573,7 @@ class SpiMaster:
         driven = int(self.dut.spi_io_oe.value)
         assert driven == lanes, f"slave drives lanes {driven:04b}, expected {lanes:04b}"
 
-    async def _clock(self, out: int = 0, driven: int = 0):
+    async def clock(self, out: int = 0, driven: int = 0):
         """One SCK cycle with `out` on the four lanes; returns the slave's lane outputs as
         they stood just before the rising edge, where it must drive exactly `driven`."""
         dut = self.dut
@@ -575,32 +594,18 @@ class SpiMaster:
 
     async def _byte(self, out: int) -> None:
         for i in range(8):
-            await self._clock((out >> (7 - i)) & 1)
+            await self.clock((out >> (7 - i)) & 1)
 
-    async def _word_out(self, word: int, quad: bool) -> None:
-        if quad:
-            for shift in range(28, -4, -4):
-                await self._clock((word >> shift) & 0xF)
-        else:
-            for shift in (24, 16, 8, 0):
-                await self._byte((word >> shift) & 0xFF)
-
-    async def _word_in(self, quad: bool) -> int:
-        word = 0
-        if quad:
-            for _ in range(8):
-                word = (word << 4) | int(await self._clock(driven=0b1111))
-        else:
-            for _ in range(32):
-                word = (word << 1) | int((await self._clock(driven=0b0010))[1])
-        return word
-
-    def _command(self, write: bool, increment: bool, quad: bool | None) -> tuple[int, bool]:
+    def head(self, write: bool, addr: int, n: int, increment: bool = True,
+             quad: bool | None = None) -> bytes:
+        """The header bytes of a frame of `n` words at `addr`; `quad` None is the master's own
+        lane mode."""
         quad = self.quad if quad is None else quad
         command = R.CMD_WRITE if write else R.CMD_READ
-        return command | (R.CMD_INCR if increment else 0) | (R.CMD_QUAD if quad else 0), quad
+        command |= (R.CMD_INCR if increment else 0) | (R.CMD_QUAD if quad else 0)
+        return bytes([command, addr >> 8, addr & 0xFF])
 
-    async def _begin(self, command: int, addr: int, phase_ps: int | None = None) -> None:
+    async def _begin(self, phase_ps: int | None) -> None:
         if phase_ps is None:
             phase_ps = random.randint(1, 1000 * CLK_NS - 1)  # any phase of the fabric clock
         else:
@@ -609,11 +614,10 @@ class SpiMaster:
         self._expect_driven(0)
         self.dut.spi_cs_n.value = 0
         await Timer(self.half_ns, unit="ns")
-        await self._byte(command)
-        await self._byte(addr >> 8)
-        await self._byte(addr & 0xFF)
 
-    async def _end(self) -> None:
+    async def end(self) -> None:
+        """Raise chip select and keep it high for the master's frame spacing."""
+        self._open = False
         await Timer(self.half_ns, unit="ns")
         self.dut.spi_cs_n.value = 1
         self.dut.spi_io_i.value = 0
@@ -622,21 +626,60 @@ class SpiMaster:
         await Timer(self.cs_high_ns, unit="ns")
         self._expect_driven(0)
 
+    async def transfer(self, head: bytes, out: bytes = b"", n_in: int = 0, *,
+                       quad: bool = False, dummy: int = 0, flip: int | None = None,
+                       driven: bool = True, phase_ps: int | None = None,
+                       end: bool = True) -> bytes:
+        """One chip-select assertion, or the next piece of one that `end=False` left open:
+        `head` on lane 0, `dummy` clocks nobody drives, `out` on lane 0 or with `quad` on four
+        lanes, then `n_in` bytes sampled from lane 1 or from four lanes, which are returned.
+
+        `flip` is the index of one bit, counted over `head` then `out` in the order a single
+        lane carries them, that is sent inverted. With `driven=False` the slave must stay off
+        the lanes during the `n_in` bytes, and what comes back is what their pull-downs give.
+        A frame starts at `phase_ps` behind a fabric clock edge, or at a random phase.
+        """
+        sent = bytearray(head + out)
+        if flip is not None:
+            sent[flip // 8] ^= 0x80 >> (flip % 8)
+        if not self._open:
+            await self._begin(phase_ps)
+            self._open = True
+        for byte in sent[:len(head)]:
+            await self._byte(byte)
+        for _ in range(dummy):
+            await self.clock()
+        for byte in sent[len(head):]:
+            if quad:
+                await self.clock(byte >> 4)
+                await self.clock(byte & 0xF)
+            else:
+                await self._byte(byte)
+        lanes = (0b1111 if quad else 0b0010) if driven else 0
+        data = bytearray()
+        for _ in range(n_in):
+            byte = 0
+            if quad:
+                for _ in range(2):
+                    byte = (byte << 4) | int(await self.clock(driven=lanes))
+            else:
+                for _ in range(8):
+                    byte = (byte << 1) | int((await self.clock(driven=lanes))[1])
+            data.append(byte if driven else 0)
+        if end:
+            await self.end()
+        return bytes(data)
+
     async def write_words(self, addr: int, words, increment: bool = True, quad: bool | None = None) -> None:
-        command, quad = self._command(True, increment, quad)
-        await self._begin(command, addr)
-        for w in words:
-            await self._word_out(int(w), quad)
-        await self._end()
+        quad = self.quad if quad is None else quad
+        out = words_be(words)
+        await self.transfer(self.head(True, addr, len(out) // 4, increment, quad), out, quad=quad)
 
     async def read_words(self, addr: int, n: int, increment: bool = True, quad: bool | None = None) -> list[int]:
-        command, quad = self._command(False, increment, quad)
-        await self._begin(command, addr)
-        for _ in range(8):  # dummy clocks: nobody drives
-            await self._clock()
-        words = [await self._word_in(quad) for _ in range(n)]
-        await self._end()
-        return words
+        quad = self.quad if quad is None else quad
+        data = await self.transfer(self.head(False, addr, n, increment, quad), n_in=4 * n,
+                                   quad=quad, dummy=8)
+        return [int.from_bytes(data[i:i + 4], "big") for i in range(0, 4 * n, 4)]
 
     async def write(self, addr: int, data: int) -> None:
         await self.write_words(addr, [data])
@@ -647,64 +690,40 @@ class SpiMaster:
     # ---- malformed transactions ----
     async def abort_mid_word(self, addr: int, data: int) -> None:
         """A write cut short by CS after two data bytes."""
-        await self._begin(R.CMD_WRITE | R.CMD_INCR, addr)
-        await self._byte(data >> 24)
-        await self._byte((data >> 16) & 0xFF)
-        await self._end()
+        await self.transfer(self.head(True, addr, 1, quad=False), words_be([data])[:2])
 
     async def abort_in_header(self, addr: int) -> None:
         """A write whose CS rises after the command byte and the first address byte."""
-        await Timer(random.randint(1, 1000 * CLK_NS - 1), unit="ps")
-        self.dut.spi_cs_n.value = 0
-        await Timer(self.half_ns, unit="ns")
-        await self._byte(R.CMD_WRITE | R.CMD_INCR)
-        await self._byte(addr >> 8)
-        await self._end()
+        await self.transfer(self.head(True, addr, 1, quad=False)[:2])
 
     async def read_words_aborted(self, addr: int, n_full: int, extra_bytes: int) -> list[int]:
         """A read burst cut short by CS `extra_bytes` into word n_full + 1."""
-        await self._begin(R.CMD_READ | R.CMD_INCR, addr)
-        await self._byte(0)
-        words = [await self._word_in(False) for _ in range(n_full)]
-        for _ in range(8 * extra_bytes):
-            await self._clock(driven=0b0010)
-        await self._end()
-        return words
+        data = await self.transfer(self.head(False, addr, n_full + 1, quad=False),
+                                   n_in=4 * n_full + extra_bytes, dummy=8)
+        return [int.from_bytes(data[i:i + 4], "big") for i in range(0, 4 * n_full, 4)]
 
     async def read_header_only(self, addr: int, quad: bool = False) -> None:
         """A read whose CS rises right after the address: no dummy clock, no data."""
-        await self._begin(self._command(False, True, quad)[0], addr)
-        await self._end()
+        await self.transfer(self.head(False, addr, 1, quad=quad))
 
     async def write_with_slipped_clock(self, addr: int, data: int) -> None:
         """A whole single-word write behind one stray clock: every bit lands a place late."""
-        await Timer(random.randint(1, 1000 * CLK_NS - 1), unit="ps")
-        self.dut.spi_cs_n.value = 0
-        await Timer(self.half_ns, unit="ns")
-        await self._clock(0)
-        for byte in (R.CMD_WRITE, addr >> 8, addr & 0xFF, *data.to_bytes(4, "big")):
-            await self._byte(byte)
-        await self._end()
+        await self.transfer(b"", end=False)
+        await self.clock(0)
+        await self.transfer(self.head(True, addr, 1, increment=False, quad=False), words_be([data]))
 
     async def raw_frame(self, data: bytes) -> None:
         """Bytes on lane 0 in one chip-select assertion, the slave expected to drive nothing."""
-        await Timer(random.randint(1, 1000 * CLK_NS - 1), unit="ps")
-        self.dut.spi_cs_n.value = 0
-        await Timer(self.half_ns, unit="ns")
-        for byte in data:
-            await self._byte(byte)
-        await self._end()
+        await self.transfer(data)
 
     async def write_words_cs_glitch(self, addr: int, words, glitch_clocks: int) -> None:
         """An auto-increment write burst with CS pulsed high for `glitch_clocks` fabric clocks
         after the first word; the slave then parses the following bytes as a new header."""
-        await self._begin(R.CMD_WRITE | R.CMD_INCR, addr)
-        await self._word_out(int(words[0]), False)
+        await self.transfer(self.head(True, addr, len(words), quad=False), words_be(words[:1]),
+                            end=False)
         await Timer(self.half_ns, unit="ns")
         self.dut.spi_cs_n.value = 1
         await Timer(glitch_clocks * CLK_NS, unit="ns")
         self.dut.spi_cs_n.value = 0
         await Timer(self.half_ns, unit="ns")
-        for w in words[1:]:
-            await self._word_out(int(w), False)
-        await self._end()
+        await self.transfer(b"", words_be(words[1:]))
