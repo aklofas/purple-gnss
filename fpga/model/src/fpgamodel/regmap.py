@@ -39,7 +39,7 @@ PLAYBACK_CTRL = 0x0B
 PLAYBACK_LEN = 0x0C
 PB_DEPTH = 0x0D
 MEAS_SEQ = 0x0E  # measurement strobes since reset: read before and after the MEAS_* words
-LINK_STATUS = 0x0F  # 15:0 frames rejected by signature, 23:16 write overruns, 31:24 read underruns
+LINK_STATUS = 0x0F  # 15:0 frames rejected by their header, 23:16 write overruns, 31:24 read underruns
 # what the build is
 CODE_LEN_MAX = 0x10  # chips of code memory per code: the largest CH_CODE_LEN
 N_SUMS = 0x11  # correlator sums per dump: 6, or 8 in a build with the data code
@@ -50,6 +50,7 @@ BUILD_ID = 0x13
 N_INPUTS = 0x14  # sample inputs: 2
 # bit i set: input i carries complex samples of one bit per part; clear: real sign and magnitude
 INPUT_FMT = 0x15
+LINK_STATUS2 = 0x16  # 15:0 write frames whose last word did not land
 # DUMP_ACK + k, write-only: clears slot k's pending bit if the word is the count of the dump in
 # its holding registers
 DUMP_ACK = 0x40

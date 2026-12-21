@@ -3,7 +3,8 @@
 // bus, with the global registers, two sample inputs behind the source mux (front-end pins or
 // the playback RAMs), a 48-bit count of the valid samples and an event input stamped with
 // that count. Each channel takes the samples of one input, and each input has its format. The
-// link_* inputs are the SPI slave's error counters, read back as LINK_STATUS. The register
+// link_* inputs are the SPI slave's error counters, read back as LINK_STATUS and
+// LINK_STATUS2. The register
 // map is documented in
 // fpga/README.md and mirrored by fpgamodel.regmap.
 //
@@ -35,6 +36,7 @@ module rx_core #(
     input  wire [15:0] link_bad_frames,
     input  wire [7:0]  link_overruns,
     input  wire [7:0]  link_underruns,
+    input  wire [15:0] link_wr_failed,
     input  wire [15:0] bus_addr,
     input  wire [31:0] bus_wdata,
     input  wire        bus_we,
@@ -71,7 +73,8 @@ module rx_core #(
                       A_EVT_CTRL = 12'h200, A_EVT_SEQ = 12'h201, A_EVT_SAMPLE_LO = 12'h202,
                       A_EVT_SAMPLE_HI = 12'h203, A_EVT_MISSED = 12'h204,
                       A_CODE_LEN_MAX = 12'h010, A_N_SUMS = 12'h011, A_CODE_EPOCHS = 12'h012,
-                      A_BUILD_ID = 12'h013, A_N_INPUTS = 12'h014, A_INPUT_FMT = 12'h015;
+                      A_BUILD_ID = 12'h013, A_N_INPUTS = 12'h014, A_INPUT_FMT = 12'h015,
+                      A_LINK_STATUS2 = 12'h016;
     // a slot's offsets are in ch_slot.v; the core answers the measurement's sample count
     localparam [7:0] C_CODE_WR_DATA = 8'h0A, C_MEAS_SAMPLE_LO = 8'h34, C_MEAS_SAMPLE_HI = 8'h35;
 
@@ -253,6 +256,7 @@ module rx_core #(
                     A_PB_DEPTH: bus_rdata <= PB_DEPTH;
                     A_MEAS_SEQ: bus_rdata <= meas_seq;
                     A_LINK_STATUS: bus_rdata <= {link_underruns, link_overruns, link_bad_frames};
+                    A_LINK_STATUS2: bus_rdata <= {16'd0, link_wr_failed};
                     A_PB_ADDR0: bus_rdata <= pb_addr0;
                     A_PB_ADDR1: bus_rdata <= pb_addr1;
                     A_EVT_CTRL: bus_rdata <= {30'd0, evt_falling, evt_enable};
