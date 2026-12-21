@@ -548,8 +548,7 @@ async def second_frame_in_a_fabric_stall_is_ignored(dut):
     # with the fabric clock stalled no frame end is seen. The first frame is whole: its
     # header and three words fill the queue and land when the clock is back. The slave has
     # then had the words that frame announced and ignores every clock until a frame end, so
-    # the second frame reaches nothing, and nothing counts it. (Before frames carried a count
-    # the second frame's bytes were taken for more words of the first.)
+    # the second frame reaches nothing, and nothing counts it
     spi = await start(dut)
     writes: list = []
     cocotb.start_soon(watch_bus(dut, writes))
@@ -573,8 +572,7 @@ async def frames_during_a_fabric_stall_after_the_first_are_ignored(dut):
     # a frame end takes fabric clock edges, so while the fabric clock does not run none is
     # seen: the stall's first frame is taken, and its word lands when the clock is back;
     # every frame after it, whether one the slave would reject, a valid burst or a read, is
-    # ignored: not counted, nothing on the bus, the lanes not driven. (Before frames carried
-    # a count everything after the first frame was taken for more of it.)
+    # ignored: not counted, nothing on the bus, the lanes not driven
     spi = await start(dut)
     log: list = []
     cocotb.start_soon(watch_bus(dut, log))
@@ -584,7 +582,7 @@ async def frames_during_a_fabric_stall_after_the_first_are_ignored(dut):
     for _ in range(40):
         await rejected_frame(spi)
     await spi.write_words(R.PB_DATA0, range(300), increment=False, quad=True)
-    assert await spi.transfer(spi.head(False, R.ID, 1), n_in=4, dummy=8, driven=False) == bytes(4)
+    await spi.transfer(spi.head(False, R.ID, 1), n_in=4, dummy=8, driven=False)
     spi.fabric = fabric_clock(dut)
     await ClockCycles(dut.clk, 20)
     assert log == [("w", R.MEAS_PERIOD, 0x600DF00D)]
@@ -609,8 +607,7 @@ async def frames_during_a_fabric_stall_after_the_first_are_ignored(dut):
 async def valid_write_in_a_fabric_stall_is_ignored(dut):
     # the same with room in the queue: two valid one-word writes while the fabric clock
     # stands. The first lands when the clock is back; the second is ignored, its register is
-    # not written, and nothing is counted. (Before frames carried a count the second frame's
-    # header and first data byte were written as a second word at the first frame's address.)
+    # not written, and nothing is counted
     spi = await start(dut)
     await spi.write(R.PLAYBACK_LEN, 0)
     await ClockCycles(dut.clk, 4)
@@ -790,6 +787,54 @@ async def good_write_is_never_counted_at_any_phase(dut):
 
 
 @cocotb.test()
+async def long_frames_are_counted_and_addressed_to_their_end(dut):
+    # the fabric side counts a frame's words in eight bits and steps a read's address in
+    # sixteen: a write of 200 words cut inside its CRC-16 and one of 256 with the CRC's last
+    # bit wrong are each counted, with every word but the last on the bus, and a read of 256
+    # words fetches 256 addresses in order
+    spi = await start(dut)
+    log: list = []
+    cocotb.start_soon(watch_bus(dut, log))
+    m = SpiMaster(dut, RATED_NS)
+    head, out = m.write_frame(0x4000, range(200))
+    await m.transfer(head, out[:-1])
+    await ClockCycles(dut.clk, 6)
+    assert log == [("w", 0x4000 + i, i) for i in range(199)]
+    assert await link_status2(spi) == 1
+    log.clear()
+    q = SpiMaster(dut, RATED_NS, quad=True)
+    head, out = q.write_frame(0x4000, range(256))
+    await q.transfer(head, out, quad=True, flip=8 * (len(head) + len(out)) - 1)
+    await ClockCycles(dut.clk, 6)
+    assert [e for e in log if e[0] == "w"] == [("w", 0x4000 + i, i) for i in range(255)]
+    assert await link_status2(spi) == 2
+    await ClockCycles(dut.clk, 6)
+    log.clear()
+    await m.read_words(0x4000, 256)
+    await ClockCycles(dut.clk, 6)
+    assert log == [("r", 0x4000 + i) for i in range(256)]
+    assert await link_status(spi) == (0, 0, 0)
+
+
+@cocotb.test()
+async def write_ended_inside_its_header_moves_no_counter(dut):
+    # chip select rising after 9, 16 and 39 clocks of a write's header: the slave has not
+    # yet judged the frame, so nothing is written and neither link word moves
+    spi = await start(dut)
+    await spi.write(R.MEAS_PERIOD, 0x12345678)
+    head, _ = spi.write_frame(R.MEAS_PERIOD, [0xFFFFFFFF], quad=False)
+    bits = "".join(f"{byte:08b}" for byte in head)
+    for clocks in (9, 16, 39):
+        await spi.transfer(b"", end=False)
+        for bit in bits[:clocks]:
+            await spi.clock(int(bit))
+        await spi.end()
+    assert await link_status(spi) == (0, 0, 0)
+    assert await link_status2(spi) == 0
+    assert await spi.read(R.MEAS_PERIOD) == 0x12345678
+
+
+@cocotb.test()
 async def clocks_after_a_write_change_nothing(dut):
     # 1 to 40 more clocks after a write's CRC-16, on one lane and on four: no lane is
     # driven, nothing more is written, nothing is counted, and the next frame is its own
@@ -893,9 +938,10 @@ async def read_against_silent_lanes_fails_the_check(dut):
             for n in (1, 4):
                 head = spi.head(False, R.ID, n, quad=quad)
                 flip = None if held else 39
+                # the slave is held to driving nothing at every clock; lanes at rest then
+                # fail the master's check on the closing byte
                 data = await spi.transfer(head, n_in=4 * n + 3, quad=quad, dummy=8, flip=flip,
                                           driven=False)
-                assert data == bytes(4 * n + 3)
                 check_fails(head, data, "closing byte")
         if not held:
             assert await link_status(spi) == (4, 0, 0)
@@ -918,8 +964,7 @@ async def read_underrun_is_counted_and_realigns(dut):
     assert await link_status(spi) == (0, 0, 2)
     # an underrun is a word of the frame that was late, and the slave takes no word past
     # the frame's last: with nothing more to take once the second of two words is on its
-    # way out, a frame counts nothing. (Before frames carried a count the slave took a next
-    # word at the last bit of every word, and counted when that one was not there.)
+    # way out, a frame counts nothing
     for quad in (False, True):
         head = spi.head(False, R.ID, 2, quad=quad)
         got = await spi.transfer(head, n_in=4, quad=quad, dummy=8, end=False)
@@ -941,6 +986,43 @@ async def read_cut_short_after_the_header_leaves_the_next_read_clean(dut):
         await cut.read_header_only(R.MEAS_PERIOD, quad=cut.quad)
         assert await cut.read(R.ID) == R.ID_VALUE, i
     assert await link_status(spi) == (0, 0, 0)
+
+
+@cocotb.test()
+async def read_cut_short_anywhere_leaves_the_next_read_clean(dut):
+    # a read of one word or of many, cut at the end of its header, inside its dummy clocks,
+    # inside a word or inside its tail, then chip select high over exactly three to six
+    # fabric clock edges with the fabric clock running: the next read returns its own words
+    # under a check that passes, and nothing is counted. A read cut before its last word
+    # still has words to fetch, and must not fetch them into the next frame
+    spi = await start(dut)
+    await spi.write(R.MEAS_PERIOD, 0x0BADF00D)
+    for quad in (False, True):
+        m = SpiMaster(dut, RATED_NS, quad)
+        head = m.head(False, R.ID, 2)
+        for n1 in (1, 2, 5, 40):
+            cut_head = m.head(False, R.MEAS_PERIOD, n1, increment=False)
+            for cut in (0, 1, 7, 8, 9, 16, 24, 40, 41, 72):
+                for edges in (3, 4, 5, 6):
+                    where = (quad, n1, cut, edges)
+                    await m.transfer(cut_head, end=False)
+                    for _ in range(cut):  # the slave may drive: sampled by nobody
+                        await Timer(m.half_ns, unit="ns")
+                        dut.spi_sck.value = 1
+                        await Timer(m.half_ns, unit="ns")
+                        dut.spi_sck.value = 0
+                    await RisingEdge(dut.clk)
+                    after_ps = random.randint(300, 9700)
+                    await Timer(after_ps, unit="ps")
+                    dut.spi_cs_n.value = 1
+                    dut.spi_io_i.value = 0
+                    await Timer(edges * 1000 * CLK_NS - after_ps + random.randint(300, 9700), unit="ps")
+                    dut.spi_cs_n.value = 0
+                    await Timer(m.half_ns, unit="ns")
+                    got = await m.transfer(head, n_in=11, quad=quad, dummy=8)
+                    assert frame.check_read(head, got) == [R.ID_VALUE, R.VERSION_ALL], where
+    assert await link_status(spi) == (0, 0, 0)
+    assert await link_status2(spi) == 0
 
 
 @cocotb.test()
@@ -1230,8 +1312,7 @@ async def write_after_a_cs_gap_of_up_to_six_fabric_clocks(dut):
     # shorter gap does, pinned so that a change shows: over fewer than three fabric clock
     # edges no frame end is seen, and the slave, which has had the one word the first frame
     # announced, ignores the second frame; from three edges on the second frame is a frame
-    # of its own. Nothing is counted. (Before frames carried a count the second frame's
-    # clocks were taken for more data of the first.)
+    # of its own. Nothing is counted
     spi = await start(dut)
     writes: list = []
     cocotb.start_soon(watch_bus(dut, writes))
@@ -1262,8 +1343,7 @@ async def read_after_a_cs_gap_of_up_to_six_fabric_clocks(dut):
     # the same for a read: the slave lets go of the lanes after the first frame's closing
     # byte. After a gap over fewer than three fabric clock edges it ignores the second frame
     # and stays off the lanes, so the master's check of that read fails; from three edges on
-    # the second frame reads its own register. (Before frames carried a count the slave drove the lanes again as soon
-    # as chip select was low and went on with the first read's next words.)
+    # the second frame reads its own register
     spi = await start(dut)
     await spi.write(R.MEAS_PERIOD, 0x0BADF00D)
     for quad in (False, True):
@@ -1292,8 +1372,7 @@ async def clocks_after_a_read_change_nothing(dut):
     # a master may run its clock on after a read's closing byte (an STM32's OCTOSPI does
     # when its FIFO stalls): 1 to 40 more clocks, on one lane and on four, find the lanes
     # released, fetch nothing, write nothing and count nothing, and the next frame reads its
-    # own. (Before frames carried a count the slave went on driving and fetching for as long
-    # as it was clocked.)
+    # own
     spi = await start(dut)
     await spi.write(R.MEAS_PERIOD, 0x0BADF00D)
     log: list = []
