@@ -10,9 +10,12 @@
 // by one or two clocks ahead of the command byte always is, or with a check byte that does
 // not match, is ignored to its end and counted once (the signature is compared at the
 // command byte, the check byte at the header's end). A read has eight dummy clocks between
-// the header and the data, in which the slave does not drive. The slave drives lane 1, or
-// all four, only while it sends read data. After the last word the header announced the
-// slave ignores SCK until the frame ends.
+// the header and the data, in which the slave does not drive, and after its words the
+// slave sends a CRC-16 (polynomial 0x1021 from 0xFFFF, over the five header bytes as it
+// received them and the words as it sent them, high byte first) and a closing byte, the
+// complement of the CRC's low byte as sent. The slave drives lane 1, or all four, only
+// while it sends read data and this tail. After the last word a write's header announced,
+// or a read's closing byte, the slave ignores SCK until the frame ends.
 //
 // The frame logic runs on SCK itself (inputs taken on the rising edge, outputs changed on
 // the falling edge). A frame ends, and a partial word is dropped, when CS has stayed high
@@ -34,7 +37,8 @@
 // answer to cross back, so six SCK periods must be longer than five fabric clock periods
 // plus the routing and setup of the two crossings (a few nanoseconds in a placed build). A
 // word that is not there in time is sent as zero, with every word after it in that frame,
-// and the frame is counted as an underrun. A request finding its
+// the frame's CRC-16 is sent with every bit inverted (so the closing byte is the low byte
+// of the right one), and the frame is counted as an underrun. A request finding its
 // FIFO full (the fabric takes one per clock, so only a stalled fabric clock does this) is
 // dropped with every later request of that frame, since a later word would land on an
 // earlier one's address, and the frame is counted as an overrun.
@@ -105,7 +109,7 @@ module spi_slave (
 
     // ================= SCK domain =================================================
     localparam [2:0] P_HEADER = 3'd0, P_DUMMY = 3'd1, P_READ = 3'd2, P_WRITE = 3'd3,
-                     P_IGNORE = 3'd4;
+                     P_IGNORE = 3'd4, P_TAIL = 3'd5;
     reg [2:0]  phase;
     reg [5:0]  cnt;       // clocks into the header, the dummy phase or the current word
     reg [30:0] sh;
@@ -113,10 +117,12 @@ module spi_slave (
     reg [7:0]  crc8;      // over the header's first four bytes, then shifted out bit by bit
     reg        chk_ok;    // every bit of the check byte so far was the CRC's
     reg [7:0]  words_left;  // words of the frame after the one under way
+    reg [15:0] crc16;     // over the header as received and a read's words as sent
     reg        starved;   // a read word was not there: zeros until the frame ends
     reg        dropped;   // a request found its FIFO full: none after it until the frame ends
     reg [31:0] hold;      // the next word to send, taken over on the falling edge
     reg        load, drive;
+    reg [31:0] osr;       // the word going out, shifted on the falling edge
 
     wire [7:0]  cmd_now   = {sh[6:0], io_i[0]};
     wire        sig_bad   = (phase == P_HEADER) && (cnt == 6'd7) && (cmd_now[4:0] != 5'b00001);
@@ -133,6 +139,20 @@ module spi_slave (
     wire        rd_pop    = ((phase == P_DUMMY) && (cnt[2:0] == 3'd7))
                          || ((phase == P_READ) && word_last && !frame_last);
 
+    // the CRC-16 takes the bits in the order one lane carries them, four per clock on four
+    // lanes: the header's from the pin, a read's words as they stand on the outputs
+    function [15:0] crc16_bit(input [15:0] c, input b);
+        crc16_bit = {c[14:0], 1'b0} ^ ((c[15] ^ b) ? 16'h1021 : 16'h0000);
+    endfunction
+    function [15:0] crc16_nibble(input [15:0] c, input [3:0] n);
+        crc16_nibble = crc16_bit(crc16_bit(crc16_bit(crc16_bit(c, n[3]), n[2]), n[1]), n[0]);
+    endfunction
+    wire [15:0] crc_sent  = c_quad ? crc16_nibble(crc16, osr[31:28]) : crc16_bit(crc16, osr[31]);
+    // what follows a read's words: the CRC-16, inverted after an underrun, and the
+    // complement of its low byte as sent
+    wire [15:0] tail_crc  = starved ? ~crc_sent : crc_sent;
+    wire        tail_last = c_quad ? (cnt[2:0] == 3'd5) : (cnt == 6'd23);
+
     // a request is written on the very edge that brings its last bit. At the header's last
     // edge sh holds the address, the count and seven bits of the check byte
     wire        req_we    = ((hdr_done && chk_good) || wr_word) && !dropped;
@@ -143,15 +163,16 @@ module spi_slave (
         if (frame_rst) begin
             phase <= P_HEADER; cnt <= 6'd0;
             c_read <= 1'b0; c_incr <= 1'b0; c_quad <= 1'b0;
-            crc8 <= 8'hFF; chk_ok <= 1'b1;
+            crc8 <= 8'hFF; chk_ok <= 1'b1; crc16 <= 16'hFFFF;
             starved <= 1'b0; dropped <= 1'b0; load <= 1'b0; drive <= 1'b0;
         end else begin
             load <= 1'b0;
             if (req_we && req_full) dropped <= 1'b1;
             case (phase)
                 P_HEADER: begin
-                    sh  <= {sh[29:0], io_i[0]};
-                    cnt <= cnt + 6'd1;
+                    sh    <= {sh[29:0], io_i[0]};
+                    cnt   <= cnt + 6'd1;
+                    crc16 <= crc16_bit(crc16, io_i[0]);
                     if (!cnt[5]) begin        // command, address, count: into the CRC
                         crc8 <= {crc8[6:0], 1'b0} ^ ((crc8[7] ^ io_i[0]) ? 8'h07 : 8'h00);
                     end else begin            // the check byte: against the CRC, high bit first
@@ -178,10 +199,12 @@ module spi_slave (
                 end
                 P_DUMMY, P_READ: begin
                     cnt <= (rd_pop || rd_end) ? 6'd0 : cnt + 6'd1;
+                    if (phase == P_READ) crc16 <= crc_sent;
                     if ((phase == P_READ) && word_last) words_left <= words_left - 8'd1;
-                    if (rd_end) begin         // the last word is out: let go of the lanes
-                        phase <= P_IGNORE;
-                        drive <= 1'b0;
+                    if (rd_end) begin         // the last word is out: the tail follows it
+                        phase <= P_TAIL;
+                        load  <= 1'b1;
+                        hold  <= {tail_crc, ~tail_crc[7:0], 8'd0};
                     end
                     if (rd_pop) begin
                         phase <= P_READ;
@@ -195,13 +218,19 @@ module spi_slave (
                         end
                     end
                 end
+                P_TAIL: begin
+                    cnt <= cnt + 6'd1;
+                    if (tail_last) begin      // the closing byte is out: let go of the lanes
+                        phase <= P_IGNORE;
+                        drive <= 1'b0;
+                    end
+                end
                 default: ;  // P_IGNORE: a rejected header or a finished frame, until it ends
             endcase
         end
     end
 
     // read data out, changed on the falling edge
-    reg [31:0] osr;
     reg        oe_r;
     always @(negedge sck or posedge frame_rst) begin
         if (frame_rst) begin

@@ -542,7 +542,8 @@ class SpiMaster:
     Transaction: the header of `fpgamodel.frame` (command byte of `regmap.CMD_*`: write,
     auto-increment, four data lanes, and the signature; two address bytes; the word count;
     the check byte), then that many 32-bit words; a read has eight dummy clocks before its
-    data. The header goes out on lane 0; the data goes out on lane 0 and comes back on lane
+    data and ends in a CRC-16 and a closing byte, which `read_words` checks on every frame
+    (`frame.check_read`). The header goes out on lane 0; the data goes out on lane 0 and comes back on lane
     1, or with `quad` uses all four lanes, high nibble first with lane 3 the most
     significant bit. A burst longer than a frame carries goes as several frames. The master
     is asynchronous to the fabric clock, as the board's is: a transaction starts at a random
@@ -680,11 +681,12 @@ class SpiMaster:
 
     async def read_words(self, addr: int, n: int, increment: bool = True, quad: bool | None = None) -> list[int]:
         quad = self.quad if quad is None else quad
-        data = b""
+        words: list[int] = []
         for at, count in frame.chunks(addr, n, increment):
-            data += await self.transfer(self.head(False, at, count, increment, quad),
-                                        n_in=4 * count, quad=quad, dummy=8)
-        return [int.from_bytes(data[i:i + 4], "big") for i in range(0, 4 * n, 4)]
+            head = self.head(False, at, count, increment, quad)
+            data = await self.transfer(head, n_in=4 * count + 3, quad=quad, dummy=8)
+            words += frame.check_read(head, data)  # raises FrameError
+        return words
 
     async def write(self, addr: int, data: int) -> None:
         await self.write_words(addr, [data])
