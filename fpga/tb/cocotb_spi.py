@@ -1898,12 +1898,16 @@ async def sample_count_words_are_live(dut):
 
 
 async def board_sequence_setup(spi, prn: int, doppler: float, code_offset_s: float, codes):
-    """The board test's register sequence on one channel, up to the write that starts playback."""
+    """The board test's register sequence on one channel, up to the write that starts
+    playback, in the order the README gives for a playback run: the input's format and the
+    code length, code and samples, steps and phases, the channel's enable, the global enable
+    with the source, the length, the start."""
     chip_q, frac = start_phase(code_offset_s, 1.023e6 * (1 + doppler / 1575.42e6))
     carr_step, code_step = channel_steps(doppler)
 
     assert await spi.read(R.ID) == R.ID_VALUE
     assert await spi.read(R.VERSION) == R.VERSION_ALL
+    await spi.write(R.INPUT_FMT, 0)
     await spi.write(R.ch(0, R.CH_CODE_LEN), CA_LEN)
     words = [int(w) for w in code_bits(gps_ca(prn))]
     await spi.write(R.ch(0, R.CODE_WR_ADDR), 0)
