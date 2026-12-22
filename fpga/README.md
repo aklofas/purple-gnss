@@ -673,10 +673,12 @@ it.
 ### Writes
 
 The master sends the N words and then the CRC-16 of the header and those words. Words 1 to
-N − 1 go to the bus as they arrive. Word N is held back, and goes to the bus on the clock
+N − 1 are queued for the bus as they arrive. Word N is held back, and is queued on the clock
 edge that brings the last bit of a matching CRC-16; if any bit of the CRC differs, or the
-frame ends first, it is dropped. So a one-word write lands whole or not at all, and a burst
-that fails has written its earlier words as the wire carried them. For a master:
+frame ends first, it is dropped. A queued word is written a few fabric clocks after its
+edge, behind the words queued before it. So a one-word write lands whole or not at all,
+and a burst that fails has written its earlier words as the wire carried them. For a
+master:
 
 - On a running channel, write `CARR_STEP` and `CODE_STEP` as one auto-increment frame of
   two words, every time. `CODE_STEP`, the frame's last word, commits both, so the update
@@ -796,8 +798,10 @@ to arrive. Writes are taken at one word per fabric clock, far faster than a link
 them; if the fabric clock stalls and a word finds no room, that word and the rest of its frame
 are dropped and the frame is counted, as an overrun and in `LINK_STATUS2`. A read fetches the
 words its header announces and none past them, the first when the header arrives and the
-others as the queue to the SCK side has room, so a read that the master cuts short or
-discards has still fetched: that is why no register reacts to a read.
+others as the queue to the SCK side has room (after an underrun, or once the master has cut
+the read short, nothing leaves that queue, and the fetching stops when it is full), so a
+read that the master cuts short or discards has still fetched: that is why no register
+reacts to a read.
 
 ### Frame spacing
 

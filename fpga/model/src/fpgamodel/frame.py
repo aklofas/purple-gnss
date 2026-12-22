@@ -18,7 +18,7 @@ MAX_WORDS = 256
 
 
 class FrameError(ValueError):
-    """A read whose closing byte or CRC-16 does not match."""
+    """A read whose length, closing byte or CRC-16 does not match."""
 
 
 def _crc(data: bytes, crc: int, width: int, poly: int) -> int:
@@ -74,7 +74,8 @@ def read_tail(head: bytes, words: Iterable[int], underrun: bool = False) -> byte
 
 def check_read(head: bytes, data: bytes) -> list[int]:
     """The words of a read, from the header sent and the bytes sampled after the dummy clocks
-    (the words, the CRC-16, the closing byte). Raises `FrameError` when the closing byte is not
+    (the words, the CRC-16, the closing byte). Raises `FrameError` when the bytes are not as
+    many as the header's count asks, when the closing byte is not
     the complement of the byte before it (nobody answered: lanes at rest hold one level) or
     when the CRC-16 does not match (a bit error, or the slave's mark of an underrun).
 

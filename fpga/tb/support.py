@@ -373,8 +373,8 @@ async def program_channel(
     words (and the data code's) into their memories, the step words (carrier, code), the
     phase words (carrier phase, code fraction, quarter-chip index), the spacing, the
     integration length when given, and the enable with the sample input (the input alone
-    when the channel is left disabled). `code_words` None leaves the code memories as they
-    are."""
+    when the channel is left disabled). `code_words` None leaves the code memory as it is,
+    `data_words` None the data code's."""
     if code_len is not None:
         await bus.write(R.ch(k, R.CH_CODE_LEN), code_len)
     if code_words is not None:
@@ -424,11 +424,10 @@ async def read_dump(bus: RegAccess, k: int, n_sums: int | None = None) -> Dump |
 
 
 # Bounds on the bench's waits, each far beyond what a working design needs: a wait that
-# reaches its bound fails the case and says what it was waiting for, where it used to hang
-# the run.
+# reaches its bound fails the case and says what it was waiting for.
 SEQ_READS = 100  # reads in a row that found their sequence word changed
 TORN_READS = 100  # dump reads in a row with the dump replaced under them
-DUMP_READS = 10_000  # reads of one channel's dumps in one go: more than a playback RAM holds
+DUMP_READS = 10_000  # reads of one channel's dumps in one go: more than any case's run gives
 COLLECT_CLOCKS = 1_000_000  # fabric clocks for a playback run and the service of its dumps
 
 
@@ -561,7 +560,9 @@ class SpiMaster:
     header, the dummy clocks and a write's data; lane 1, or all four in a quad frame, during
     read data.
 
-    Every frame, whole or malformed, goes through `head` and `transfer`.
+    A whole frame goes through `head` and `transfer`. The cases of malformed frames also
+    build a header byte by byte and clock parts of a frame themselves (`read_clocks`,
+    `raw_clocks`, `transfer` with `end=False`).
     """
 
     def __init__(self, dut, sck_period_ns: float = 82.6, quad: bool = False,
@@ -751,7 +752,8 @@ class SpiMaster:
         return [int.from_bytes(data[i:i + 4], "big") for i in range(0, 4 * n_full, 4)]
 
     async def read_header_only(self, addr: int, quad: bool = False) -> None:
-        """A read whose CS rises right after the address: no dummy clock, no data."""
+        """A read whose CS rises right after the header's check byte: no dummy clock, no
+        data."""
         await self.transfer(self.head(False, addr, 1, quad=quad))
 
     async def write_with_slipped_clock(self, addr: int, data: int) -> None:

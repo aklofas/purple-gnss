@@ -1052,9 +1052,9 @@ async def real_samples_in_a_pilot_build(dut):
 
 @cocotb.test()
 async def pilot_gaps_two_periods_per_dump_and_a_disable(dut):
-    # what the L1 cases cover without data sums: idle clocks between samples, more than one
-    # code period per dump, and a disable in mid-period that drops samples; the eight sums
-    # stay the model's
+    # what the L1 cases cover with codes of 1,023 chips, here with two codes of 10,230: idle
+    # clocks between samples, more than one code period per dump, and a disable in
+    # mid-period that drops samples; the eight sums stay the model's
     codes = np.random.default_rng(17).integers(0, 4, size=6 * 10_230, dtype=np.uint8)
     k, skipped = 25_000, 1000
     bench = await _random_pilot_bench(dut, seed=18)

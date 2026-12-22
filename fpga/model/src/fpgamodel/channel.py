@@ -65,10 +65,11 @@ def code_step(chip_rate: float, fs: float) -> int:
 
 @dataclass(frozen=True)
 class Dump:
-    """The correlator sums of one dump (`integ` code periods); `sample` counts the samples this channel
-    processed while enabled, up to and including the one that completed the dump (the
-    channel's own count, not the core's global sample count). `ipd` and `qpd` are the prompt
-    sums of the data code, 0 in a channel without one."""
+    """The correlator sums of one dump (`integ` code periods, fewer when a restart ended it
+    early); `sample` counts the samples this channel processed while enabled, up to and
+    including the one that completed the dump (the channel's own count, not the core's
+    global sample count; the model's figure alone: no register returns it). `ipd` and `qpd`
+    are the prompt sums of the data code, 0 in a channel without one."""
 
     epoch: int
     ie: int
@@ -122,13 +123,16 @@ class Channel:
         self.carr_step = 0
         self.code_step = 0
         self._shadow = (0, 0)
-        self.integ = 1  # code periods per dump
+        self.integ = 1  # code periods per dump (a restart ends one early)
         self._integ_shadow = 1
-        self._periods = 0  # code periods completed since the last dump
+        self._periods = 0  # code periods completed in the integration under way
         self._restart = False  # the period under way is the last of its integration
         self._acc = [0] * self.n_sums  # ie, qe, ip, qp, il, ql and, with a data code, ipd, qpd
-        self.dump_code_frac = 0  # code NCO fraction right after the last dump's wrap
-        self.dump_chip_q = 0  # and its quarter-chip index there: 0 below a quarter chip per sample
+        # the model's own, no register returns the two: the code NCO fraction right after
+        # the last dump's wrap, and its quarter-chip index there (0 below a quarter chip
+        # per sample)
+        self.dump_code_frac = 0
+        self.dump_chip_q = 0
 
     # ---- configuration ---------------------------------------------------------
     @property

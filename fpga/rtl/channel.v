@@ -1,7 +1,8 @@
 `timescale 1ns/1ps
 // One GNSS tracking channel: carrier wipe-off with a 3-level local oscillator, early /
-// prompt / late code correlation at quarter-chip tap spacing, integrate-and-dump every
-// integ code periods (1 to 20). Everything with a feedback loop lives in software.
+// prompt / late code correlation at a tap spacing of one or two quarter chips,
+// integrate-and-dump every integ code periods (1 to 20). Everything with a feedback loop
+// lives in software.
 //
 // Samples are two bits: real {sign, mag} (values +/-1, +/-3) or, while sample_iq is high,
 // complex {real part negative, imaginary part negative} with each part +/-1; the mixer forms
@@ -147,9 +148,11 @@ module channel #(
     assign started = v0 && !accepted;
 
     // ---- integration restart ---------------------------------------------------------
-    // zero_req waits for the pipeline: while it is set the channel has not been active for
-    // less than the eight clocks an enable takes, so no new sample can enter before the
-    // sums are zeroed
+    // zero_req waits for the pipeline: it is raised only while the channel is not active,
+    // when the last samples taken are at most two clocks from the sums and no new one is
+    // taken before the sums are zeroed, so none of them is added after. A restart in the
+    // last of the eight clocks an enable takes zeroes the sums on the clock that takes the
+    // first new sample, which reaches them two clocks later
     reg  s1_v, s2_v;
     reg  zero_req;
     wire restart_now = restart && !active;

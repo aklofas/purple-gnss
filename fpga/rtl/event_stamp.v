@@ -9,8 +9,9 @@
 // the pin. An edge that arrives before 16 valid samples have gone in since the last stamp is
 // dropped and counted in `missed`. That spacing is shorter than a read of the stamp, so a
 // reader brackets the stamp words with seq and reads again when it moved. The pin is
-// followed while disabled too, so enabling with the pin already at its active level stamps
-// nothing.
+// followed while disabled too, so enabling with the pin settled at its active level stamps
+// nothing; an edge still in the synchronizer when the enable is written (the pin changed
+// on that clock or the one before) is stamped.
 module event_stamp (
     input  wire        clk,
     input  wire        rst,

@@ -15,8 +15,10 @@
 // second code with its two prompt sums; each channel's code has its own length, up to the
 // memory's. The build says what it is in CODE_LEN_MAX, N_SUMS and CODE_EPOCHS, and a dump is
 // read as one burst of N_SUMS + 2 words.
-// A soft reset clears every register and counter but leaves the RAM contents (playback
-// samples and code chips) in place.
+// A soft reset clears every register and counter the master can reach but leaves the RAM
+// contents (playback samples and code chips) in place. The registers that take the sample
+// pins have no reset: they load on every clock, and the enable and the source select act
+// where a registered sample is taken.
 module rx_core #(
     parameter N_CHANNELS = 1,
     parameter CODE_LEN   = 10230,

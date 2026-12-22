@@ -114,7 +114,9 @@ def test_windows_without_power_in_their_sums_keep_lock(pattern, fading):
     # pyrx's convention, kept here so that the two agree: a window whose coherent sums hold no
     # power has no phase-lock indicator (0 / 0), and a comparison with it is false; without
     # noise in the prompts the C/N0 estimate stays where it was. Neither test fails, so such
-    # windows are not bad, however many follow. Samples of one or two bits cannot produce one.
+    # windows are not bad, however many follow, while the estimate they leave, 40 dB-Hz
+    # here, is above the loss limit. The two patterns are sums handed to the tracker: all
+    # zero, and prompts that cancel within each window.
     tr = tracker()
     for _ in range(3):
         feed(tr, pattern)

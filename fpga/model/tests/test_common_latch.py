@@ -27,9 +27,10 @@ TRACK = 4.7  # s: the pilot's secondary code is found 1.5 s in, its loop starts 
 SEED_AFTER_SYNC = 2000  # epochs
 STROBE = 240_000  # samples between latches, 10 ms
 FIRST_STROBE = 1_200_000  # samples from the pilot channel's start to the first latch, 50 ms
-# measured: the largest code-start difference between the bands against pyrx's (ns) and the
-# largest change of the carrier-phase difference between the bands against pyrx's (cycles);
-# the bounds are 1.5 times these
+# measured: the largest difference between the bands of the code phase at the latch, as
+# time, against pyrx's (ns), and the largest change since the first latch of the
+# carrier-phase difference between the bands against pyrx's (cycles); the bounds are 1.5
+# times these
 MEASURED_NS, MEASURED_CYCLES = 0.980, 0.0038
 
 
@@ -138,7 +139,7 @@ def test_l1_and_l5_at_common_latches_agree_with_pyrx(captures):
     # either half cycle, and the two L1 loops pulled in apart
     change = (np.array(carrier) - carrier[0] + 0.5) % 1.0 - 0.5
     carrier_max = float(np.max(np.abs(change)))
-    print(f"PRN {PRN}, {len(strobes)} latches: code starts L1 less L5 within {code_max:.3f} ns "
-          f"of pyrx's, carrier phases within {carrier_max:.4f} cycles")  # fmt: skip
+    print(f"PRN {PRN}, {len(strobes)} latches: code phases L1 less L5 within {code_max:.3f} ns "
+          f"of pyrx's, the carrier phases' change within {carrier_max:.4f} cycles")  # fmt: skip
     assert code_max < 1.5 * MEASURED_NS
     assert carrier_max < 1.5 * MEASURED_CYCLES

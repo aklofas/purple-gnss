@@ -75,7 +75,8 @@ module ch_slot #(
     reg [15:0] missed;
     assign code_addr = code_addr_r;
 
-    // a code word is passed on if the build has the word: within the code's length, and
+    // a code word is passed on if the build has the word: within the memory's size
+    // (CODE_LEN chips, whatever the length of the channel's own code), and
     // in the data code's memory only where there is one. Only a word passed on advances the
     // address, so the word index stops one past a memory's last word; that is at most 511
     // (the core's guard on CODE_LEN), so it never carries into the memory select
@@ -125,7 +126,8 @@ module ch_slot #(
                 end
                 C_SPACING_Q: spacing <= wdata[1:0];
                 C_CODE_WR_ADDR: code_addr_r <= wdata[9:0];
-                // the chip cache refreshes while disabled; a word the build lacks is dropped
+                // taken while disabled only: the chip cache is filled again in the clocks
+                // after an enable. A word the build lacks is dropped
                 C_CODE_WR_DATA: if (!en && code_word_ok) begin
                     code_we <= 1'b1;
                     code_addr_r <= code_addr_r + 10'd1;
@@ -218,7 +220,8 @@ module ch_slot #(
             C_MEAS_DUMP_CNT: rdata = meas_epoch;
             C_CH_CODE_LEN: rdata = {{(32-CODE_AW){1'b0}}, code_last} + 32'd1;
             // the rest of the dump block, after the build's sums, reads the tail: a burst
-            // from DUMP_HEAD that is as long as the build's own, or longer, ends on it
+            // from DUMP_HEAD that is as long as the build's own, or longer up to the
+            // block's last word, ends on it
             default: if (off > C_QPD && off <= C_DUMP_BLOCK_END) rdata = tail;
         endcase
     end

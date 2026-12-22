@@ -59,7 +59,9 @@ B_FLL = (5.0, 2.0)  # Hz, halves of a 1 ms two-stage pull-in (pyrx sums 2 ms the
 class Epoch:
     """Loop state after one dump: the dump's sample count (up to and including its last
     sample), the Doppler the loop then set, and the code phase (quarter chips: the index
-    after the wrap and its fraction) the code NCO held at that sample."""
+    after the wrap and its fraction) the code NCO held at that sample. The sample count and
+    the code phase are the model's own: a dump read from the registers has neither. The
+    Doppler is the one the channel takes at its next dump, a period after that sample."""
 
     sample: int
     doppler: float
@@ -425,7 +427,9 @@ def track_model(
     integrates over more than one, now or from its next dump on, is refused.
 
     `strobes` are indexes into `codes` in ascending order: the channel's state before each
-    of those samples, as a measurement strobe on it latches it, is appended to `latched`."""
+    of those samples, as a measurement strobe on it latches it, is appended to `latched`.
+    The run ends at the dump that loses lock, and `latched` then holds fewer entries than
+    `strobes`."""
     if not ch.enabled:
         raise ValueError("the channel is disabled: it would consume no samples")
     if block <= 0:
@@ -499,8 +503,11 @@ def compare_with_pyrx(
             )
         paired.add(j)
         previous = j
-        # ref.doppler[j] is set after window j; the Doppler in force during it, like the one
-        # this dump's update set for the channel's next period, is ref.doppler[j - 1]
+        # ref.doppler[j] is set after window j, so pyrx ran window j on ref.doppler[j - 1],
+        # which it set where this dump's update sets the model's: the two commands are
+        # compared. The channel takes its own a dump later, and the sample that ended its
+        # period ran on the step set two dumps before: the code start placed with pyrx's
+        # rate for the window is an approximation
         chip_rate = spec.chip_rate * (1.0 + ref.doppler[j - 1] / spec.carrier)
         t_model = code_start_time(e, fs, chip_rate)
         dt = (t_model - ref_start[j] + 0.5 * CA_PERIOD) % CA_PERIOD - 0.5 * CA_PERIOD
