@@ -1,3 +1,4 @@
+from math import cos, pi, sin
 from types import SimpleNamespace
 
 import numpy as np
@@ -10,9 +11,9 @@ from pyrx.signals import L1_FREQ
 from pyrx.synth import synth_l1ca
 from pyrx.tracking import PLI_LOCKED, T_CN0, T_FLL_PULLIN, track_l1ca
 
-from fpgamodel.channel import Channel, Dump
+from fpgamodel.channel import Channel, Dump, nco_step
 from fpgamodel.compare import start_phase
-from fpgamodel.loop import Epoch, Tracker, compare_with_pyrx, track_model
+from fpgamodel.loop import B_FLL, Epoch, Tracker, compare_with_pyrx, track_model
 from fpgamodel.quantize import code_bits, to_sign_mag
 
 FS, F_IF = 24e6, 6.0e6
@@ -27,6 +28,64 @@ def test_tracker_steps_follow_doppler():
     carr, code = t.steps()
     assert carr == round((F_IF + 1000.0) / FS * 2**32)
     assert code == round(4 * CA_CHIP_RATE * (1 + 1000.0 / L1_FREQ) / FS * 2**32)
+
+
+def test_an_update_returns_the_steps_of_the_doppler_it_just_set():
+    # prompts that turn by 0.1 rad from each dump to the next: every update of the pull-in
+    # after the first raises the Doppler by B_FLL / 0.25 * 0.1 / 2 pi, about 0.32 Hz or 57
+    # carrier step words at 24 MHz. The words an update returns hold its own correction
+    turn = 0.1
+    t = Tracker(FS, F_IF, doppler=0.0)
+    carr = []
+    for k in range(1, 5):
+        prompt = 1000.0 * cos(k * turn), 1000.0 * sin(k * turn)
+        returned = t.update(Dump(k, 0, 0, *prompt, 0, 0, 0))
+        assert returned == t.steps()
+        carr.append(returned[0])
+    per_dump = B_FLL[0] / 0.25 * turn / (2.0 * pi)
+    expected = [nco_step(F_IF + (k - 1) * per_dump, FS) for k in range(1, 5)]
+    assert expected == [2**30, 2**30 + 57, 2**30 + 114, 2**30 + 171]
+    assert max(abs(a - b) for a, b in zip(carr, expected, strict=True)) <= 1
+
+
+class Scripted:
+    """A tracker that returns the step words it was given, a pair per dump."""
+
+    doppler = 0.0
+    locked = True
+
+    def __init__(self, words):
+        self._words = iter(words)
+
+    def update(self, dump):
+        return next(self._words)
+
+
+def test_steps_returned_at_a_dump_are_in_force_one_period_later():
+    # a code of four chips: a period is 16 samples at the code step 2^32, 8 at 2^33 and 32
+    # at 2^31. The words returned at dump k are written during period k + 1 and take effect
+    # at its end, as the FPGA's staged step words do: period k + 2 is the first to run on
+    # them. The dumps' sample counts say so for the code step, and the carrier phase latched
+    # every four samples for the carrier step
+    words = [(0x1000_0000, 1 << 33), (0x2000_0000, 1 << 31), (0x3000_0000, 1 << 32)]
+    words += [(0, 1 << 32)] * 2
+    ch = Channel(np.array([0]), code_len=4)
+    ch.set_steps(0, 1 << 32)
+    ch.enabled = True
+    latched = []
+    history = track_model(
+        ch, Scripted(words), np.zeros(88, dtype=np.uint8), strobes=tuple(range(0, 88, 4)),
+        latched=latched,
+    )  # fmt: skip
+    assert [e.sample for e in history] == [16, 32, 40, 72, 88]
+    phase, expected = 0, []
+    for first, last, step in ((0, 32, 0), (32, 40, 0x1000_0000), (40, 72, 0x2000_0000),
+                              (72, 88, 0x3000_0000)):  # fmt: skip
+        for _ in range(first, last, 4):
+            expected.append(phase)
+            phase = (phase + 4 * step) & 0xFFFF_FFFF
+    assert expected[8:12] == [0, 0x4000_0000, 0x8000_0000, 0]
+    assert [m.carr_phase for m in latched] == expected
 
 
 def _synthetic(cn0, seed=0, duration=2.2, data_bits=True):
@@ -293,6 +352,32 @@ def test_track_model_refuses_dumps_of_several_periods():
         assert ch.sample_count == (0 if when == "before" else 5001)
 
 
+def test_track_model_refuses_a_channel_that_carries_a_period():
+    # a channel that ran at two periods per dump, was disabled with one period counted and
+    # is then given one period per dump: its next dump would hold two periods, and the
+    # loops would take it for one. Refused, until the integration is started again
+    codes = np.zeros(12_000, dtype=np.uint8)
+    for restarted in (False, True):
+        ch = Channel(code_bits(gps_ca(7)))
+        tracker = Tracker(FS_SYN, F_IF_SYN, 0.0)
+        ch.set_steps(*tracker.steps())
+        ch.set_integ(2)
+        ch.enabled = True
+        assert ch.run(codes[:6000]) == []  # one period of 5 000 samples and a part
+        ch.enabled = False
+        ch.set_integ(1)
+        if restarted:
+            ch.restart()
+        ch.enabled = True
+        if restarted:
+            history = track_model(ch, tracker, codes)
+            assert history[0].sample == 6000 + 4001  # the rest of the period under way
+        else:
+            with pytest.raises(ValueError, match="carries"):
+                track_model(ch, tracker, codes)
+            assert ch.sample_count == 6000
+
+
 @pytest.mark.needs_captures(RECORDING)
 def test_model_loop_tracks_like_pyrx(captures):
     path = capture_file(captures, RECORDING)
@@ -346,6 +431,14 @@ def test_comparison_with_pyrx_needs_a_window_for_every_dump():
     for extra in (Epoch(50 * per_window, 0.0, 0.0), Epoch(0, 0.0, 0.0), history[20]):
         with pytest.raises(ValueError, match="no pyrx window of its own"):
             compare_with_pyrx([*history, extra], ref, FS, t_from=0.0)
+    # a dump missing from the run, or two exchanged: the figures would be the whole run's
+    missing = history[:10] + history[11:]
+    exchanged = [*history[:10], history[11], history[10], *history[12:]]
+    for broken in (missing, exchanged, history[::-1]):
+        for t_from in (0.0, 0.005):
+            with pytest.raises(ValueError, match="follow"):
+                compare_with_pyrx(broken, ref, FS, t_from)
+    assert compare_with_pyrx(missing, ref, FS, t_from=0.012)[0] == 0.0  # after the gap
 
 
 def test_track_model_does_not_depend_on_block_size():
