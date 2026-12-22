@@ -183,6 +183,8 @@ def test_car_roof_joint_observations(captures, tmp_path, capsys):
         offsets[sat] = np.mean(pr[both, 1] - pr[both, 0])
         assert np.abs(dop[both, 1] - ratio * dop[both, 0]).max() < 1.5, sat
         phases = both & np.isfinite(cp).all(axis=1)
+        # a line fits two points exactly: the phases of both bands at nearly every epoch
+        assert phases.sum() >= 90 and phases.sum() >= both.sum() - 3, (sat, phases.sum(), both.sum())
         gf = wavelength("G1C") * cp[phases, 0] - lam * cp[phases, 1]
         x = tow[phases] - tow[phases][0]
         assert (gf - np.polyval(np.polyfit(x, gf, 1), x)).std() < 0.005, sat  # 1 to 2 mm measured
@@ -237,7 +239,9 @@ def test_car_roof_joint_observations(captures, tmp_path, capsys):
     # half a cycle between the pairs. (The common value is one half: the reference adds its
     # half cycle for the other polarity.) Our observation count is at least the reference's.
     means = {}
+    assert sorted(fractions) == sorted(offsets)
     for sat, values in fractions.items():
+        assert len(values) >= 80, (sat, len(values))  # two fractions always agree
         turn = np.exp(2j * np.pi * np.array(values))
         means[sat] = np.angle(turn.mean()) / (2 * np.pi) % 1.0
         assert abs(turn.mean()) > 0.99, (sat, abs(turn.mean()))

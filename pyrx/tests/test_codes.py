@@ -223,6 +223,27 @@ def test_e5a_start_values(prn):
         assert abs(int(code.sum())) < 300  # a balanced code, not a stuck register
 
 
+# SHA-256 over code numbers 1 to 36, each written as its chips (0 for +1, 1 for -1) on a line:
+# of the files C3_E5aI.txt and C4_E5aQ.txt attached to the Galileo OS SIS ICD, issue 2.2
+# (hex, the first chip in the top bit, two fill bits at the end), and of the CS100 column of
+# its Table 22. Computed from the document's files, not from this package.
+ICD_DIGESTS = {
+    gal_e5ai: "f93519ff5299aacb4cccc011ac2d6a40539343e695ad9bb7db734b2d70d24732",
+    gal_e5aq: "97c8f64cd6e281609531583a1a12e315e804c1f121b5e5ce43f157c22a7d8c6e",
+    gal_cs100: "533aa9a998915b7309d1e2f8e5d84d15b416610cd86e7d31f1383fda74efd3a0",
+}
+
+
+@pytest.mark.parametrize("gen", ICD_DIGESTS, ids=lambda gen: gen.__name__)
+def test_e5a_codes_are_the_interface_documents(gen):
+    # every chip of every code: the first 24 chips and the balance leave the rest open, and
+    # of the secondary codes only the first and the last were compared
+    codes = [gen(n) for n in range(1, 37)]
+    assert all(set(np.unique(code).tolist()) == {-1, 1} for code in codes)
+    lines = "\n".join("".join(map(str, _chips(code))) for code in codes)
+    assert hashlib.sha256(lines.encode()).hexdigest() == ICD_DIGESTS[gen]
+
+
 def test_e5a_secondary_codes():
     # Table 20: CS20_1 for E5a-I, CS100_n for E5a-Q of code number n
     assert _hex(GAL_CS20, 20) == "842E9"

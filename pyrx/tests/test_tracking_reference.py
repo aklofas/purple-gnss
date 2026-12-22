@@ -36,12 +36,15 @@ def test_tracking_matches_pocketsdr(captures, name, fs, f_if, prns):
         assert acq.detected == (prn != ABSENT_PRN), prn
         seeds.append((prn, acq.code_offset, acq.doppler, acq.cn0))
     results = track_channels(path, fs, False, f_if, seeds)
+    assert [r.prn for r in results] == prns + [ABSENT_PRN]  # none dropped, none twice
     for r in results[:-1]:
         prn = r.prn
         assert r.locked, prn
         theirs = ref[prn]
         m = theirs[:, 0] >= 2.0
         tt = theirs[m, 0]
+        # the reference's rows are a line per 0.1 s to the end of the file, each once
+        assert np.all(np.diff(tt) > 0.05) and tt[-1] - tt[0] > 25.0, prn
         idx = _at(r, tt)
         assert r.t[-1] >= tt[-1] - 0.2, prn  # tracked to the end
         assert abs(np.mean(r.cn0[idx]) - np.mean(theirs[m, 1])) <= 2.0, prn

@@ -108,6 +108,7 @@ def test_e1_pilots_match_the_reference(captures):
         if acq.detected:
             seeds.append((prn, acq.code_offset, acq.doppler, acq.cn0))
     results = track_channels(path, FS, False, F_IF, seeds, signal="E1")
+    assert [r.prn for r in results] == MUST_PASS  # one track per satellite, each checked below
     data_ref = load_ctrk_ch(log, "E1B", COLUMNS)
     pilot_ref = load_ctrk_ch(log, "E1C", COLUMNS)
     assert {r.sec_polarity for r in results} == {1, -1}  # both polarities occur
