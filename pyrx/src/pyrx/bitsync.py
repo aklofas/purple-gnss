@@ -68,7 +68,8 @@ def bit_sync(prompt_i: np.ndarray, start_epoch: int) -> BitStream | None:
     if len(p) < 2 * EPOCHS_PER_BIT:
         return None
     s = np.sign(p)
-    edges = np.nonzero(s[1:] != s[:-1])[0] + 1  # epoch index where the sign differs from the last
+    # epoch index where the sign is opposite to the last; a prompt of zero has no sign
+    edges = np.nonzero(s[1:] * s[:-1] < 0)[0] + 1
     n_win = max(1, len(p) // SYNC_WINDOW)  # the last window takes the remainder
     counts = np.zeros((n_win, EPOCHS_PER_BIT), dtype=int)
     np.add.at(counts, (np.minimum(edges // SYNC_WINDOW, n_win - 1), edges % EPOCHS_PER_BIT), 1)
@@ -101,9 +102,10 @@ def frame_sync(stream: BitStream, prn: int = 0) -> list[Subframe]:
     A start is verified by the preamble appearing there and one subframe later,
     the TLM and HOW words passing parity, a valid subframe ID, and the TOW
     counts of the two subframes differing by one. From there every 300-bit
-    block whose ten words all pass parity and whose TOW count is the one its
-    position in the sequence requires is returned; a block with a parity
-    failure or another count is dropped on its own. Both polarities of the bits
+    block that `decode_subframe` accepts (parity of all ten words, the preamble
+    in either polarity) and whose TOW count is the one its
+    position in the sequence requires is returned; a block it refuses or one
+    with another count is dropped on its own. Both polarities of the bits
     are tried at every position, earliest position first: the Costas loop locks
     on either data sign and can slip half a cycle mid-stream, so a later stretch
     may verify in the other polarity; a verified start whose blocks all fail is

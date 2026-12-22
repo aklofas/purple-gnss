@@ -178,7 +178,8 @@ class Subframe:
     fields: decoded parameters, named by subframe; subframe 4 page 18 holds the
         ionosphere parameters, other subframe 4/5 pages only `page_sv_id`.
     epoch: tracking epoch index of the first bit, -1 when not known.
-    bits: the 300 bits as transmitted.
+    bits: the 300 bits as received, in the polarity frame sync settled on: a block that
+        arrived with the data sign turned starts with the preamble's complement.
     """
 
     prn: int
@@ -190,10 +191,14 @@ class Subframe:
 
 
 def decode_subframe(bits300: np.ndarray, d29: int, d30: int, prn: int = 0) -> Subframe | None:
-    """Decode 300 received bits.
+    """Decode 300 received bits, of either polarity.
 
-    None when any word fails parity, the ID is not 1..5, or a subframe 4 or 5
-    carries a data ID other than 01 (the only one defined, 20.3.3.5.1.1).
+    None when any word fails parity, the TLM word does not start with the preamble,
+    the ID is not 1..5, a subframe 4 or 5 carries a data ID other than 01 (the only
+    one defined, 20.3.3.5.1.1), or words 3 to 10 of a subframe 1, 2 or 3 are all zeros
+    or all ones on the wire. The last and a wrong preamble are alarm indications of the
+    signal (IS-GPS-200 6.4.6.2.2) that parity lets through; the default data of that
+    paragraph fails parity by its construction (20.3.2).
     """
     bits300 = np.asarray(bits300, dtype=np.uint8)
     d = np.zeros(SUBFRAME_BITS, dtype=np.uint8)
@@ -203,10 +208,15 @@ def decode_subframe(bits300: np.ndarray, d29: int, d30: int, prn: int = 0) -> Su
             return None
         d[WORD_BITS * w : WORD_BITS * w + 24] = data_bits(word, d30)
         d29, d30 = int(word[28]), int(word[29])
+    if not np.array_equal(d[: len(PREAMBLE)], PREAMBLE):
+        return None
     sf_id = _get(d, *_SF_ID)
     if not 1 <= sf_id <= 5:
         return None
     if sf_id in (4, 5) and _get(d, *_DATA_ID) != 1:
+        return None
+    body = bits300[2 * WORD_BITS :]
+    if sf_id <= 3 and (body == body[0]).all():
         return None
     tow_s = (_get(d, *_TOW_COUNT) * SUBFRAME_S - SUBFRAME_S) % WEEK_S
     fields = _unpack(d, _spec(sf_id, _get(d, *_PAGE[1][0])))

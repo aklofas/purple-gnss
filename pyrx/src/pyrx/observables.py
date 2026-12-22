@@ -7,10 +7,10 @@ All subframes of a channel must agree on that mapping. The pilots take their tim
 otherwise (below).
 
 Receiver time: one clock for the whole recording. Sample 0 is assigned the GPS
-time `rx_time0`, the latest transmit time seen at sample 0 plus a nominal travel
+time `rx0`, the latest transmit time seen at sample 0 plus a nominal travel
 time, so pseudoranges come out near their true values and the remaining clock
 bias is left to the position solution. Receiver epochs are the instants at which
-`rx_time0 + T` is a multiple of the interval; each channel is sampled there by
+`rx0 + T` is a multiple of the interval; each channel is sampled there by
 interpolating between the two code starts that bracket the epoch.
 
 Conventions (RINEX): pseudorange `C_LIGHT * (t_rx - t_tx)`; carrier phase is the
