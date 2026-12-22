@@ -165,3 +165,42 @@ def test_acquisition_transforms_on_one_thread(monkeypatch, signal):
         among = search()
     assert alone.detected and calls > 2 and len(asked) == 2 * calls and set(asked) == {1}
     assert np.array_equal(alone.grid, among.grid) and alone.doppler == among.doppler
+
+
+@pytest.mark.parametrize("doppler", [4760.0, 4850.0, 4990.0, -4800.0, -4990.0])
+@pytest.mark.parametrize("cn0", [45.0, 40.0])
+def test_a_doppler_between_the_last_two_bins_is_interpolated(doppler, cn0):
+    # the last bin was returned as it stood: up to 250 Hz off, where the FLL folds. A
+    # parabola through three bins is within 100 Hz at these levels, as between inner bins
+    x = synth_l1ca(7, FS, 0.0, doppler, 1000, int(FS * 0.020), cn0, True, seed=3)
+    r = acquire_l1ca(x, FS, 0.0, 7)
+    assert r.detected and abs(r.doppler - doppler) < 100.0
+    assert -5000.0 <= r.doppler <= 5000.0
+
+
+def test_a_doppler_beyond_the_search_reads_as_its_limit():
+    for doppler in (5150.0, 5400.0, -5150.0, -5400.0):
+        x = synth_l1ca(7, FS, 0.0, doppler, 1000, int(FS * 0.020), 48.0, True, seed=3)
+        assert acquire_l1ca(x, FS, 0.0, 7).doppler == (5000.0 if doppler > 0 else -5000.0)
+
+
+def test_the_point_beyond_the_grid_is_not_published():
+    # grid, bins, code offset and C/N0 are those of the search limits alone
+    x = synth_l1ca(7, FS, 0.0, 4850.0, 1000, int(FS * 0.020), 45.0, True, seed=3)
+    r = acquire_l1ca(x, FS, 0.0, 7)
+    wide = acquire_l1ca(x, FS, 0.0, 7, doppler_max=5500.0)
+    assert r.dopplers[0] == -5000.0 and r.dopplers[-1] == 5000.0 and r.grid.shape == (21, 4000)
+    assert int(np.argmax(r.grid.max(axis=1))) == 20 and r.code_offset == wide.code_offset
+    # the same three powers as the wider search has: the same vertex
+    assert r.doppler == pytest.approx(wide.doppler, abs=1e-6)
+
+
+def test_a_pilot_at_the_edge_of_the_search_is_interpolated():
+    x = synth_pilot(L5, 3, 12e6, 0.0, -4930.0, 2000, int(12e6 * 0.020), 47.0)
+    r = acquire_signal(x, 12e6, 0.0, L5, 3)
+    assert r.detected and abs(r.doppler + 4930.0) < 60.0
+
+
+def test_a_search_of_one_bin_returns_the_bin():
+    x = synth_l1ca(7, FS, 0.0, 100.0, 1000, int(FS * 0.020), 45.0, True, seed=3)
+    assert acquire_l1ca(x, FS, 0.0, 7, doppler_max=0.0).doppler == 0.0
