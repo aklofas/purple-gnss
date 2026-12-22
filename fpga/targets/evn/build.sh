@@ -74,18 +74,31 @@ check_pulls() {
 check_pulls UP
 check_pulls DOWN
 
-# report.py checks the pin sites and the SPI clock constraint against evn.pdc. All checks come
-# before the bitstream is packed, so a run that fails one leaves no top.bit to load.
+# report.py checks the pins, their standards, the clock constraints and the timing against
+# evn.pdc. All checks come before the bitstream is packed, so a run that fails one leaves no
+# top.bit to load.
 python3 report.py "$OUT" "$N" $KIND > "$OUT/report.txt"
 
-prjoxide pack --compress "$OUT/top.fasm" "$OUT/top.bit"
+# Packed under another name and renamed last: a run that fails from here on leaves no top.bit
+# either. The digest and the versions are assigned before they are printed, so that a command
+# that fails or prints nothing stops the build (inside an echo it would not).
+prjoxide pack --compress "$OUT/top.fasm" "$OUT/top.bit.part"
+SOURCE=$(git describe --always --dirty --tags 2>/dev/null || echo unknown)
+DIGEST=$(sha256sum "$OUT/top.bit.part" | cut -d' ' -f1)
+YOSYS=$(yosys -V | cut -d' ' -f1-2)
+NEXTPNR=$(nextpnr-nexus --version 2>&1 | sed -n 's/.*(Version \(.*\))/\1/p')
+PRJOXIDE=$(prjoxide --version)
+[[ $DIGEST =~ ^[0-9a-f]{64}$ ]] || { echo "no SHA-256 of $OUT/top.bit.part" >&2; exit 1; }
+[ -n "$YOSYS" ] && [ -n "$NEXTPNR" ] && [ -n "$PRJOXIDE" ] || {
+    echo "a tool gave no version: yosys '$YOSYS', nextpnr '$NEXTPNR', prjoxide '$PRJOXIDE'" >&2
+    exit 1; }
 {
-    echo "source $(git describe --always --dirty --tags 2>/dev/null || echo unknown)"
+    echo "source $SOURCE"
     echo "build id 0x$BUILD_ID"
     echo "placement seed $SEED"
-    echo "top.bit sha256 $(sha256sum "$OUT/top.bit" | cut -d' ' -f1)"
-    echo "tools $(yosys -V | cut -d' ' -f1-2), $(nextpnr-nexus --version 2>&1 |
-        sed -n 's/.*(Version \(.*\))/\1/p'), $(prjoxide --version)"
+    echo "top.bit sha256 $DIGEST"
+    echo "tools $YOSYS, $NEXTPNR, $PRJOXIDE"
 } >> "$OUT/report.txt"
+mv "$OUT/top.bit.part" "$OUT/top.bit"
 cat "$OUT/report.txt"
 ls -l "$OUT/top.bit"

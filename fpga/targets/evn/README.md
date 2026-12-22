@@ -28,13 +28,15 @@ nextpnr can abort while writing the PLL parameters and leave a truncated FASM th
 packs without complaint, so the script also requires nextpnr's closing log line and the FASM's
 PLL and oscillator sections; and because nextpnr drops a port constraint whose selector matches
 nothing without a warning, it counts the pull-ups and pull-downs in the FASM against the ones
-`evn.pdc` asks for. `report.py` compares the pins nextpnr constrained with the sites `evn.pdc`
-names and the constraint SCK was timed against with the file's `create_clock` (a
-`create_clock` that names no net is only a warning to nextpnr, which then times SCK against
-12 MHz), and prints the utilization and the fmax of the fabric clock and of the SPI clock
-domain, each with its margin over the constraint in percent. Place and route start from
+`evn.pdc` asks for. `report.py` compares the pins nextpnr constrained and their I/O standards
+with the sites and standards `evn.pdc` names, the constraint SCK was timed against with the
+file's `create_clock` (a `create_clock` that names no net is only a warning to nextpnr, which
+then times SCK against 12 MHz) and the fabric clock's constraint with the 40.125 MHz that the
+oscillator can reach; it refuses a clock slower than its constraint and a report without the
+LUT4, flip-flop or EBR figure, and prints the utilization and the fmax of the fabric clock and
+of the SPI clock domain, each with its margin over the constraint in percent. Place and route start from
 nextpnr's seed 1 unless `SEED` says otherwise: a design near the device's capacity can route
-from one seed and not from another, so a channel count is judged on several. Every check comes before the bitstream is packed, so a failed one leaves no `top.bit`.
+from one seed and not from another, so a channel count is judged on several. Every check comes before the bitstream is packed, and the packed file takes the name `top.bit` only once its SHA-256 and the tools' versions are in `report.txt`, so a failed run leaves no `top.bit`.
 `report.txt` also records the source commit, the image's `BUILD_ID` word (the commit's first
 seven digits and a bit for uncommitted changes, which the loaded image reads back at 0x0013),
 the SHA-256 of `top.bit` (two images of the same
