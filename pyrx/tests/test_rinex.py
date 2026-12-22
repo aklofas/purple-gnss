@@ -481,7 +481,7 @@ def test_write_rinex_obs_golden(tmp_path):
     ephs = constellation()
     epochs = [truth_epoch(ephs, USUD, 1e-3, tow=28800.0 + k) for k in range(3)]
     obs = epochs[1].obs
-    obs[2] = replace(obs[2], doppler=nan, lli=1)  # a blank field and a nonzero LLI
+    obs[2] = replace(obs[2], lli=1)  # a nonzero LLI (no Doppler: the epochs have no velocity)
     obs[4] = replace(obs[4], carrier_phase=nan, cn0=nan)
     write_rinex_obs(tmp_path / "o.obs", epochs, "GOLD")
     check_golden("write_rinex_obs.obs", without_date((tmp_path / "o.obs").read_text()))

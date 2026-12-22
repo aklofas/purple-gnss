@@ -204,12 +204,19 @@ def test_solve_epoch_rejects_blunder():
 def test_solve_converges_from_the_earth_centre_and_seeds_the_next_epoch():
     ephs = constellation()
     ep0 = truth_epoch(ephs, USUD, 1e-3)
-    ep1 = truth_epoch(ephs, USUD + np.array([1.0, 2.0, 3.0]), 1e-3, tow=TOW + 1.0)
-    sols = solve([ep0, ep1], ephs)
-    assert len(sols) == 2
+    ep1 = truth_epoch(ephs, USUD + np.array([1.0, 2.0, 3.0]), 1e-3, tow=TOW + 2.0)
+    # an epoch of three satellites between them has no fix and takes no seed away
+    none = truth_epoch(ephs[:3], USUD, 1e-3, tow=TOW + 1.0)
+    sols = solve([ep0, none, ep1], ephs)
+    assert [s.tow for s in sols] == [TOW, TOW + 2.0]
     np.testing.assert_allclose(
         sols[1].position - sols[0].position, [1.0, 2.0, 3.0], atol=1e-3, rtol=0
     )
+    # the seed saves iterations and decides nothing: the same epoch from the center, which
+    # finds its first position without a mask, has the same fix
+    cold = solve_epoch(ep1, ephs)
+    np.testing.assert_allclose(sols[1].position, cold.position, atol=1e-6, rtol=0)
+    assert sols[1].prns == cold.prns
 
 
 def test_solve_skips_unsolvable_epochs():
