@@ -1522,7 +1522,9 @@ digits), every subframe's time tag to match its position in the file within
 subframes 2 to 5 and no complete ephemeris. Neither window contains subframe 4
 page 18, so the ionosphere parameters are checked by the synthetic round-trip
 tests and by a page-18 vector laid out word by word from IS-GPS-200, independent
-of the decoder's field table.
+of the decoder's field table; the same page is decoded from a generated signal,
+through the tracker and the frame sync. Subframes 1 to 3 are laid out word by
+word as well, which is the check of the fields the files do not carry.
 
 ## Tracking loops
 

@@ -45,17 +45,33 @@ def parse_pos(path) -> list[dict]:
     return out
 
 
-def parse_stat_residuals(path) -> dict[int, list[float]]:
-    """Pseudorange residuals (m) per GPS PRN from the `$SAT` lines of a `.stat` file."""
-    out: dict[int, list[float]] = {}
+def parse_stat_residuals(path) -> dict[int, dict[tuple[int, float], float]]:
+    """Pseudorange residuals (m) of the first frequency per GPS PRN from the `$SAT` lines of
+    a `.stat` file, each under its epoch (week, time of week to 1 ms)."""
+    out: dict[int, dict[tuple[int, float], float]] = {}
     for line in Path(path).read_text().splitlines():
         f = line.split(",")
-        if f[0] == "$SAT" and f[3].startswith("G"):
-            out.setdefault(int(f[3][1:]), []).append(float(f[7]))
+        if f[0] == "$SAT" and f[3].startswith("G") and int(f[4]) == 1:
+            out.setdefault(int(f[3][1:]), {})[(int(f[1]), round(float(f[2]), 3))] = float(f[7])
     return out
 
 
-def rnx2rtkp_single(obs, nav, out_dir) -> tuple[list[dict], dict[int, list[float]]]:
+def paired_residuals(ours: dict, theirs: dict, count: int) -> tuple[list[float], list[float]]:
+    """The residuals of two solutions at the same epochs: for each satellite of `theirs`
+    the last `count` epochs both have, as two lists in step. A satellite with fewer in
+    common is refused: an RMS over rows that are not the same observations compares
+    nothing."""
+    a, b = [], []
+    for prn, rows in theirs.items():
+        common = sorted(set(rows) & set(ours.get(prn, {})))[-count:]
+        if len(common) < count:
+            raise ValueError(f"G{prn:02d}: {len(common)} epochs in common, {count} wanted")
+        a += [ours[prn][k] for k in common]
+        b += [rows[k] for k in common]
+    return a, b
+
+
+def rnx2rtkp_single(obs, nav, out_dir) -> tuple[list[dict], dict[int, dict]]:
     """Single-point solutions and pseudorange residuals from rnx2rtkp; skips without the tool."""
     exe = shutil.which("rnx2rtkp")
     if exe is None:

@@ -1014,6 +1014,9 @@ def test_rinex_main_galileo_says_which_band_has_no_pilot(tmp_path, capsys, monke
         where = str(f) if missing == "E1" else str(l5)
         assert err.strip() == f"--galileo: no {missing} pilot tracked in {where}"
     assert asked["E1"] == (str(f), True, 0.0, 0.0, None)
+    # without --duration each walk runs to the end of its file
+    assert asked["L5"] == asked["E5A"] == (str(l5), True, 0.0, 0.0, None)
+    asked.clear()
     # The E1 walk reads the L1 file as the L1 walk does: real samples at its intermediate
     # frequency, the same span; the E5a walk the L5 file, I/Q at its own. (The L1 tracks of
     # the first run stand in for this one's.)
@@ -1021,7 +1024,7 @@ def test_rinex_main_galileo_says_which_band_has_no_pilot(tmp_path, capsys, monke
     args += ["--prn", "4", "--l5", str(l5), "--l5-f-if", "1500", "--galileo"]
     assert rinex_main([*args, "--obs", str(tmp_path / "real.obs")]) == 0
     assert asked["E1"] == asked["L1CA"] == (str(f), False, 625e3, 0.5, 17.0)
-    assert asked["E5A"] == (str(l5), True, 1500.0, 0.5, 17.0)
+    assert asked["L5"] == asked["E5A"] == (str(l5), True, 1500.0, 0.5, 17.0)
 
 
 def test_rinex_main_galileo_needs_the_l5_recording(tmp_path, capsys):

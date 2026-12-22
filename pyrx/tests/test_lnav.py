@@ -137,6 +137,88 @@ def test_subframe4_page18_decodes_the_broadcast_layout():
     assert {k: sf.fields[k] for k in expect} == expect
 
 
+TLM = "".join(str(b) for b in PREAMBLE) + "0" * 16  # preamble, message, reserved
+
+
+def _how(count, sf_id):
+    return _tc(count, 17) + "00" + _tc(sf_id, 3) + "00"  # TOW count, flags, ID, free bits
+
+
+def test_subframes_1_to_3_decode_the_broadcast_layout():
+    # Subframes 1 to 3 laid out word by word from IS-GPS-200 Figure 20-1 (sheets 1 to 3)
+    # and Tables 20-I and 20-III, without the decoder's field table, which the round trips
+    # share with the encoder. The integers are arbitrary; every field has its own.
+    m0, e, root_a = -843906123, 13767345, 2702006490  # 32 bits over two words
+    omega0, i0, omega = 1435519021, 656238203, -341782641
+    words1 = [
+        TLM,
+        _how(5044, 1),
+        # week, code on L2, URA index, health, the two high bits of the IODC
+        _tc(142, 10) + _tc(2, 2) + _tc(5, 4) + _tc(0b100101, 6) + _tc(917 >> 8, 2),
+        "1" + "0" * 23,  # L2 P data flag, reserved
+        "0" * 24,
+        "0" * 24,
+        "0" * 16 + _tc(-9, 8),  # reserved, TGD
+        _tc(917 & 0xFF, 8) + _tc(1800, 16),  # IODC low bits, toc
+        _tc(-3, 8) + _tc(-1234, 16),  # af2, af1
+        _tc(-424242, 22) + "00",  # af0, free bits
+    ]
+    words2 = [
+        TLM,
+        _how(5045, 2),
+        _tc(149, 8) + _tc(-1202, 16),  # IODE, Crs
+        _tc(13087, 16) + _tc(m0 >> 24, 8),  # delta n, M0
+        _tc(m0, 24),
+        _tc(-1074, 16) + _tc(e >> 24, 8),  # Cuc, e
+        _tc(e, 24),
+        _tc(3114, 16) + _tc(root_a >> 24, 8),  # Cus, square root of A
+        _tc(root_a, 24),
+        _tc(1800, 16) + "1" + _tc(13, 5) + "00",  # toe, fit interval flag, AODO, free bits
+    ]
+    words3 = [
+        TLM,
+        _how(5046, 3),
+        _tc(64, 16) + _tc(omega0 >> 24, 8),  # Cic, OMEGA0
+        _tc(omega0, 24),
+        _tc(-50, 16) + _tc(i0 >> 24, 8),  # Cis, i0
+        _tc(i0, 24),
+        _tc(8000, 16) + _tc(omega >> 24, 8),  # Crc, omega
+        _tc(omega, 24),
+        _tc(-22696, 24),  # rate of OMEGA
+        _tc(149, 8) + _tc(-420, 14) + "00",  # IODE, IDOT, free bits
+    ]
+    semi = 2**-31 * pi  # 32-bit angles, semicircles to radians
+    expect = [
+        {
+            "wn": 142, "code_l2": 2, "ura": 5, "health": 37, "iodc": 917, "l2p": 1,
+            "tgd": -9 * 2**-31, "toc": 28800, "af2": -3 * 2**-55, "af1": -1234 * 2**-43,
+            "af0": -424242 * 2**-31,
+        },
+        {
+            "iode": 149, "crs": -1202 * 2**-5, "delta_n": 13087 * 2**-43 * pi, "m0": m0 * semi,
+            "cuc": -1074 * 2**-29, "e": e * 2**-33, "cus": 3114 * 2**-29,
+            "sqrt_a": root_a * 2**-19, "toe": 28800, "fit": 1, "aodo": 13 * 900,
+        },
+        {
+            "cic": 64 * 2**-29, "omega0": omega0 * semi, "cis": -50 * 2**-29, "i0": i0 * semi,
+            "crc": 250.0, "omega": omega * semi, "omega_dot": -22696 * 2**-43 * pi, "iode": 149,
+            "idot": -420 * 2**-43 * pi,
+        },
+    ]  # fmt: skip
+    sfs = []
+    for sf_id, (words, fields) in enumerate(zip((words1, words2, words3), expect), start=1):
+        sf = decode_subframe(_subframe_bits(words), 0, 0, prn=4)
+        assert sf is not None and sf.sf_id == sf_id and sf.tow_s == (5043 + sf_id) * 6 - 6
+        assert sorted(sf.fields) == sorted(fields)
+        for name, value in fields.items():
+            assert sf.fields[name] == pytest.approx(value, rel=1e-15, abs=0), (sf_id, name)
+        sfs.append(sf)
+    # and the fields no broadcast file is compared in reach the ephemeris under their names
+    eph = assemble_ephemeris(sfs)
+    assert (eph.code_l2, eph.ura, eph.health, eph.l2p) == (2, 5, 37, 1)
+    assert (eph.fit, eph.aodo, eph.wn, eph.iodc, eph.iode) == (1, 11700, 142, 917, 149)
+
+
 def test_decode_rejects_a_page_whose_data_id_is_not_01():
     # subframes 4 and 5 carry data ID 01 (IS-GPS-200 20.3.3.5.1.1); another value does
     # not describe a page this decoder knows

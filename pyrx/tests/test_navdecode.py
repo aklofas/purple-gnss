@@ -1,8 +1,9 @@
 import numpy as np
 import pytest
+from test_lnav import TLM, _how, _page18_words, _tc
 
 from pyrx.ephemeris import Ionosphere
-from pyrx.lnav import decode_subframe, encode_subframe
+from pyrx.lnav import decode_subframe, encode_subframe, encode_word
 from pyrx.navdecode import (
     LnavResult,
     decode_lnav,
@@ -35,6 +36,51 @@ def test_decode_synthetic_frame(invert):
     # first bit of subframe 1 starts 100 bits after the code offset: epoch index 2000
     assert abs(res.subframes[0].epoch - 2000) <= 1
     assert res.subframes[0].tow_s == 5044 * 6 - 6
+
+
+def _stream_bits(words):
+    """The transmitted bits of whole subframes, ten 24-character words of data bits each,
+    parity chained. Bits 23 and 24 of words 2 and 10 are found by trial so that the word's
+    parity ends in 00, as they are broadcast (IS-GPS-200 20.3.3.2): the next word, and
+    with it the next preamble, is then sent as it stands."""
+    d29 = d30 = 0
+    bits = []
+    for k, w in enumerate(words):
+        tails = ("00", "01", "10", "11") if k % 10 in (1, 9) else (w[22:],)
+        for tail in tails:
+            data = np.array([int(c) for c in w[:22] + tail], dtype=np.uint8)
+            word = encode_word(data, d29, d30)
+            if len(tails) == 1 or not (word[28] or word[29]):
+                break
+        else:
+            raise AssertionError(f"word {k}: no pair of free bits closes the parity")
+        bits.extend(word)
+        d29, d30 = int(word[28]), int(word[29])
+    return np.array(bits, dtype=np.uint8)
+
+
+@pytest.mark.parametrize("page_sv_id", [56, 57])
+def test_decode_lnav_gives_the_ionosphere_of_page_18_alone(page_sv_id):
+    # the page laid out by hand (test_lnav), then a page of subframe 5, as a signal: the
+    # tracker, the bit and frame sync and the decode. With another page number in the same
+    # words (57, a page of other content) there is no ionosphere. No recording here holds
+    # page 18, so this is the one place the parameters come out of the decode
+    page = _page18_words()
+    page[2] = "01" + _tc(page_sv_id, 6) + page[2][8:]
+    after = [TLM, _how(5046, 5), "01" + _tc(51, 6) + "0" * 16] + ["0" * 24] * 7
+    seq = np.concatenate([np.zeros(100, dtype=np.uint8), _stream_bits(page + after)])
+    n = int(FS * (len(seq) * 0.020 + 0.1))
+    x = synth_l1ca(4, FS, 0.0, 800.0, 500, n, 45.0, True, bits=seq)
+    res = decode_lnav(track_l1ca(ArraySamples(x, FS), 0.0, 4, 500 / FS, 800.0, 45.0))
+    assert [(s.sf_id, s.fields["page_sv_id"]) for s in res.subframes] == [(4, page_sv_id), (5, 51)]
+    assert res.subframes[0].tow_s == 5045 * 6 - 6 and res.ephemeris is None
+    if page_sv_id != 56:
+        assert res.ionosphere is None
+        return
+    assert res.ionosphere == Ionosphere(
+        (12 * 2**-30, -(2**-27), -(2**-24), 2 * 2**-24),
+        (56 * 2**11, -10 * 2**14, -3 * 2**16, 14 * 2**16),
+    )
 
 
 def test_decode_too_short_returns_nothing():
