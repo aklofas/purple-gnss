@@ -47,7 +47,7 @@ _CHAINS: dict = {}
 
 
 def _chain(captures, case):
-    """Acquire, track and decode one recording once per session."""
+    """Acquire, track and decode one recording, once in a process for each recording."""
     name, fs, f_if, prns = case[:4]
     if name not in _CHAINS:
         path = capture_file(captures, name)

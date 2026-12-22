@@ -13,7 +13,11 @@ do not change the default-configuration comparisons: the phase-minus-code offset
 that aligns existing ambiguity states to the current clock is averaged per signal
 (RTKLIB: per frequency index across systems); the geometry-free slip test runs
 against the first signal for every other signal present (RTKLIB stops at the
-first missing one); a phase whose code is missing at either receiver keeps the row
+first missing one), and on the two phases whether or not their codes came with them: a
+step beyond `slip_threshold` at an epoch where the rover has no code of the satellite
+restarts both ambiguities, with no flag read and no row formed, and none begins before
+a code is back (RTKLIB, reading RINEX, has no geometry-free value of such an epoch and
+carries both ambiguities over it); a phase whose code is missing at either receiver keeps the row
 of the ambiguity it has (RTKLIB, reading RINEX, takes a signal's identity from its
 pseudorange field and forms no residual for a phase without one); of two reference
 candidates at exactly the same
@@ -51,6 +55,22 @@ ratio by then; a search that itself fails leaves 0 in both) and of one whose sea
 `min_fix_sats` held back; and two integer candidates of exactly equal norm come back
 in the other order (the ratio is then 1 in both, never a fix at the default
 threshold).
+
+Conventions that differ and leave the comparisons as they are. The seed starts at the
+Earth's center at every epoch, in static mode too, and converges on the geometry alone,
+every satellite at the same weight, before the mask, the atmosphere and the weights act
+(`pvt.solve_epoch`); RTKLIB starts each epoch's point solution at the position it put
+out for the epoch before and gives its one pass before the mask and the atmosphere the
+weights of a 5 degree elevation with each record's stated accuracy. A satellite within
+hundredths of a degree of the mask can come out on the other side; otherwise the two
+converge on the same seed. The satellite clock that sets the time of transmission is
+the polynomial at the time the pseudorange gives (RTKLIB evaluates it at that time less
+the clock bias, in two rounds; the difference is the clock's drift times its bias,
+micrometers of range). The process noise of the ambiguities grows with the time between
+the time tags of consecutive rover epochs handed to `step` (RTKLIB: between its
+solution times, each the time tag less that epoch's receiver clock bias). And the
+states are held by name: an ambiguity whose value is exactly zero is a state like any
+other, where RTKLIB reads a state of 0.0 as absent and leaves it out of the update.
 
 Kept as in RTKLIB: the loss-of-lock indicators are read only for the satellites
 both receivers contribute at an epoch (observed by both, with an ephemeris and a
