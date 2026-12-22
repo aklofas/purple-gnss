@@ -58,6 +58,16 @@ from tb.support import (
 )
 
 DURATION = 3.0
+IDLE_ROUNDS = 20  # service rounds in a row that may find `dump_irq` high and no dump to read
+
+
+def count_idle(idle: int, served: int) -> int:
+    """The service rounds in a row that found `dump_irq` high and nothing to read, after one
+    more that read `served` dumps. An interrupt that stays up with nothing pending would
+    keep a loop serving for ever: it fails here instead."""
+    idle = 0 if served else idle + 1
+    assert idle < IDLE_ROUNDS, f"dump_irq high with no dump to read, {idle} rounds in a row"
+    return idle
 
 
 @cocotb.test()
@@ -101,7 +111,7 @@ async def closed_loop_rtl(dut):
     await spi.write(R.CTRL, R.CTRL_ENABLE)
     dut.stream_en.value = 1
 
-    dumps, schedule = [], []
+    dumps, schedule, idle = [], [], 0
     while True:
         # wait on the levels, not the edges: the stream can end while a dump is being served
         if not int(dut.dump_irq.value) and not int(dut.done.value):
@@ -111,7 +121,9 @@ async def closed_loop_rtl(dut):
             await ClockCycles(dut.clk, 8)  # a dump from the last sample is still in the pipeline
             if not int(dut.dump_irq.value):
                 break  # done, and nothing pending
-        for d in await read_dumps_now(spi, 0, n_sums, last=len(dumps)):
+        new = await read_dumps_now(spi, 0, n_sums, last=len(dumps))
+        idle = count_idle(idle, len(new))
+        for d in new:
             steps = tracker.update(d)
             await spi.write_words(R.ch(0, R.CARR_STEP), list(steps))
             dumps.append(d)
@@ -210,7 +222,7 @@ async def closed_loop_rtl_pilot(dut):
     await spi.write(R.CTRL, R.CTRL_ENABLE)
     dut.stream_en.value = 1
 
-    dumps, schedule, coasted = [], [], 0
+    dumps, schedule, coasted, idle = [], [], 0, 0
     while True:
         # wait on the levels, not the edges: the stream can end while a dump is being served
         if not int(dut.dump_irq.value) and not int(dut.done.value):
@@ -220,7 +232,9 @@ async def closed_loop_rtl_pilot(dut):
             await ClockCycles(dut.clk, 8)  # a dump from the last sample is still in the pipeline
             if not int(dut.dump_irq.value):
                 break  # done, and nothing pending
-        for d in await read_dumps_now(spi, 0, n_sums, last=len(dumps)):
+        new = await read_dumps_now(spi, 0, n_sums, last=len(dumps))
+        idle = count_idle(idle, len(new))
+        for d in new:
             steps = tracker.update(d)
             assert steps[1] >> 32 == step_hi
             await spi.write_words(R.ch(0, R.CARR_STEP), [steps[0], steps[1] & 0xFFFF_FFFF])
@@ -363,9 +377,11 @@ async def common_latch_rtl(dut):
     dumps, schedule, latches = ([], []), ([], []), ([], [])
     seq = coasted = 0
 
-    async def serve() -> None:
-        """Every pending dump through its loop, and both latches after a strobe."""
+    async def serve() -> int:
+        """Every pending dump through its loop, and both latches after a strobe; returns
+        the dumps read."""
         nonlocal seq, coasted
+        before = len(dumps[0]) + len(dumps[1])
         pending = await spi.read(R.DUMP_PENDING)
         for k in (0, 1):
             if not (pending >> k) & 1:
@@ -383,9 +399,11 @@ async def common_latch_rtl(dut):
             for k, m in enumerate(await read_measurements(spi, (0, 1))):  # one bracket
                 latches[k].append(m)
             seq = now
+        return len(dumps[0]) + len(dumps[1]) - before
 
     async def run_until(stopped) -> None:
         """Serve until the stream stands (`stopped` high) with nothing pending."""
+        idle = 0
         while True:
             # wait on the levels, not the edges: the stream can stop while a dump is served
             if not int(dut.dump_irq.value) and not int(stopped.value):
@@ -395,7 +413,7 @@ async def common_latch_rtl(dut):
                 await ClockCycles(dut.clk, 8)  # a dump from the last sample is in the pipeline
                 if not int(dut.dump_irq.value):
                     return
-            await serve()
+            idle = count_idle(idle, await serve())
             assert trackers[0].locked and trackers[1].locked
 
     await run_until(dut.paused)
@@ -415,8 +433,9 @@ async def common_latch_rtl(dut):
         assert await spi.read(R.ch(k, R.DUMP_MISSED)) == 0
     assert await spi.read(R.LINK_STATUS) == 0  # no frame rejected, overrun or underrun
     assert await spi.read(R.LINK_STATUS2) == 0  # and every write frame landed whole
+    # a strobe on every sample the period names from the pilot channel's start to the last
     strobes = [m.sample for m in latches[0]]
-    assert strobes == [first + COMMON_STROBE * (i + 1) for i in range(len(strobes))]
+    assert strobes == list(range(first + COMMON_STROBE, n, COMMON_STROBE))
     assert strobes == [m.sample for m in latches[1]]
     assert (strobes[-1] - strobes[0]) / FS >= 1.0
 
