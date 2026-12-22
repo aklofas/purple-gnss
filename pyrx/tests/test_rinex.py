@@ -608,6 +608,67 @@ def test_read_rinex_nav_refuses_a_record_cut_short_inside_the_file(tmp_path, mis
         read_rinex_nav(tmp_path / "d.nav")
 
 
+# (line of the record, columns kept): a line cut where a field ends, and inside a number
+_LINE_CUTS = [(0, 61), (0, 50), (1, 61), (3, 61), (3, 73), (4, 30), (6, 61), (6, 79), (7, 15)]
+
+
+@pytest.mark.parametrize("last", [False, True])
+@pytest.mark.parametrize("line,kept", _LINE_CUTS)
+def test_read_rinex_nav_leaves_out_a_record_with_a_line_cut_short(
+    tmp_path, capsys, line, kept, last
+):
+    # the parser gives the numbers it finds to the fields in order: a fourth line without
+    # its last number read as a healthy record with another rate of the node, another
+    # group delay and week 0; a line cut inside a number cost the record without a word,
+    # and the last line cut inside its number read as another transmission time
+    head, records = _nav_records(tmp_path)
+    cut = list(records[1])
+    cut[line] = cut[line][:kept]
+    body = records[0] + (records[2] + cut if last else cut + records[2])
+    (tmp_path / "f.nav").write_text("\n".join(head + body) + "\n")
+    assert [e.prn for e in read_rinex_nav(tmp_path / "f.nav")[0]] == [1, 3]
+    start = 23 if line == 0 else 4
+    first = start + 19 * ((kept - start) // 19) + 1
+    at = len(head) + (16 if last else 8) + line + 1
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "G02" in err
+    assert f"columns {first} to {first + 18} of line {at} " in err
+
+
+@pytest.mark.parametrize("line,field", [(2, 0), (5, 1), (5, 3), (7, 0)])
+def test_read_rinex_nav_leaves_out_a_record_with_a_blank_field(tmp_path, capsys, line, field):
+    # every later number would move up by one field
+    head, records = _nav_records(tmp_path)
+    blank = list(records[1])
+    a = 4 + 19 * field
+    blank[line] = blank[line][:a] + " " * 19 + blank[line][a + 19 :]
+    (tmp_path / "g.nav").write_text("\n".join(head + records[0] + blank + records[2]) + "\n")
+    assert [e.prn for e in read_rinex_nav(tmp_path / "g.nav")[0]] == [1, 3]
+    assert f"columns {a + 1} to {a + 19} of line {len(head) + 8 + line + 1} " in (
+        capsys.readouterr().err
+    )
+
+
+@pytest.mark.parametrize("kept,whole", [(23, True), (30, False), (41, False), (42, True)])
+def test_a_fit_interval_cut_inside_its_number_is_no_fit_interval(tmp_path, capsys, kept, whole):
+    head, records = _nav_records(tmp_path)
+    cut = records[1][:7] + [records[1][7][:kept]]
+    (tmp_path / "h.nav").write_text("\n".join(head + records[0] + cut) + "\n")
+    prns = [e.prn for e in read_rinex_nav(tmp_path / "h.nav")[0]]
+    assert prns == ([1, 2] if whole else [1])
+    assert capsys.readouterr().err.count("\n") == (0 if whole else 1)
+
+
+def test_read_rinex_nav_leaves_out_a_galileo_record_with_a_line_cut_short(tmp_path, capsys):
+    lines = GAL_NAV.splitlines()
+    assert lines[2].startswith("E01") and lines[10].startswith("E01")
+    lines[6] = lines[6][:61]  # the fifth line of the first Galileo record, a field short
+    (tmp_path / "i.nav").write_text("\n".join(lines) + "\n")
+    # the other Galileo record is an F/NAV one, which is not kept
+    assert [sat_id(e) for e in read_rinex_nav(tmp_path / "i.nav")[0]] == ["G04"]
+    assert "E01 has no number in columns 62 to 80 of line 7 " in capsys.readouterr().err
+
+
 def test_read_rinex_nav_refuses_a_line_that_begins_no_record(tmp_path):
     head, records = _nav_records(tmp_path)
     (tmp_path / "e.nav").write_text("\n".join(head + records[0] + ["    1.0"] + records[1]) + "\n")

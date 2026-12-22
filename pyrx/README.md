@@ -439,7 +439,10 @@ event records are skipped, an
 epoch with flag 1 is read as an ordinary one, an epoch the file ends inside is dropped, and
 of a repeated epoch or satellite the first record with a value counts. The navigation
 file is a RINEX 3 one: version 2, version 4 and a file that is no navigation file are
-refused. In it the Klobuchar records are read as RTKLIB reads them (by their label, four
+refused, and so is one with a record that lacks lines before the next. A GPS or Galileo
+record with a field that is blank or cut off (the GPS fit interval alone may be blank) is
+left out by itself, and so is a record the end of the file cuts, each with a line on
+standard error. In it the Klobuchar records are read as RTKLIB reads them (by their label, four
 fields of twelve columns, a blank as zero, the last record of a kind, and `GPSA` without
 `GPSB` as a model with zeros for the other), except that a coefficient that is no plain
 number, or larger than a satellite can send, is refused; an exponent may be written with

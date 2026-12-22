@@ -745,6 +745,26 @@ _FIELD = 19  # columns of a field of a broadcast-orbit line, after four blanks
 # record has three up to version 3.04 and four from 3.05 on)
 _RECORD_REST = {"G": (7,), "E": (7,), "C": (7,), "J": (7,), "I": (7,), "S": (3,), "R": (3, 4)}
 _RECORD_START = re.compile(r"[A-Z][ \d]\d ")
+# the fields of each line of a GPS and of a Galileo record that are read (tables A6 and
+# A8); what a line holds after them is spare
+_RECORD_FIELDS = {"G": (3, 4, 4, 4, 4, 4, 4, 2), "E": (3, 4, 4, 4, 4, 3, 4, 1)}
+_FIT_INTERVAL = ("G", 7, 1)  # the one of them a file may leave blank
+
+
+def _field_without_a_number(record: list[str]) -> tuple[int, int] | None:
+    """The first field of a GPS or Galileo record that is read and is not a number in
+    all of its nineteen columns, as (line of the record, columns before the field); None
+    for a record without one and for a record of another system."""
+    system = record[0][0]
+    for k, (line, count) in enumerate(zip(record, _RECORD_FIELDS.get(system, ()), strict=False)):
+        for j in range(count):
+            a = (23 if k == 0 else 4) + _FIELD * j
+            field = line[a : a + _FIELD]
+            if not field.strip() and (system, k, j) == _FIT_INTERVAL:
+                continue
+            if len(field) < _FIELD or not _NUMBER.fullmatch(field.strip()):
+                return k, a
+    return None
 
 
 def _whole_records(lines: list[str], body: int, path) -> list[str]:
@@ -759,6 +779,13 @@ def _whole_records(lines: list[str], body: int, path) -> list[str]:
     zeros, a health word and an accuracy of 0 among them. A record cut short with more of
     the file after it, and a line that begins no record, are damage inside the file: a
     ValueError names the line.
+
+    The parser also gives the numbers it finds in a line to the fields in order, so a
+    field that is blank or cut off moves every later one up, and a line cut inside a
+    number reads as another number. Every field of a GPS and of a Galileo record that is
+    read must therefore be a number in all of its columns (a writer fills them to the
+    last); only a GPS fit interval may be blank. A record with a field that is not is
+    left out alone, with a line on stderr, wherever in the file it is.
     """
 
     def continues(line: str) -> bool:
@@ -787,7 +814,15 @@ def _whole_records(lines: list[str], body: int, path) -> list[str]:
                 file=sys.stderr,
             )
             break
-        out += lines[i : i + 1 + have]
+        bad = _field_without_a_number(lines[i : i + 1 + have])
+        if bad:
+            print(
+                f"{path}: the record of {first[:3]} has no number in columns {bad[1] + 1} to "
+                f"{bad[1] + _FIELD} of line {i + 1 + bad[0]} and is left out",
+                file=sys.stderr,
+            )
+        else:
+            out += lines[i : i + 1 + have]
         i += 1 + have
     return out
 
