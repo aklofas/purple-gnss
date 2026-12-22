@@ -5,6 +5,7 @@ import re
 
 from fpgamodel import frame
 from fpgamodel import regmap as R
+from fpgamodel.channel import code_step, nco_step
 from tb.conftest import FPGA
 
 SECTION = (FPGA / "README.md").read_text().split("\n## SPI transaction\n")[1].split("\n## ")[0]
@@ -16,11 +17,31 @@ def _example(label: str) -> bytes:
     return bytes.fromhex(line[len(label):])
 
 
-def test_example_frames():
-    assert _example("write CODE_STEP_HI = 1, channel 0  ") == frame.write_frame(
-        R.CMD_WRITE, R.ch(0, R.CODE_STEP_HI), [1])
-    assert _example("write CARR_STEP, CODE_STEP, channel 0  ") == frame.write_frame(
-        R.CMD_WRITE | R.CMD_INCR, R.ch(0, R.CARR_STEP), [0x40000000, 0x2BA5E354])
+def _written(frame_bytes: bytes) -> list[int]:
+    """The words of a write frame: what stands between its five header bytes and its
+    CRC-16."""
+    words = frame_bytes[5:-2]
+    return [int.from_bytes(words[i:i + 4], "big") for i in range(0, len(words), 4)]
+
+
+def test_example_writes_set_the_rates_the_text_names():
+    # the two write frames in the order printed: the high bits of the code step, then the
+    # carrier step and the code step's low word, which commits all three
+    assert "(sent in this order the two writes set 6 MHz and 1.023 Mchip/s at 24 MHz:" in SECTION
+    fs = 24e6
+    high_label, pair_label = "write CODE_STEP_HI = 0, channel 0  ", "write CARR_STEP, CODE_STEP, channel 0  "
+    assert SECTION.index(high_label) < SECTION.index(pair_label)
+    high, pair = _example(high_label), _example(pair_label)
+    carrier, code = nco_step(6e6, fs), code_step(1.023e6, fs)
+    assert high == frame.write_frame(R.CMD_WRITE, R.ch(0, R.CODE_STEP_HI), [code >> 32])
+    assert pair == frame.write_frame(
+        R.CMD_WRITE | R.CMD_INCR, R.ch(0, R.CARR_STEP), [carrier, code & 0xFFFF_FFFF])
+    (code_high,), (carr_word, code_low) = _written(high), _written(pair)
+    assert carr_word / 2**32 * fs == 6e6
+    assert abs((code_high << 32 | code_low) / 2**34 * fs - 1.023e6) < fs / 2**34
+
+
+def test_example_read():
     head = _example("read ID  ")
     assert head == frame.header(R.CMD_READ, R.ID, 1)
     reply = _example("the slave's reply  ")

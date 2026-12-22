@@ -234,6 +234,18 @@ at 38.4 MHz is 0.027 chips per sample, a 10.23 Mchip/s code 0.266 (0.426 at the 
 L5 band recording). The cost of the sample formats and the 3-level oscillator against a float
 correlator is measured below.
 
+Both words are rounded to the nearest integer, an exact half to the even one (Python's
+`round`), which leaves the carrier within f_sample / 2^33 of the frequency asked for (0.0045 Hz
+at 38.4 MHz) and the code within f_sample / 2^35 (0.0011 chips/s). The carrier word is taken
+modulo 2^32, so `f` must be less than f_sample in size, and `f` and `f` − f_sample are one
+word. The code word must fit its 34 bits, so the chip rate runs from 0 to just under f_sample.
+A code step of 0 is a word the channel takes and cannot leave: step words reach a running
+channel at the end of a code period, and with a step of 0 no period ends, so the channel
+takes no later step, gives no dump and keeps a restart waiting. Write the steps before the
+enable, and if a channel was enabled with a code step of 0 (its step frame was lost and its
+enable landed), disable it, write the steps and enable it again: a disabled channel takes
+them at once.
+
 Not built: anything for secondary codes in the FPGA and the search for them; tracking of
 Galileo E1, which wants dumps at the 1 ms epochs inside its 4 ms code (`CODE_EPOCHS` is in
 the map for that and reads 1) and a check against the side peaks of its correlation; a
@@ -527,14 +539,16 @@ CRCs: the bench's SPI master builds every frame with it and checks every read wi
 frames as the bytes on the wire, each with its header first:
 
 ```
-write CODE_STEP_HI = 1, channel 0        81 10 0E 01 85  00 00 00 01  17 D9
+write CODE_STEP_HI = 0, channel 0        81 10 0E 01 85  00 00 00 00  07 F8
 write CARR_STEP, CODE_STEP, channel 0    C1 10 03 02 FE  40 00 00 00  2B A5 E3 54  A2 5C
 read ID                                  01 00 00 01 C0
 the slave's reply                        50 47 4E 53  2C 1A  E5
 ```
 
-(the step words are those for 6 MHz and 1.023 Mchip/s at 24 MHz; the reply follows the
-read's eight dummy clocks: the word, the CRC-16, the closing byte).
+(sent in this order the two writes set 6 MHz and 1.023 Mchip/s at 24 MHz: the code step is
+the 34-bit word 0x0_2BA5E354, its high bits first and its low word last, since the write of
+`CODE_STEP` commits all three words; the reply follows the read's eight dummy clocks: the
+word, the CRC-16, the closing byte).
 
 A frame carries the words its header announces and no more, so a longer burst goes as
 several frames: the 9,216 words of a playback RAM as 36 frames of 256, the 320 words of a
@@ -612,7 +626,10 @@ that fails has written its earlier words as the wire carried them. For a master:
   lands whole or not at all. A frame that fails leaves its `CARR_STEP` staged, and the next
   whole frame replaces it; a `CODE_STEP` written in a frame of its own after that would
   commit the staged word. `CODE_STEP_HI`, which is not next to them, is a one-word frame of
-  its own before the two.
+  its own before the two. It is staged as `CARR_STEP` is, but no later pair replaces it: if
+  its frame is lost, every pair after it commits the old high bits with the new low word.
+  It changes only when a slot goes to a code of another rate, so write it then, and again
+  before the pair if the link's counts moved over its frame.
 - After a burst into a playback RAM or a code memory that failed, write the index
   (`PB_ADDR0`, `PB_ADDR1`, `CODE_WR_ADDR`) again and repeat the frame: its earlier words
   were written, and the index moved with them.

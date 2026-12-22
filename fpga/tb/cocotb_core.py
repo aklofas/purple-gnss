@@ -2506,6 +2506,35 @@ async def restart_with_the_enable_after_a_phase_load_inside_the_code(dut):
 
 
 @cocotb.test()
+async def a_code_step_of_0_at_the_enable_is_left_only_through_a_disable(dut):
+    # a channel enabled with a code step of 0 ends no code period. The right steps written
+    # to it wait for a period's end that does not come, and so does a restart: no dump. A
+    # disabled channel takes the waiting steps at once, and enabled again it runs
+    bus = await start(dut)
+    words, codes = random_words(193), random_samples(3 * PERIOD + 100, seed=194)
+    m = fast_model(dut, words, code_step_word=0)
+    await set_up_fast_channel(bus, 0, words, code_step_word=0)
+    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK)
+    assert await play_again(bus, codes) == [] == m.run(codes)
+    await bus.write(R.ch(0, R.CARR_STEP), FAST_CARR)
+    await bus.write(R.ch(0, R.CODE_STEP_HI), FAST_STEP >> 32)
+    await bus.write(R.ch(0, R.CODE_STEP), FAST_STEP & 0xFFFF_FFFF)
+    await enable_channel(bus, 0, restart=True)
+    m.set_steps(FAST_CARR, FAST_STEP)
+    m.restart()
+    assert await play_again(bus, codes) == [] == m.run(codes)
+    assert await bus.read(R.ch(0, R.DUMP_CNT)) == 0
+    await enable_channel(bus, 0, False)
+    await enable_channel(bus, 0, restart=True)
+    m.enabled = False
+    m.restart()
+    m.enabled = True
+    dumps, expected = await play_again(bus, codes), m.run(codes)
+    assert len(expected) == 3
+    assert_dumps_equal(dumps, expected, ignore_sample=True)
+
+
+@cocotb.test()
 async def restart_leaves_an_unread_dump_and_its_pending_bit(dut):
     # the README: a restart does not touch the holding registers, the pending bit or
     # DUMP_CNT. A dump is left unread, and the restart is written on the running channel,
