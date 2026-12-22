@@ -184,3 +184,62 @@ def test_decode_how_reads_tow_and_id():
     bad = bits.copy()
     bad[40] ^= 1
     assert decode_how(bad[:30], bad[30:60], 0, 0) is None
+
+
+@pytest.mark.parametrize("sf_id, fields", [(1, SF1), (2, SF2), (3, SF3)])
+def test_decode_refuses_constant_words_3_to_10(sf_id, fields):
+    # an alarm indication of the signal (IS-GPS-200 6.4.6.2.2 c). All zeros pass parity:
+    # the HOW ends in two zero bits, and a zero word after them has zero parity
+    block = encode_subframe(sf_id, 5045, fields)
+    assert decode_subframe(block, 0, 0) is not None
+    for value in (0, 1):
+        alarm = block.copy()
+        alarm[60:] = value
+        assert decode_subframe(alarm, 0, 0) is None
+        assert decode_subframe(alarm ^ 1, 1, 1) is None  # received inverted
+    zeros = block.copy()
+    zeros[60:] = 0
+    assert all(parity_ok(zeros[30 * w : 30 * w + 30], 0, 0) for w in range(2, 10))
+
+
+def test_a_zero_third_subframe_gives_no_ephemeris():
+    # IODE 0 in all three and zero angles in the third: a usable record before
+    first = decode_subframe(encode_subframe(1, 5045, {**SF1, "iodc": 0}), 0, 0, 4)
+    second = decode_subframe(encode_subframe(2, 5046, {**SF2, "iode": 0}), 0, 0, 4)
+    third = encode_subframe(3, 5047, {**SF3, "iode": 0})
+    assert assemble_ephemeris([first, second, decode_subframe(third, 0, 0, 4)]) is not None
+    third[60:] = 0
+    assert decode_subframe(third, 0, 0, 4) is None
+
+
+def _with_tlm(block, first8):
+    """`block` with its TLM word's first eight data bits replaced, every word's parity good."""
+    out = block.copy()
+    tlm = np.array(first8 + [0] * 16, dtype=np.uint8)
+    out[:30] = encode_word(tlm, 0, 0)
+    d29, d30 = int(out[28]), int(out[29])
+    how = data_bits(block[30:60], int(block[29])).copy()
+    for free in range(4):  # the HOW's two free bits: it must end in two zeros again
+        how[22], how[23] = free >> 1, free & 1
+        word = encode_word(how, d29, d30)
+        if word[28] == 0 and word[29] == 0:
+            out[30:60] = word
+            return out
+    raise AssertionError("no HOW ends in two zeros")
+
+
+def test_decode_requires_the_preamble():
+    block = encode_subframe(3, 5047, SF3)
+    same = _with_tlm(block, [1, 0, 0, 0, 1, 0, 1, 1])
+    assert decode_subframe(same, 0, 0).fields == decode_subframe(block, 0, 0).fields
+    wrong = _with_tlm(block, [0, 1, 0, 0, 1, 0, 1, 1])
+    assert parity_ok(wrong[:30], 0, 0) and parity_ok(wrong[30:60], *wrong[28:30])
+    assert decode_subframe(wrong, 0, 0) is None
+    # four bit errors that pass the parity of the word
+    damaged = block.copy()
+    damaged[[0, 2, 3, 7]] ^= 1
+    assert parity_ok(damaged[:30], 0, 0) and decode_subframe(damaged, 0, 0) is None
+    # a block received inverted has the preamble's complement on the wire: it is read
+    inverted = decode_subframe(block ^ 1, 1, 1)
+    assert inverted is not None and inverted.fields == decode_subframe(block, 0, 0).fields
+    assert inverted.bits[:8].tolist() == [0, 1, 1, 1, 0, 1, 0, 0]

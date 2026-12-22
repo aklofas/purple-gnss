@@ -243,3 +243,33 @@ def test_frame_sync_decodes_through_a_half_cycle_slip_in_one_tow_sequence():
     assert [s.tow_s for s in sfs] == [5044 * 6 - 6, 5045 * 6 - 6, 5046 * 6 - 6, 5048 * 6 - 6]
     assert stream.inverted is False
     assert [bool(np.array_equal(s.bits[:8], PREAMBLE)) for s in sfs] == [True, True, True, False]
+
+
+def test_frame_sync_drops_a_block_with_a_damaged_preamble():
+    # four bit errors in the TLM word pass its parity; the block was read, and its first
+    # eight bits told the observables that the data sign had turned for 6 s
+    bits = _frame_bits(n_sf=4)
+    bits[2 * 300 + np.array([0, 2, 3, 7])] ^= 1
+    stream = BitStream(bits, np.arange(len(bits)) * 20, 0, 1.0, False)
+    sfs = frame_sync(stream, prn=4)
+    assert [s.sf_id for s in sfs] == [1, 2, 1]
+    assert all(np.array_equal(s.bits[:8], PREAMBLE) for s in sfs)
+
+
+@pytest.mark.parametrize("zeros", [range(7, 2000, 20), (20, 40, 60, 80, 100)])
+def test_bit_sync_takes_no_edge_from_a_zero_prompt(zeros):
+    # a prompt of exactly zero has no sign: it was counted as an edge on either side, and
+    # zeros at one bit phase passed for the bit edges of a constant sign
+    p = np.ones(2000)
+    p[list(zeros)] = 0.0
+    assert bit_sync(p, 0) is None
+
+
+def test_bit_sync_finds_the_edges_among_zero_prompts():
+    bits = rng.integers(0, 2, 200).astype(np.uint8)
+    p = _prompts(bits, phase=7)
+    p[rng.choice(len(p), 150, replace=False)] = 0.0  # scattered blanks
+    p[7 + 20 * np.arange(0, 200, 9)] = 0.0  # and some on the first epoch of a bit
+    stream = bit_sync(p, start_epoch=1500)
+    assert stream is not None and stream.phase == 7
+    np.testing.assert_array_equal(stream.bits[:200], bits)
