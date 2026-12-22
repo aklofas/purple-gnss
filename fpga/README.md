@@ -212,7 +212,11 @@ it exactly.
    (`CH_CTRL` bit 1, below the channel table) written to a disabled channel zeroes both.
    To start a long integration on a chosen code period (a data-bit edge after a
    reacquisition, say), write that bit to the running channel during the code period before it: the dump at that period's end holds
-   the periods since the last dump, and every later dump follows it by `CH_INTEG`.
+   the periods since the last dump, and every later dump follows it by `CH_INTEG`. The write
+   has to be on the register bus two clocks or more before the clock that takes the
+   period's last sample; later than that it ends the period after. A master on the SPI
+   cannot place a write to the clock: it writes early in the period, and the time of the
+   next dump says which period it ended.
 
 The carrier step word is `round(f / f_sample × 2^32)` modulo 2^32 (a negative frequency is its
 two's complement) with `f` the IF plus Doppler
@@ -326,8 +330,9 @@ input as they should stay. What it does depends on the channel as that write lea
 - On a running channel, one whose enable was written at least eight clocks earlier, the
   code period under way becomes the last of the current integration: at its end the sums
   dump as usual, the count of periods starts again and the next `CH_INTEG` is taken, as at
-  any dump. Written twice in one period it acts once, and with `CH_INTEG` = 1 it changes
-  nothing.
+  any dump. The period under way is the one whose last sample is taken two clocks or more
+  after the clock of the write. Written twice in one period it acts once, and with
+  `CH_INTEG` = 1 it changes nothing.
 - On a channel that is disabled, or enabled by this write or by one in the seven clocks
   before it, the count of periods and the running sums are zeroed. Samples the channel had
   already taken are added first, and a dump among them lands (two clocks at most), so a
@@ -338,20 +343,27 @@ A restart of the first kind that is still waiting when the channel is disabled s
 waiting and ends the first code period after the next enable; a restart of the second
 kind drops it. After a phase load, a `CH_CODE_LEN` or an `INPUT_FMT` change on a channel
 that has run before, write the restart in the `CH_CTRL` write that enables the channel:
-its first dump is then whole.
+its first dump then holds no sample from before the enable. The first code period after a
+phase load runs from the loaded code phase to the code's end, so that dump is a whole number
+of periods only for a loaded phase of 0, and is short by the loaded phase otherwise.
 
 ### Dump service
 
 The service of a dump is two transfers: a read burst, then a write that acknowledges the dump
 by its count. Start one when the channel's bit of `DUMP_PENDING` is set.
 
-A dump that lands while the previous one is being read replaces the holding registers at once,
-so a read can mix two dumps. `DUMP_CNT` changes on the same clock as the sums, so read
+A dump lands two clocks after the channel takes the last sample of its integration: on that
+clock the holding registers and `DUMP_CNT` change together, and on the next one the pending
+bit is set and, if it was set already, `DUMP_MISSED` counts. One that lands while the previous
+dump is being read replaces the holding registers at once, so a read can mix two dumps. Read
 `N_SUMS` + 2 words from 0x0F in one auto-increment burst (eight words in a build with six
 sums, ten with eight): `DUMP_HEAD`, the build's sums and `DUMP_TAIL`. The burst is whole when
 the low 16 bits of head and tail agree, and it is channel k's when bits 31:24 of the tail are
 k and bits 23:16 are zero. If not, discard what was read and read again without
-acknowledging (the new dump is pending, and `DUMP_MISSED` counted the one it replaced). Take
+acknowledging (the new dump is pending, and `DUMP_MISSED` counted the one it replaced). The
+tail holds 16 bits of the count, so a burst that takes 65,536 of the channel's dumps or more
+(65.5 s at 1 ms dumps) can pass the test with the sums of two dumps: a master that can be
+held up that long bounds the time of a burst. Take
 the burst's length from `N_SUMS`: a longer burst still ends on `DUMP_TAIL`, since the rest of
 the dump block reads it, but eight words from a build with eight sums end on `IPD`. The burst
 is one read frame: head and tail are compared on a burst that has passed the frame's own check
@@ -361,10 +373,21 @@ Then write the head's word, the dump's count, to `DUMP_ACK[k]`. The pending bit 
 if that is the count of the dump in the holding registers when the write lands, so a dump
 that was not read is never acknowledged: if a newer one landed after the burst, the write
 matches nothing, the bit stays set and the next service reads that dump (the bench's
-`read_dump` and `read_dumps_now` are the reference). The `DUMP_ACK` words are contiguous, so
-one auto-increment write can acknowledge many channels. For a channel that was not read this
-time, write the count acknowledged last there: a dump pending there has a later count, so
-the word changes nothing.
+`read_dump` and `read_dumps_now` are the reference).
+
+Send every acknowledgment as a write frame of its own, of one word, and only for a dump that
+was read. The `DUMP_ACK` words are contiguous, and on the register bus one burst can
+acknowledge many channels, but over the SPI a burst is not safe: its words before the last
+go to the bus as they arrive, before the frame's CRC-16 is checked ([Writes](#writes)). A
+word for a channel that was not read, sent as the count acknowledged last there, is one bit
+error away from the count of the dump that waits there unread, and that error clears the
+dump's bit although the frame fails; repeating the frame does not bring the dump back. The
+one word of a one-word frame is the frame's last, and lands only with a matching CRC-16.
+
+The core's `dump_irq` output (the DUMP_IRQ pin of a board) is the OR of the pending bits, a
+level: it stays high for as long as any channel has a dump waiting, and does not move for a
+dump that lands while it is high. A master that takes it as an edge reads `DUMP_PENDING`
+again after serving, and serves until that reads zero.
 
 Three rules go with it:
 
@@ -378,8 +401,9 @@ Three rules go with it:
   whose count has already been taken, and acknowledge it again.
 - `DUMP_MISSED` counts a dump that lands while the bit is set, also when the earlier dump was
   read and only its acknowledgment was still on the way. The record of a lost dump is
-  `DUMP_CNT`, which counts every dump: a step of more than one between two dumps read is the
-  number lost. Servicing a dump within one dump period keeps that from happening.
+  `DUMP_CNT`, which counts every dump: a step of d between two dumps read, taken modulo
+  2^32, means d − 1 dumps lost (after count 7, count 9: one dump, the eighth). Servicing a
+  dump within one dump period keeps that from happening.
 
 ### Measurement reads
 

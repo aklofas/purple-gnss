@@ -78,6 +78,8 @@ CASES = [
     "collectors_return_the_dump_and_the_latch_of_the_last_sample",
     "channels_started_apart_on_one_signal_latch_one_carrier_phase",
     "restart_leaves_an_unread_dump_and_its_pending_bit",
+    "restart_two_clocks_before_a_periods_last_sample_still_ends_that_period",
+    "dumps_lost_between_two_read_are_the_step_of_the_count_less_one",
     "spacing_q_written_over_the_bus_moves_the_early_and_late_taps",
     "read_only_words_take_no_write",
     "soft_reset_clears_integ_evt_ctrl_and_the_staged_step",
