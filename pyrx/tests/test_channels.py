@@ -237,6 +237,23 @@ def test_pilot_trial_needs_the_sync_and_a_locked_last_window():
     assert not channels._pilot_holds(trial(None, [-0.3, 0.9, 0.95]))  # never synced
     assert not channels._pilot_holds(trial(1500, [-0.3, 0.9, 0.1]))  # synced, then gone
     assert not channels._pilot_holds(trial(1500, []))  # too short to judge
+    # a whole window without an indicator (no power in it) is the last one all the same:
+    # the lock of the window before it does not stand for it
+    assert not channels._pilot_holds(trial(1500, [-0.3, 0.9, np.nan]))
+    assert not channels._pilot_holds(trial(1500, [np.nan]))
+    assert channels._pilot_holds(trial(1500, [-0.3, np.nan, 0.9]))
+
+
+def test_pilot_walk_turns_away_a_trial_that_ends_without_signal(tmp_path):
+    # the signal stops 2 s into the file: the third second holds no power, its window has
+    # no indicator, and the second window's lock passed the trial for it
+    x = synth_pilot(L5, 6, PILOT_FS, 0.0, 900.0, 350, int(PILOT_FS * 3.3), 45.0, seed=0)
+    x[int(PILOT_FS * 1.97) :] = 0
+    path = tmp_path / "pilot.bin"
+    write_iq_int8(x, path)
+    rejected = []
+    segs = track_prn(path, PILOT_FS, True, 0.0, 6, interval=20.0, rejected=rejected, signal="L5")
+    assert segs == [] and rejected == [(6, 0.0)]
 
 
 @pytest.mark.parametrize("interval", [0.0, -1.0])

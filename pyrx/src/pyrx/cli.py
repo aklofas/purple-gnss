@@ -161,7 +161,7 @@ def _segment_label(tracks: list[TrackResult], i: int) -> str:
 
 
 def _last_pli(r: TrackResult) -> str:
-    """The phase-lock indicator of the last completed window, ` --` when none completed."""
+    """The phase-lock indicator of the last window that has one, ` --` when none has."""
     finite = r.phase_lock[np.isfinite(r.phase_lock)]
     return f"{finite[-1]:.2f}" if len(finite) else " --"
 
