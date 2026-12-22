@@ -1,3 +1,4 @@
+from fractions import Fraction
 from math import cos, pi, sin
 from types import SimpleNamespace
 
@@ -103,6 +104,48 @@ def _track_synthetic(codes, doppler_seed, cn0_seed):
     ch.enabled = True
     track_model(ch, tracker, codes)
     return tracker
+
+
+def test_channels_started_apart_read_one_carrier_phase_at_a_common_latch():
+    # two channels locked to one signal: the second is enabled 123,457 samples after the
+    # first, with 0.6 cycle loaded where the first had 0. At latches common to both, from
+    # 1.6 s on, the carrier phase the README builds, MEAS_CARR_PHASE less the IF's phase
+    # at MEAS_SAMPLE, is the same in both: within 0.04 cycle measured, held to 0.06, and
+    # modulo half a cycle, which is all a loop on a signal with data bits knows. The phase
+    # that subtracts each channel's loaded phase and counts from its own start is not: it
+    # keeps the IF's phase at the start less the loaded phase, 0.25 - 0.6 cycle here
+    _, codes = _synthetic(45.0)
+    if_per_sample = Fraction(F_IF_SYN / FS_SYN)  # a quarter cycle, exact
+    chip_rate = CA_CHIP_RATE * (1 + DOPPLER_SYN / L1_FREQ)
+    strobes = tuple(range(8_000_000, 10_900_000, 50_000))
+    from_zero, from_start = [], []
+    for start, loaded in ((0, 0), (123_457, round(0.6 * 2**32))):
+        ch = Channel(code_bits(gps_ca(7)))
+        tracker = Tracker(FS_SYN, F_IF_SYN, DOPPLER_SYN + 30.0, skip_first=start != 0)
+        ch.set_steps(*tracker.steps())
+        chip_q, frac = start_phase(-start / FS_SYN, chip_rate)  # the code as it stands there
+        ch.set_phase(loaded, frac, chip_q)
+        ch.enabled = True
+        latched = []
+        track_model(
+            ch, tracker, codes[start:], strobes=tuple(n - start for n in strobes), latched=latched
+        )
+        assert tracker.locked and tracker.phase_lock > 0.8 and len(latched) == len(strobes)
+        phases = [Fraction(m.carr_phase, 2**32) for m in latched]
+        # the model's count is the channel's own: MEAS_SAMPLE is that plus its start
+        from_zero.append([p - if_per_sample * n for p, n in zip(phases, strobes, strict=True)])
+        from_start.append(
+            [p - Fraction(loaded, 2**32) - if_per_sample * m.sample
+             for p, m in zip(phases, latched, strict=True)]
+        )  # fmt: skip
+
+    def apart(a, b):
+        """a - b in cycles, within a quarter cycle of a multiple of half a cycle."""
+        return [float((x - y + Fraction(1, 4)) % Fraction(1, 2)) - 0.25 for x, y in zip(a, b, strict=True)]
+
+    assert max(abs(d) for d in apart(*from_zero)) < 0.06
+    own = apart(*from_start)
+    assert max(abs(d + 0.15) for d in own) < 0.06  # 0.6 - 0.25 = 0.35, half a cycle from -0.15
 
 
 def _mirror(ref, tracker):

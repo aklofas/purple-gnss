@@ -9,6 +9,7 @@ what the build is from the design.
 
 import copy
 from dataclasses import replace
+from fractions import Fraction
 
 import cocotb
 import numpy as np
@@ -46,6 +47,7 @@ from tb.support import (
     read_dumps_now,
     read_event,
     read_measurement,
+    read_measurements,
     signed32,
     start_playback,
     write_code_words,
@@ -949,6 +951,61 @@ async def ch_start_sample_is_the_first_accepted_sample(dut):
     reference = fast_model(dut, words, carr_phase=carr_phase)
     reference.run(codes[n0 : m.sample])
     assert (m.code_frac, m.chip_q) == (reference.code_acc, reference.chip_q)
+
+
+@cocotb.test()
+async def channels_started_apart_on_one_signal_latch_one_carrier_phase(dut):
+    # the carrier phase the README builds from a latch: MEAS_CARR_PHASE less the IF's phase
+    # at MEAS_SAMPLE, with neither the loaded phase nor CH_START_SAMPLE in it. The signal is
+    # the first channel's NCO, at the step word of 6.18 MHz at 38.4 MHz, 103/640 cycle a
+    # sample. The second channel is enabled 3,001 samples later from a phase of its own and
+    # pulled in as a loop does it, by its step: 0.36 cycle over its first code period, and
+    # the signal's step word from there. At a strobe after that the two latch one phase, so
+    # the README's phase is one value; the phase less the loaded one, counted from each
+    # channel's own start, is two, 0.36 cycle apart
+    bus = await start(dut)
+    words = random_words(181)
+    step = nco_step(6.18e6, 38.4e6)
+    if_per_sample = Fraction(103, 640)
+    assert step == 0x2933_3333 == round(if_per_sample * 2**32)
+    starts, strobe, written = [0, 3001], 5600, 100
+    pull = round(0.36 * 2**32 / PERIOD)
+    codes = random_samples(6000, seed=182)
+    # what the second channel's NCO gains from its enable to the strobe: its loaded phase
+    # is the one that brings it onto the signal by then
+    m = fast_model(dut, words, carr_step=step + pull)
+    m.run(codes[starts[1] : starts[1] + written])
+    m.set_steps(step, FAST_STEP)
+    assert len(m.run(codes[starts[1] + written : strobe])) == 1  # the pull-in period is over
+    loaded = [0x1234_5678]
+    loaded += [(loaded[0] + step * strobe - m.carr_acc) % 2**32]
+    await set_up_fast_channel(bus, 0, words, carr_step=step, carr_phase=loaded[0])
+    await set_up_fast_channel(
+        bus, 1, words, carr_step=step + pull, carr_phase=loaded[1], enable=False
+    )
+    await bus.write(R.CTRL, R.CTRL_ENABLE)  # the pins as the source
+    await feed_pins(dut, codes[: starts[1]])
+    await ClockCycles(dut.clk, 4)
+    assert await bus.read(R.SAMPLE_CNT_LO) == starts[1]
+    await enable_channel(bus, 1)  # no sample for its eight clocks and two more
+    await feed_pins(dut, codes[starts[1] : starts[1] + written])
+    await bus.write(R.ch(1, R.CARR_STEP), step)
+    await bus.write(R.ch(1, R.CODE_STEP), FAST_STEP)  # in force from the period's end
+    await feed_pins(dut, codes[starts[1] + written : strobe])
+    await bus.write(R.MEAS_TRIG, 1)
+    await feed_pins(dut, codes[strobe:])
+    await ClockCycles(dut.clk, 8)
+    latches = await read_measurements(bus, [0, 1])
+    assert [await start_sample(bus, k) for k in (0, 1)] == starts
+    assert [m.sample for m in latches] == [strobe, strobe]
+    assert latches[0].carr_phase == latches[1].carr_phase == (loaded[0] + step * strobe) % 2**32
+    readme = [(Fraction(m.carr_phase, 2**32) - if_per_sample * m.sample) % 1 for m in latches]
+    assert readme[0] == readme[1]
+    own = [
+        (Fraction(m.carr_phase - phase, 2**32) - if_per_sample * (m.sample - n0)) % 1
+        for m, phase, n0 in zip(latches, loaded, starts, strict=True)
+    ]
+    assert abs(float((own[1] - own[0]) % 1) - 0.36) < 0.001
 
 
 @cocotb.test()
