@@ -2468,6 +2468,44 @@ async def restart_written_with_a_disable_and_with_an_enable(dut):
 
 
 @cocotb.test()
+async def restart_with_the_enable_after_a_phase_load_inside_the_code(dut):
+    # a channel that has run and stopped inside a period is loaded with a code phase 23
+    # chips before the code's end and enabled with the restart. Its first dump comes at the
+    # first wrap, 45 samples on, and holds those samples alone; every dump after it is a
+    # whole period. A channel that never ran, loaded with the same phase, gives the same sums
+    bus = await start(dut)
+    words = random_words(189)
+    runs = [random_samples(2 * PERIOD + 900, seed=190 + i) for i in range(2)]
+    phase = (0x8765_4321, 0x1357_9BDF, 4 * 1000 + 1)  # carrier, code fraction, quarter chips
+    m = fast_model(dut, words)
+    await set_up_fast_channel(bus, 0, words)
+    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK)
+    dumps = await play_again(bus, runs[0])
+    await enable_channel(bus, 0, False)
+    for offset, word in zip((R.CARR_PHASE, R.CODE_PHASE_FRAC, R.CODE_CHIP), phase, strict=True):
+        await bus.write(R.ch(0, offset), word)
+    await enable_channel(bus, 0, restart=True)
+    dumps += await play_again(bus, runs[1])
+    expected = m.run(runs[0])
+    assert len(expected) == 2
+    m.enabled = False
+    m.restart()
+    m.set_phase(*phase)
+    m.enabled = True
+    expected += m.run(runs[1])
+    assert_dumps_equal(dumps, expected, ignore_sample=True)
+    fresh = fast_model(dut, words)
+    fresh.enabled = False
+    fresh.set_phase(*phase)
+    fresh.enabled = True
+    alone = fresh.run(runs[1])
+    assert [d.sample for d in alone] == [45, 2045, 4045]
+    n = n_sums_of(dut)
+    assert [sums_of(d, n) for d in dumps[2:]] == [sums_of(d, n) for d in alone]
+    assert max(abs(v) for v in sums_of(dumps[2], n)) <= 3 * 45
+
+
+@cocotb.test()
 async def restart_leaves_an_unread_dump_and_its_pending_bit(dut):
     # the README: a restart does not touch the holding registers, the pending bit or
     # DUMP_CNT. A dump is left unread, and the restart is written on the running channel,

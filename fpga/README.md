@@ -341,11 +341,22 @@ input as they should stay. What it does depends on the channel as that write lea
 
 A restart of the first kind that is still waiting when the channel is disabled stays
 waiting and ends the first code period after the next enable; a restart of the second
-kind drops it. After a phase load, a `CH_CODE_LEN` or an `INPUT_FMT` change on a channel
-that has run before, write the restart in the `CH_CTRL` write that enables the channel:
-its first dump then holds no sample from before the enable. The first code period after a
-phase load runs from the loaded code phase to the code's end, so that dump is a whole number
-of periods only for a loaded phase of 0, and is short by the loaded phase otherwise.
+kind drops it. After a phase load, a `CH_CODE_LEN` or an `INPUT_FMT` change, or a change of
+its input, on a channel that has run before, write the restart in the `CH_CTRL` write that
+enables the channel: its first dump then holds no sample from before the enable. The first
+code period after a phase load runs from the loaded code phase to the code's end, so that
+dump is a whole number of periods only for a loaded phase of 0, and is short by the loaded
+phase otherwise. A channel that moves to another input is disabled first; `INPUT_FMT` is
+written next if the input's format changes, with every channel of that input disabled; and
+one `CH_CTRL` write then enables it with the input and the restart.
+
+A slot given to another signal keeps what the old one left. The holding registers, the
+pending bit and `DUMP_CNT` survive a disable and a restart, and a dump can still land in the
+two clocks after the disable. So before the enable for the new signal, serve the slot once
+more, or read `DUMP_CNT` and write it to `DUMP_ACK[k]`: the pending bit is then clear, and
+the first dump with a later count is the new signal's first. `CH_START_SAMPLE` keeps the old
+enable's count until the channel accepts its first sample, and its two words change with
+that sample, so read it after the first dump of the new enable.
 
 ### Dump service
 
@@ -614,6 +625,13 @@ that fails has written its earlier words as the wire carried them. For a master:
   has changed over a round of writes, repeat the round's writes. The counts do not say which
   frame it was, and they do not need to: every write of a service round can be repeated, a
   step update as its one frame and an acknowledgment by its count.
+- A `CH_CTRL` write with the restart bit is not repeated as it stood. If the first one
+  landed, the repeat finds the channel running and ends the code period under way: with
+  `CH_INTEG` = 3, a repeat during the second period puts the dumps at the ends of periods
+  2 and 5 where 3 and 6 were meant. After a write that enabled the channel, read `CH_CTRL`
+  (a one-word frame lands whole, so bit 0 says whether it did) and repeat the write only if
+  it did not land; after a restart on a running channel, the time of the next dump says the
+  same.
 
 Three kinds of write are lost without a count: one whose frame ends inside its header,
 one that follows another frame without a frame end between them
