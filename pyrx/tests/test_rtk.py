@@ -1589,6 +1589,96 @@ def test_the_fit_must_be_predicted_sharply(monkeypatch, limit, kept):
     assert rtk.biases[G03].lock == (8 if kept else 2)
 
 
+def test_the_update_is_the_textbook_one_and_refuses_a_singular_set():
+    # the slip trial and the epoch's update go through one function
+    from pyrx.rtk import _kalman
+
+    rng = np.random.default_rng(4)
+    n, m = 7, 5
+    A = rng.normal(size=(n, n))
+    P = A @ A.T
+    H, v = rng.normal(size=(m, n)), rng.normal(size=m)
+    R = np.diag(rng.uniform(0.2, 1.0, m))
+    K, dx, after = _kalman(P, H, v, R)
+    np.testing.assert_allclose(K, P @ H.T @ np.linalg.inv(H @ P @ H.T + R), rtol=1e-12)
+    np.testing.assert_allclose(dx, K @ v, rtol=1e-12)
+    np.testing.assert_allclose(after, P - K @ H @ P, rtol=1e-10, atol=1e-12)
+    assert _kalman(np.zeros((n, n)), H, v, np.zeros((m, m))) is None  # nothing to invert
+
+
+def test_a_trial_leaves_the_state_as_it_found_it():
+    # a trial is a look: with the flagged phase kept, the state comes out as it went in
+    ephs = constellation()
+    key = ("G06", "G1C")
+    pairs = _l1_run(np.random.default_rng(56), ephs, 6, lli_at=lambda k: {key: 1} if k == 4 else None)
+    rtk = _rtk(ephs, slips="check")
+    test_asked, states = rtk._test_asked, []
+
+    def spy(*args):
+        states.append((rtk.x.copy(), rtk.P.copy()))
+        test_asked(*args)
+        states.append((rtk.x.copy(), rtk.P.copy()))
+
+    rtk._test_asked = spy
+    for pair in pairs:
+        rtk.step(*pair)
+    assert rtk.biases[key].lock == 6
+    (x, P), (x_after, P_after) = states
+    np.testing.assert_array_equal(x, x_after)
+    np.testing.assert_array_equal(P, P_after)
+
+
+@pytest.mark.parametrize("failing", ["trial", "every"])
+def test_an_update_that_cannot_be_formed_keeps_nothing(monkeypatch, failing):
+    # a trial whose innovation covariance is singular says nothing: the flagged phase
+    # restarts, and the epoch's update runs. That update failing leaves the epoch without
+    # a solution and the state as the time update left it
+    import pyrx.rtk as rtk_module
+
+    ephs = constellation()
+    pairs = _l1_run(np.random.default_rng(56), ephs, 8, lli_at=lambda k: {G03: 1} if k == 6 else None)
+    rtk = _rtk(ephs, slips="check")
+    fixes = _stepped(rtk, pairs[:6])
+    kalman, calls = rtk_module._kalman, []
+
+    def fails(P, H, v, R):
+        calls.append(H.shape[0])
+        return None if failing == "every" or len(calls) == 1 else kalman(P, H, v, R)
+
+    monkeypatch.setattr(rtk_module, "_kalman", fails)
+    fix = rtk.step(*pairs[6])
+    assert calls == [9, 10]  # the trial without G03's phase row, then the update with it
+    if failing == "trial":
+        assert fix is not None and rtk.biases[G03].lock == 1
+    else:
+        assert fix is None and rtk.biases[G03].lock == 0
+        i = rtk._index(G03)
+        assert rtk.P[i, i] == 900.0 and fixes[5] is not None
+
+
+@pytest.mark.parametrize("sat", ["G03", "G05", "G06"])
+@pytest.mark.parametrize("field", ["health", "ura"])
+def test_a_flagged_phase_of_an_unusable_record_restarts(sat, field):
+    # the record of a satellite turns unhealthy, or loses its stated accuracy, at the
+    # epoch the rover flags its phase. The orbit still places the satellite for the flags
+    # to be read, but it is not one to hold a phase against: the ambiguity restarts,
+    # whatever the trial would have said (it kept all three)
+    ephs = constellation()
+    key = (sat, "G1C")
+    value = 1 if field == "health" else 15
+    bad = [replace(e, **{field: value}) if e.prn == int(sat[1:]) else e for e in ephs]
+    locks = {}
+    for excluded in (False, True):
+        rtk = _rtk(ephs, slips="check")
+        pairs = _l1_run(np.random.default_rng(29), ephs, 7, lli_at=lambda k: {key: 1} if k == 6 else None)
+        for k, pair in enumerate(pairs):
+            rtk.ephs = bad if excluded and k == 6 else ephs
+            rtk.step(*pair)
+        i = rtk._index(key)
+        locks[excluded] = (rtk.biases[key].lock, rtk.P[i, i] == 900.0)
+    assert locks == {False: (7, False), True: (0, True)}
+
+
 def test_the_other_signal_vouches_for_a_flagged_phase(monkeypatch):
     # the geometry-free difference of a satellite's two signals did not step: the flagged
     # one is continuous, whatever the other satellites say

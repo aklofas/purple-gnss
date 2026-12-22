@@ -679,9 +679,16 @@ It continues its ambiguity when that innovation is within a quarter cycle
 (`CHECK_INNOVATION`: a Costas loop that slips settles half a cycle away, and a quarter is
 half the way there) and the innovation's predicted standard deviation, filter state and
 measurement noise together, is within an eighth (`CHECK_SIGMA`); otherwise the ambiguity
-restarts on this phase. The prediction is that sharp only while enough satellites are
-not in question: five of the six in the synthetic tests place the sixth within 0.11
-cycle, four only within 0.8 to 1. The epoch's one Kalman update then runs on every phase as usual.
+restarts on this phase. The deviation is the one for independent noise: the tested
+difference and the trial's phase rows of its signal subtract the same reference phase,
+and with that common part counted the figure is 0.79 to 1.12 times this one by the
+geometry (synthetic cases). The limit was set on recordings with the figure as it is.
+The prediction is that sharp only while enough satellites are not in question: five of
+the six in the synthetic tests place the sixth within 0.11 cycle, four only within 0.8
+to 1. A phase in question whose satellite's record is unhealthy or of no stated accuracy
+at that epoch restarts without a trial: the orbit places the satellite for its flags to
+be read, and is not one to hold a phase against. The epoch's one Kalman update then
+runs on every phase as usual.
 An ambiguity that continues through a flag keeps an established half cycle whatever the
 file's half-cycle bit says; a restarted one takes the file's bit.
 

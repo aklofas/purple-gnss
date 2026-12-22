@@ -191,6 +191,18 @@ def _time(obs: Observations) -> float:
     return obs.week * WEEK_S + obs.tow
 
 
+def _kalman(P, H, v, R):
+    """One measurement update of a state with covariance `P` (RTKLIB filter): the gain,
+    the state's increment and the covariance after it; None when the innovation
+    covariance is singular. The slip trial and the epoch's update both go through it."""
+    S = H @ P @ H.T + R
+    try:
+        K = P @ H.T @ np.linalg.inv(S)
+    except np.linalg.LinAlgError:
+        return None
+    return K, K @ v, (np.eye(len(P)) - K @ H) @ P
+
+
 def _least_deviations(a: np.ndarray, y: np.ndarray) -> np.ndarray:
     """A solution close to the one with the least sum of absolute residuals, by thirty
     rounds of reweighted least squares: a few rows far off do not steer it as they steer
@@ -596,7 +608,8 @@ class Rtk:
             signals, cols, selected, common, yr, yb, tt, _time(base), first_sigs
         )
         if self.asked:
-            self._test_asked(signals, common, sd, yr, age, first_sigs)
+            unusable = {sat for sat in selected if not usable(sats[sat][0])}
+            self._test_asked(signals, common, sd, yr, age, first_sigs, unusable)
         dd = self._double_differences(signals, common, sd, yr, age)
         if dd is None:
             return None
@@ -878,7 +891,7 @@ class Rtk:
             else:
                 self.gf.pop((sat, other), None)
 
-    def _test_asked(self, signals, common, sd, yr, age, first_sigs):
+    def _test_asked(self, signals, common, sd, yr, age, first_sigs, unusable=frozenset()):
         """Decide the phases in question against the rest of the epoch.
 
         A trial update on copies of the state, with the rows the epoch's update would form
@@ -888,21 +901,22 @@ class Rtk:
         Each phase in question is double-differenced against the highest satellite of its
         signal that is not: it continues when that innovation is within CHECK_INNOVATION
         and its predicted standard deviation within CHECK_SIGMA; otherwise, or with
-        nothing to difference against, its ambiguity restarts on this phase. The epoch's
-        one update then runs on everything as usual.
+        nothing to difference against, its ambiguity restarts on this phase. So does one
+        of a satellite in `unusable` (a record that is unhealthy or of no stated
+        accuracy): its orbit places the satellite for the flags to be read, and is not
+        one to hold a phase against. The epoch's one update then runs on everything as
+        usual.
         """
         keep = set()
         trial = self._double_differences(signals, common, sd, yr, age, self.asked)
         if trial is not None:
             H, v, R, _ = trial
-            try:
-                K = self.P @ H.T @ np.linalg.inv(H @ self.P @ H.T + R)
-            except np.linalg.LinAlgError:
-                K = None
-            if K is not None:
-                dx = K @ v
-                P = (np.eye(len(self.x)) - K @ H) @ self.P
+            update = _kalman(self.P, H, v, R)
+            if update is not None:
+                _, dx, P = update
                 for sat, sig in sorted(self.asked):
+                    if sat in unusable:
+                        continue
                     sure = [
                         s for s in common
                         if s[0] == sat[0] and (s, sig) in sd and (s, sig) not in self.asked
@@ -993,14 +1007,11 @@ class Rtk:
     def _update_float(self, H, v, R):
         """The measurement update (RTKLIB filter); False, with the state untouched, when
         the innovation covariance is singular."""
-        n = len(self.x)
-        S = H @ self.P @ H.T + R
-        try:
-            K = self.P @ H.T @ np.linalg.inv(S)
-        except np.linalg.LinAlgError:
+        update = _kalman(self.P, H, v, R)
+        if update is None:
             return False
-        self.x = self.x + K @ v
-        self.P = (np.eye(n) - K @ H) @ self.P
+        _, dx, self.P = update
+        self.x = self.x + dx
         return True
 
     def _resolve_ambiguities(self, signals):
