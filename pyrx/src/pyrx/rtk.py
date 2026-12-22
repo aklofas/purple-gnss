@@ -573,7 +573,12 @@ class Rtk:
         # and ambiguity bookkeeping runs on all of them; the rover's mask and the record's
         # health and accuracy act on the rows of the update alone (zdres)
         selected = sorted(set(yr) & set(yb))
-        common = [sat for sat in selected if yr[sat][3] >= mask and usable(sats[sat][0])]
+
+        def admitted(yr):
+            """The satellites the update takes rows from, at the rover position `yr` is of."""
+            return [sat for sat in selected if yr[sat][3] >= mask and usable(sats[sat][0])]
+
+        common = admitted(yr)
         if not selected:
             self._hold_slips(rover, base)
             return None
@@ -601,7 +606,7 @@ class Rtk:
         # is used when either pass kept its row: one the innovation limit or the rover's
         # mask kept out of the update counts if it is inside them afterwards
         yr = self._residuals(rover, self.x[:3], self.rover_delta, sats, 1, doy, None)
-        after = [sat for sat in selected if yr[sat][3] >= mask and usable(sats[sat][0])]
+        after = admitted(yr)
         phases = {}
         for sat, sig in sd:
             j = signals.index(sig)
@@ -617,7 +622,7 @@ class Rtk:
         ns = len({sat for sat, sig in used if sig == first_sigs[sig[0]]})
         if ns < 4:  # the update stands, the epoch has no solution (RTKLIB SOLQ_NONE)
             return None
-        status, ratio, position, ambiguities = self._resolve_ambiguities(signals, common)
+        status, ratio, position, ambiguities = self._resolve_ambiguities(signals)
         return Fix(
             rover.week,
             rover.tow,
@@ -994,16 +999,18 @@ class Rtk:
         self.P = (np.eye(n) - K @ H) @ self.P
         return True
 
-    def _resolve_ambiguities(self, signals, common):
+    def _resolve_ambiguities(self, signals):
         """LAMBDA on the double-differenced ambiguities with the ratio test (RTKLIB
         resamb_LAMBDA, continuous mode): status, ratio, position and the eligible
         ambiguities, searched from two on and only when they span `min_fix_sats`
-        satellites, one reference per system counted once. The float states are kept
-        whatever the outcome."""
+        satellites, one reference per system counted once. The systems are those of the
+        signals: an ambiguity is eligible by its own use at this epoch, in either pass,
+        whichever satellites the update had rows of. The float states are kept whatever
+        the outcome."""
         opt = self.opt
         n = len(self.x)
         pairs = []
-        for system in sorted({s[0] for s in common}):
+        for system in sorted({sig[0] for sig in signals}):
             for sig in signals:
                 if sig[0] != system:
                     continue
