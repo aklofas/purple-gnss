@@ -20,7 +20,6 @@ from pyrx.orbits import OMEGA_E
 
 # Niell 1996 hydrostatic mapping coefficients at latitudes 15, 30, 45, 60, 75 deg:
 # averages a, b, c; seasonal amplitudes; height correction
-_NMF_LAT = (15.0, 30.0, 45.0, 60.0, 75.0)
 _NMF_AVG = (
     (1.2769934e-3, 1.2683230e-3, 1.2465397e-3, 1.2196049e-3, 1.2045996e-3),
     (2.9153695e-3, 2.9152299e-3, 2.9288445e-3, 2.9022565e-3, 2.9024912e-3),

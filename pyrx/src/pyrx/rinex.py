@@ -177,13 +177,14 @@ def _write_observations(path, epochs, signals, marker, program, marker_type, str
     Path(path).write_text("".join(out))
 
 
-def _load(path, use="G", **kwargs):
+def _load(path):
+    """The GPS and Galileo records of a navigation file, as georinex reads them."""
     import georinex
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", FutureWarning)  # xarray, raised inside georinex
         warnings.simplefilter("ignore", RuntimeWarning)  # numpy, on a file with one epoch
-        return georinex.load(path, use=use, **kwargs)
+        return georinex.load(path, use={"G", "E"})
 
 
 def _open_text(path):
@@ -419,7 +420,7 @@ def read_rinex_observations(
         kept = tlim is None or tlim[0] <= t <= tlim[1]
         epoch = by_time.setdefault(t, {}) if kept else {}
         for rec in records:
-            if rec[:1] not in types or not rec[1:3].strip().isdigit():
+            if rec[:1] not in types:  # the satellite number is `_whole`'s check
                 continue
             sat = f"{rec[0]}{int(rec[1:3]):02d}"
             if sat in epoch:
@@ -614,7 +615,7 @@ def read_rinex_nav(path) -> tuple[list[Ephemeris], Ionosphere | None]:
     reads both kinds and removes repeats before it selects, which can leave it without
     the I/NAV record of an issue (`orbits.select_ephemeris`).
     """
-    ds = _load(_navigation_text(path), use={"G", "E"})
+    ds = _load(_navigation_text(path))
     ephs = []
     for sv in ds.sv.values:
         recs = ds.sel(sv=sv).dropna(dim="time", how="all")
