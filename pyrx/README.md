@@ -96,7 +96,8 @@ when unset, empty or 0:
 | `pocketsdr-trk/L1_20211226_082401_24MHz_I.psdr.rnx2rtkp.pos` | generated: RTKLIB 2.4.3 b34 `rnx2rtkp` single-point fix from that file with the broadcast ephemeris, the reference for our fix; command below | `304f6d4ad6662085e09668d789e51aa4aa52073e1d0a723da1cfea4494cd841e` |
 | `brdc/BRDC00IGS_R_20220140000_01D_MN.rnx` | https://igs.bkg.bund.de/root_ftp/IGS/BRDC/2022/014/ (gzip member), IGS combined multi-GNSS broadcast file, RINEX 3.04, 2022-01-14; only its GPSA/GPSB header lines are used | `5e366723dcda6bcfb049b5bc0459284d27581855567c1ff977de7cf76e1f701d` |
 | `sky/20261103_031515_carroof-driving/ch1.bin` | project recording, not distributed (50 GB per capture; the test reads 20 s of it): Pocket SDR FE 4CH on a car roof, driven through two obstructions, GPS L1, 24 MHz real, 6 MHz IF, 300 s; `test_tracking_reference.py` tracks G12 through the 222 s onset | `3662ffb99bcc61068af4322b766d2be1d2a678feb2fa1b01cef9b2d306ee0113` |
-| `sky/20261103_032110_carroof-coldstart/ch1.bin` | project recording, not distributed: the same setup started while moving, with a total loss of lock at 40 to 50 s, 300 s; two `slow` tests in `test_channels_reference.py` walk its first 90 s and G13 from 100 to 160 s | `143a850c69fe5f7dbbba80caf9fc30aca1073dfeee99785575db853dd2678d0e` |
+| `sky/20261103_032110_carroof-coldstart/ch1.bin` | project recording, not distributed: the same setup started while moving, with a total loss of lock at 40 to 50 s, 300 s; two `slow` tests in `test_channels_reference.py` walk its first 90 s and G13 from 100 to 160 s, and one in `test_rtk_reference.py` forms the observations of 125 to 240 s with both pilots of both systems | `143a850c69fe5f7dbbba80caf9fc30aca1073dfeee99785575db853dd2678d0e` |
+| `sky/20261103_032110_carroof-coldstart/ch2.bin` | the L5/E5a band of the same capture on the same sample clock, 24 MHz I/Q, LO 1176.45 MHz; read by that `slow` test | `b44ef35132f02e83b9d80540e2624e81cd8cacd9ddbc7a23a959c45d79126cf9` |
 | `sky/20261103_032110_carroof-coldstart/trk_l1ca.log` | generated: Pocket SDR `pocket_trk` L1 C/A log of that recording, the reference of the `slow` test | `4dc83bc579867286d6e938cdc91628f5d9c413723d832c86c9475f1ae85de9d5` |
 | `sky/20261103_030551_carroof-static/ch1.bin` | project recording, not distributed: the same front end parked under open sky, GPS L1, 24 MHz real, 6 MHz IF, 300 s; a `slow` test forms L1 and L5 observations from its first 120 s | `f991e49f5f0fd9d3dcaa58a48f528fb59fdf23cfc03d8edb96e9d6469bf44d2b` |
 | `sky/20261103_030551_carroof-static/ch2.bin` | the L5/E5a band of the same capture on the same sample clock, 24 MHz I/Q, LO 1176.45 MHz; `slow` tests walk the pilots of its first 60 s and form joint observations from its first 120 s | `2a353935ef7ce19eede08c47d6dd68b62e9c8783f319986ca0e2e7205e2b4115` |
@@ -627,8 +628,14 @@ the fixed positions are within 1 cm of the marker in the mean (static 5 mm), 2 c
 at the 95th percentile and 3 cm at worst (static 2 cm); and that they agree with
 RTKLIB's fixed positions within 5 mm at the 95th percentile and 1 cm at worst.
 Time to first fix after restarts every 30 min must stay within twice RTKLIB's mean
-and within one epoch of it, with every restart fixing on both sides. GPS L1/L2/L5
-with Galileo E1/E5b/E5a on the Matera pair must fix within 1 % of RTKLIB's count
+and within one epoch of it, with every restart fixing on both sides. In the six GPS
+cases the epochs RTKLIB leaves float (5 and 25 of the 721 in the two L1 cases, none
+in the others) must be ours too, within 1 cm of its float positions (measured 0.1
+and 3.7 mm), and every epoch must have RTKLIB's satellite count. GPS L1/L2/L5
+with Galileo E1/E5b/E5a on the Matera pair: the epochs one solver fixes and the
+other does not may number 1 % of the rover's epochs (7 of 721) on either side
+(today the two sets are equal, with the same two float epochs and the same
+satellite count at every epoch),
 with at least ten satellites on average, within 1 cm mean and 2 cm worst of the
 marker and within 1 cm at the 95th percentile and 2 cm worst of RTKLIB's fixed
 positions. The hardware's own set, GPS L1/L5 with Galileo E1/E5a, which RTKLIB
@@ -876,7 +883,9 @@ orbits, the phases of the parked car never change by more than 1.2 cm from one s
 the next beyond what the others explain, down to 30 dB-Hz. On the two moving captures the
 pilot phases (GPS L5, Galileo E1 and E5a) do so by more than 4 cm, without a flag, 73 and
 111 times. (Three pilots of the second capture also slip a whole cycle, each in a fade
-null; those phases carry a flag, "L5 observations" below.) In many of the moves both signals of the satellite move together,
+null; those phases carry a flag, "L5 observations" below. A `slow` test forms the
+observations around the three slips from the recording again and requires the flags,
+the steps and, to whole cycles, the phases of the file the other tests read.) In many of the moves both signals of the satellite move together,
 the difference of the two under half the move (19 of 22 such events with both Galileo
 pilots unflagged on the drive, 26 of 46 on the capture started while driving), often out
 and back at consecutive seconds, and the one GPS case looked at shows the same on the L1
@@ -1134,21 +1143,25 @@ from an unweighted least-squares fit of the Dopplers of the satellites used, whe
 at least four have one and they determine all four unknowns. The range rate fitted
 is the time derivative of the range used for the position, its Earth-rotation term
 included. RTKLIB 2.4.3 b34 carries that term with the opposite sign, which is not
-the derivative of its own range: the two differ by up to 2 mm/s in a satellite's
-range rate and by several millimeters per second in the velocity.
+the derivative of its own range. The term is up to 4.4 mm/s for a GPS satellite
+above 15 degrees (3.5 mm/s at 36 degrees of latitude), so the two models differ by
+up to twice that in a satellite's range rate, and in the velocity by what the
+geometry makes of it: 23 and 10 mm/s at worst on the two recordings of the
+reference tests.
 
 The reference tests check the broadcast satellite positions and clocks against the
 IGS final orbit over a day (within 6 m and 20 ns at every 15 min epoch of every
 satellite, at least 1300 of them), and our fix against RTKLIB's with the same
-models: on our two recordings within 1 m at every epoch with the same satellites
-used (velocity within 0.1 m/s on the 2021-12-26 recording, the only one with
-Doppler); on a day of the IGS station USUD, 29 km from the recording site, within
-1 m at every common epoch with the same satellites, where at most two epochs may
-differ in satellite count (a satellite at the mask) and are then allowed 5 m, and
-with 2 mm in the mean and 1 mm at the 99th percentile and at worst over the day (measured
-0.05 mm, 0.07 mm and 0.08 mm: the two solvers apply the same models number for number and
-take the same records); the same
-bounds over an hour with a navigation file without ionosphere coefficients; and
+models: on our two recordings within 5 mm at every epoch with the same satellites
+used (measured 1.7 and 2.4 mm: RTKLIB reads a file written to the millimeter), and
+the velocity within 2 mm/s at every epoch of both once our range rate takes
+RTKLIB's sign of the Earth-rotation term (measured 0.6 mm/s; as shipped the two
+are the 23 and 10 mm/s above apart); on a day of the IGS station USUD, 29 km from
+the recording site, within 1 mm at every common epoch with the same satellites
+(measured 0.08 mm at worst and 0.05 mm in the mean: the two solvers apply the same
+models number for number and take the same records), where at most two epochs may
+differ in satellite count (a satellite at the mask) and are then allowed 5 m; the same
+bound over an hour with a navigation file without ionosphere coefficients; and
 the day's mean position at USUD within 5 m of the station's published coordinates.
 
 ## Observables

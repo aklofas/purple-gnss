@@ -9,6 +9,7 @@ from conftest import capture_file
 from rtklib import rnx2rtkp_models
 from test_observables_reference import CASES, _chain
 
+from pyrx import pvt
 from pyrx.models import geodetic
 from pyrx.observables import make_observables
 from pyrx.pvt import solve
@@ -25,8 +26,13 @@ def _key(sol):
     return (sol.week, round(sol.tow, 1))
 
 
+def _enu_velocity(solution):
+    lat, lon, _ = geodetic(solution.position)
+    return np.array(pm.ecef2enuv(*solution.velocity, lat, lon, deg=False))
+
+
 @pytest.mark.parametrize("case", CASES, ids=[c[0] for c in CASES])
-def test_fix_matches_rtklib_on_our_recordings(captures, tmp_path, case):
+def test_fix_matches_rtklib_on_our_recordings(captures, tmp_path, monkeypatch, case):
     week = case[6]
     tracks, lnavs = _chain(captures, case)
     epochs = make_observables(tracks, lnavs, week=week)
@@ -36,16 +42,26 @@ def test_fix_matches_rtklib_on_our_recordings(captures, tmp_path, case):
     ephs, iono = read_rinex_nav(nav)
     assert iono is not None
     ours = solve(epochs, ephs, iono)
+    # RTKLIB carries the Earth-rotation term of the range rate with the other sign
+    monkeypatch.setattr(pvt, "OMEGA_E", -pvt.OMEGA_E)
+    as_rtklib = solve(epochs, ephs, iono)
     ref, vel = rnx2rtkp_models(obs, nav, tmp_path / "rtk")
-    assert len(ours) == len(epochs) and len(ref) == len(epochs)
-    for s in ours:
+    assert len(epochs) == {2190: 28, 2192: 29}[week]
+    assert len(ours) == len(epochs) and set(ref) == set(vel) == {_key(s) for s in ours}
+    apart = []
+    for s, t in zip(ours, as_rtklib, strict=True):
         r = ref[_key(s)]
         assert r["q"] == 5 and r["ns"] == len(s.prns) >= 5, s.tow
-        assert np.linalg.norm(s.position - r["xyz"]) < 1.0, (s.tow, s.position - r["xyz"])
-        if week == 2190:  # our Doppler is in the file; USUD's is not
-            lat, lon, _ = geodetic(s.position)
-            enu = np.array(pm.ecef2enuv(*s.velocity, lat, lon, deg=False))
-            assert np.linalg.norm(enu - vel[_key(s)]) < 0.1, s.tow
+        # measured 1.7 and 2.4 mm at worst: RTKLIB reads the observations from a file
+        # written to the millimeter (0.08 mm when pyrx reads that file too)
+        assert np.linalg.norm(s.position - r["xyz"]) < 0.005, (s.tow, s.position - r["xyz"])
+        np.testing.assert_array_equal(s.position, t.position)
+        # with RTKLIB's sign the velocities agree: measured 0.6 mm/s at worst on both
+        assert np.linalg.norm(_enu_velocity(t) - vel[_key(s)]) < 0.002, s.tow
+        apart.append(np.linalg.norm(_enu_velocity(s) - vel[_key(s)]))
+    # and with the term as the rate of the range they stand twice the term's effect on
+    # the velocity apart: 23 mm/s at worst on the first recording, 10 mm/s on the second
+    assert 0.005 < max(apart) < 0.03, max(apart)
 
 
 def test_fix_matches_rtklib_and_the_marker_on_usud(captures, tmp_path):

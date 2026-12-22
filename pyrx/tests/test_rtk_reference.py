@@ -9,6 +9,7 @@ import pytest
 from conftest import capture_file
 from rtklib import rnx2rtkp_rtk, rnx2rtkp_ttff, up_offset
 
+from pyrx.cli import rinex_main
 from pyrx.gpstime import C_LIGHT
 from pyrx.models import Station, geometric_range
 from pyrx.observations import to_epoch
@@ -45,6 +46,21 @@ CASES = [
     ("TLSE", "kinematic", ("G1C",), "l1"),
     ("TLSE", "static", ("G1C", "G2W"), "l1+2"),
 ]
+# the epochs of the 721 that RTKLIB leaves float, per case: few, and they are compared too
+FLOAT = {("MATE", "kinematic", "l1"): 5, ("TLSE", "kinematic", "l1"): 25}
+
+
+def _float_epochs_agree(fixes, ref, count, limit):
+    """Every epoch has a solution on both sides with the same satellite count; RTKLIB's
+    `count` float epochs are ours, at positions within `limit` m of each other."""
+    ours = {_key(f): f for f in fixes}
+    assert len(ref) == len(ours) == 721 and set(ref) == set(ours)
+    assert all(ours[k].ns == r["ns"] for k, r in ref.items())
+    floats = {k for k, r in ref.items() if r["q"] == 2}
+    assert len(floats) == count and {r["q"] for r in ref.values()} <= {1, 2}
+    assert floats == {k for k, f in ours.items() if f.status == "float"}
+    for k in floats:
+        assert np.linalg.norm(ours[k].position - ref[k]["xyz"]) < limit, k
 _CACHE: dict = {}
 
 
@@ -91,6 +107,8 @@ def test_rtk_matches_rtklib_and_the_marker(captures, tmp_path, pair, mode, signa
     assert len(rover) == 721 and len(fixes) == len(rover)
     # the same epochs fix in both engines
     assert {_key(f) for f in fixed} == set(ref_fixed), (len(fixed), len(ref_fixed))
+    # and the same stay float, at the same place: 0.1 mm (MATE) and 3.7 mm (TLSE) at worst
+    _float_epochs_agree(fixes, ref, FLOAT.get((pair, mode, freq), 0), 0.01)
     err = np.array([np.linalg.norm(f.position - rover_xyz) for f in fixed])
     # single-epoch kinematic fixes scatter up to 2.5 cm from the marker on both pairs, in
     # RTKLIB as well (its worst epochs 20-24 mm); the carried static position within 1 cm
@@ -153,6 +171,13 @@ def test_rtk_multi_gnss_matches_rtklib(captures, tmp_path):
     fixed = [f for f in fixes if f.status == "fix"]
     ref_fixed = {k: v for k, v in ref.items() if v["q"] == 1}
     assert np.mean([f.ns for f in fixed]) >= 10  # GPS and Galileo both in the solution
+    # RTKLIB leaves two epochs float, today the same two as we do, 0.9 mm apart at worst;
+    # every epoch has the same satellite count on both sides
+    assert len(ref) == len(fixes) == 721 and sum(r["q"] == 2 for r in ref.values()) == 2
+    assert all(f.ns == ref[_key(f)]["ns"] for f in fixes)
+    for f in fixes:
+        if f.status == "float" and ref[_key(f)]["q"] == 2:
+            assert np.linalg.norm(f.position - ref[_key(f)]["xyz"]) < 0.01
     err = np.array([np.linalg.norm(f.position - rover_xyz) for f in fixed])
     assert err.mean() <= 0.01 and np.percentile(err, 95) <= 0.02 and err.max() <= 0.02
     # the two sets of fixed epochs agree within a tolerance, not epoch for epoch: each
@@ -222,8 +247,9 @@ def test_backward_pass_matches_rtklib_on_a_drive(captures, tmp_path):
     # phases carry the slip flag and the half-cycle flag changes 56 times
     rover, base, ephs, iono, station, delta, files = _car(captures, DRIVING, ("G1C",))
     fixes = solve_rtk(rover, base, ephs, station, delta, RtkOptions(backward=True), iono)
+    ups = up_offset(station.delta_enu), up_offset(delta)
     ref = rnx2rtkp_rtk(
-        *files, tmp_path / "rtk", station.marker, 0.0, 0.0, "kinematic", "l1", soltype="backward"
+        *files, tmp_path / "rtk", station.marker, *ups, "kinematic", "l1", soltype="backward"
     )
     assert _same_as_rtklib(fixes, ref) >= 40
 
@@ -235,8 +261,9 @@ def test_lock_count_matches_rtklib_on_a_drive(captures, tmp_path, soltype):
     rover, base, ephs, iono, station, delta, files = _car(captures, DRIVING, ("G1C",))
     options = RtkOptions(min_lock=5, backward=soltype == "backward")
     fixes = solve_rtk(rover, base, ephs, station, delta, options, iono)
+    ups = up_offset(station.delta_enu), up_offset(delta)
     ref = rnx2rtkp_rtk(
-        *files, tmp_path / "rtk", station.marker, 0.0, 0.0, "kinematic", "l1",
+        *files, tmp_path / "rtk", station.marker, *ups, "kinematic", "l1",
         soltype=soltype, arlockcnt=5,
     )  # fmt: skip
     assert _same_as_rtklib(fixes, ref) >= 20
@@ -530,9 +557,22 @@ def test_the_whole_cycle_slips_of_the_capture_started_while_driving_carry_the_fl
     # band shows the cycle: the geometry-free difference of the two phases steps by one
     # wavelength of the band that slipped, within 4 cm (the fade moves both by centimeters).
     path = capture_file(captures, f"{COLD_START}/{E1_E5A_FILE}")
-    epochs = {round(e.tow): e for e in read_rinex_observations(path, BOTH_BANDS)}
-    for tow, sat, signal in ((185035, "G24", "G5Q"), (E21_SLIP, "E21", "E5Q"), (185119, "E30", "E1C")):
+    _the_three_slips_carry_the_flag(
+        {round(e.tow): e for e in read_rinex_observations(path, BOTH_BANDS)}
+    )
+    # and the parked capture's pilots carry no flag after their first seconds, as before
+    parked = read_rinex_observations(capture_file(captures, f"{STATIC}/{E1_E5A_FILE}"), BOTH_BANDS)
+    assert not any((e.lli[:, 1:] & 1).any() for e in parked[3:])
+
+
+SLIPS = ((185035, "G24", "G5Q"), (E21_SLIP, "E21", "E5Q"), (185119, "E30", "E1C"))
+
+
+def _the_three_slips_carry_the_flag(epochs):
+    for tow, sat, signal in SLIPS:
         e = epochs[tow]
+        phase = e.carrier_phase[e.sats.index(sat), BOTH_BANDS.index(signal)]
+        assert np.isfinite(phase), (tow, sat, signal)
         assert e.lli[e.sats.index(sat), BOTH_BANDS.index(signal)] & 1, (tow, sat, signal)
         if sat[0] == "E":
             gf = []
@@ -540,9 +580,41 @@ def test_the_whole_cycle_slips_of_the_capture_started_while_driving_carry_the_fl
                 row = epochs[t].carrier_phase[epochs[t].sats.index(sat)]
                 gf.append(wavelength("E1C") * row[2] - wavelength("E5Q") * row[3])
             assert abs(abs(gf[1] - gf[0]) - wavelength(signal)) < 0.04, (sat, gf[1] - gf[0])
-    # and the parked capture's pilots carry no flag after their first seconds, as before
-    parked = read_rinex_observations(capture_file(captures, f"{STATIC}/{E1_E5A_FILE}"), BOTH_BANDS)
-    assert not any((e.lli[:, 1:] & 1).any() for e in parked[3:])
+
+
+@pytest.mark.slow
+def test_the_receiver_makes_the_three_slips_from_the_recording(captures, tmp_path):
+    # The file read above was written once and kept: it says what the solver gets, not
+    # what the receiver of this tree makes of the recording. Here pyrx-rinex runs on the
+    # recording itself, from 125 s for 115 s (ten minutes), through acquisition, the
+    # fades and the three slips at 146, 188 and 231 s. The fresh observations carry the
+    # three flags and the two Galileo steps; and from 8 s before each slip to 5 s after
+    # it the slipped signal has the stored file's indicators, the quiet seconds before
+    # the slip among them, and its phase to a whole number of cycles (a run begins each
+    # phase where it likes): measured the same integer through each slip to 0.001 cycle
+    ch1 = capture_file(captures, f"{COLD_START}/ch1.bin")
+    ch2 = capture_file(captures, f"{COLD_START}/ch2.bin")
+    obs = tmp_path / "fresh.obs"
+    args = ["--fs", "24e6", "--f-if", "6e6", "--l5", str(ch2), "--galileo"]
+    args += ["--t-start", "125", "--duration", "115"]
+    assert rinex_main([str(ch1), *args, "--obs", str(obs), "--nav", str(tmp_path / "f.nav")]) == 0
+    fresh = {round(e.tow): e for e in read_rinex_observations(obs, BOTH_BANDS)}
+    assert min(fresh) <= 185020 and max(fresh) >= 185125 and len(fresh) >= 110
+    _the_three_slips_carry_the_flag(fresh)
+    path = capture_file(captures, f"{COLD_START}/{E1_E5A_FILE}")
+    stored = {round(e.tow): e for e in read_rinex_observations(path, BOTH_BANDS)}
+    for tow, sat, signal in SLIPS:
+        column = BOTH_BANDS.index(signal)
+        offsets = []
+        for t in range(tow - 8, tow + 6):
+            a, b = stored[t], fresh[t]
+            i, j = a.sats.index(sat), b.sats.index(sat)
+            assert a.lli[i, column] == b.lli[j, column], (t, sat, signal)
+            offsets.append(a.carrier_phase[i, column] - b.carrier_phase[j, column])
+        for t in (tow - 2, tow - 1):  # quiet before the slip
+            assert not fresh[t].lli[fresh[t].sats.index(sat), column], (t, sat, signal)
+        assert np.ptp(offsets) < 0.01, (sat, signal, np.ptp(offsets))
+        assert abs(offsets[0] - round(offsets[0])) < 0.01, (sat, signal, offsets[0])
 
 
 def _galileo_pairs(captures, capture):
