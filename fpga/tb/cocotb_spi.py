@@ -1755,7 +1755,7 @@ async def clocks_after_a_read_change_nothing(dut):
 @cocotb.test()
 async def reads_fetch_exactly_their_words(dut):
     # a read burst that ends on DUMP_PENDING fetches its two words and none past them (the
-    # next would be MEAS_TRIG): nothing is acknowledged and nothing is triggered. (Before
+    # next two are an unmapped word and MEAS_TRIG): nothing is acknowledged and nothing is triggered. (Before
     # frames carried a count a read fetched up to three words past its last.)
     spi = await start(dut)
     codes = synthetic_codes(7, FS, F_IF, 1000.0, 0, round(FS * 2e-3), 45.0)

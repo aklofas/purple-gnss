@@ -145,7 +145,13 @@ playback RAMs, which play together. The pins of both inputs and the valid pass o
 in the core before the source select, so that one flip-flop samples each pin and every
 channel sees its value. A sample on the pins is therefore counted, and taken in by the
 channels, one clock after the edge that sampled the pins; `SAMPLE_CNT`, the measurement
-strobe and the event stamp count the registered samples, the ones the channels see.
+strobe and the event stamp count the registered samples, the ones the channels see. So
+sample n of input 0 and sample n of input 1 are what the two inputs' pins held at one clock
+edge, and the bands' measurements share a time only if both front ends changed their pins
+for the same sampling instant: two converters clocked from one source, with their outputs
+meeting the setup and hold of that edge. The core does not align inputs that arrive on
+different edges; that, and the pins' timing against the clock, belong to the top level and
+its constraints.
 
 Real samples need a nonzero IF. At zero IF a real stream holds one projection of the signal
 only, so at some carrier phases a component is absent from the samples altogether: a pilot,
@@ -223,11 +229,20 @@ two's complement) with `f` the IF plus Doppler
 (`fpgamodel.channel.nco_step`). The sign of the IF is the sign of `f`, and nothing else in
 the core knows it. A complex input carries a signal below zero frequency as it is. A real
 input holds both signs of every frequency, and the step's sign chooses the one the channel
-follows: with the opposite step the sums are the conjugate ones (to a count or two, the
-NCO's phase being a two's-complement word). A front end whose oscillator is above the band
+follows: with the opposite step the sums are the conjugate ones. They are that exactly when
+the opposite channel starts from the complement of the other's phase word, every bit
+inverted, since the two phases then stay complements and the oscillator's eight steps mirror
+each other. From the negated phase word, 0 for 0, the two differ at every sample whose phase
+lies exactly on the boundary between two of the eight steps, where the two oscillators fall
+to different sides. That is a few counts in a 1 ms dump at most settings (6 at most in
+noise at 6 MHz plus a Doppler, from phase 0) and more than a thousand where every sample is
+on a boundary: from phase 0 at exactly a quarter of the sample rate, 6 MHz at 24 MHz, up to
+1,864 in 160 dumps of noise whose sums are about 530 rms. A front end whose oscillator is above the band
 delivers the signal at IF − Doppler with its phase reversed; a negative IF, `f` = −IF +
 Doppler, follows the image whose phase is the signal's, so Doppler and carrier phase keep
-their sense. The code step word is `round(chip rate / f_sample × 2^34)`,
+their sense. That is for front ends that mix from above: the MAX2771's mixer takes its
+oscillator below the band only (its data sheet asks for low-side injection), so with that
+part every IF is positive. The code step word is `round(chip rate / f_sample × 2^34)`,
 chips per sample with 34 fraction bits (`fpgamodel.channel.code_step`), so the chip index
 advances at most once per sample and the sample rate only has to exceed the chip rate: L1 C/A
 at 38.4 MHz is 0.027 chips per sample, a 10.23 Mchip/s code 0.266 (0.426 at the 24 MHz of the
@@ -284,7 +299,7 @@ Global block at `0x0000`:
 | 0x0F | `LINK_STATUS` | R | the SPI slave's error counters; each counts frames modulo its width (65,536, 256 and 256), so compare two reads. Bits 15:0: frames rejected by their header, for a command byte without the signature or a check byte that does not match; nothing of such a frame reaches the bus. Bits 23:16: frames in which a request found no room on its way to the fabric side, a write word or a frame's header, a read's included (only a stalled fabric clock does this; from the first request refused, the rest of the frame is dropped too). Bits 31:24: read frames in which a word was due and had not arrived (the frame returns zeros from that word on and the complement of its CRC-16); the slave takes a word of the frame at the last bit of the one before it, so a read cut short can count here for a word the master did not go on to clock out. A read that finds a word of an earlier frame still waiting when its header ends counts here too, and is answered the same way ([Frame spacing](#frame-spacing)). A soft reset zeroes all three, on the fabric side: an event still on its way across from the SCK side when the reset is written counts after it |
 | 0x10 | `CODE_LEN_MAX` | R | chips of code memory per code, the largest `CH_CODE_LEN` a channel takes: 1023 or 10230 |
 | 0x11 | `N_SUMS` | R | correlator sums per dump: 6, or 8 in a build with the data code |
-| 0x12 | `CODE_EPOCHS` | R | epochs per code period: 1 in every build so far. An epoch is `CH_CODE_LEN` / `CODE_EPOCHS` chips, `CH_INTEG` counts epochs per dump and `DUMP_CNT` counts dumps, so a build for a code that is dumped several times per period needs no other map |
+| 0x12 | `CODE_EPOCHS` | R | epochs per code period: 1 in every build so far. An epoch is `CH_CODE_LEN` / `CODE_EPOCHS` chips, `CH_INTEG` counts epochs per dump and `DUMP_CNT` counts dumps. The number is one for the whole core, while the code length is each channel's: it can describe a build in which every channel is dumped the same number of times per code period, not Galileo E1 with four epochs in its code beside channels with one, which needs the number per channel |
 | 0x13 | `BUILD_ID` | R | which image this is: bits 31:4 the first seven hexadecimal digits of the commit it was built from, bit 0 set when the tree had uncommitted changes, bits 3:1 zero (`targets/evn/build.sh` sets it and writes it into `report.txt`); 0 in simulation and in a build made outside a checkout |
 | 0x14 | `N_INPUTS` | R | sample inputs: 2 |
 | 0x15 | `INPUT_FMT` | RW | bit i: the format of input i's samples (0 real, 1 complex, see above; reset 0; write it while the channels on that input are disabled: a change while one runs corrupts that dump, and since a disabled channel keeps its partial sums, enable each of them with the integration restart (`CH_CTRL` bit 1) or discard its first dump after a change) |
@@ -310,7 +325,7 @@ Channel k at `0x1000 + k·0x100` (up to 32 channels):
 | 0x05 | `CARR_PHASE` | W | carrier NCO phase; written only while disabled |
 | 0x06 | `CODE_PHASE_FRAC` | W | bits 31:0 of the code phase's 34-bit chip fraction; written only while disabled |
 | 0x07 | `CODE_CHIP` | W | the code phase in quarter chips, 0 to 4·`CH_CODE_LEN` − 1 (4091 for L1 C/A): the chip index of the prompt tap times four, plus the top two bits of the chip fraction; written only while disabled; a value past the end is ignored |
-| 0x08 | `SPACING_Q` | RW | early/late offset in quarter chips, 1 or 2 (reset 1; 0 and 3 act as 1 and read back as written) |
+| 0x08 | `SPACING_Q` | RW | early/late offset in quarter chips, 1 or 2 (reset 1; 0 and 3 act as 1 and read back as written). A write acts from the next sample, so the dump under way when it lands holds early and late sums of both spacings |
 | 0x09 | `CODE_WR_ADDR` | RW | code word address, 10 bits: bits 8:0 the word index in a code (0..31 for 1023 chips, 0..319 for 10,230), bit 9 (0x200, `fpgamodel.regmap.CODE_WR_DATA_CODE`) selects the data code's memory. Each `CODE_WR_DATA` write that is taken adds 1, so after a memory's last word the index stands one past it (32 for 1023 chips, 320 for 10,230, whatever `CH_CODE_LEN` is) and stays there: it does not carry into bit 9 and does not wrap, and further writes are dropped until the address is written again. Write it before each code |
 | 0x0A | `CODE_WR_DATA` | W | 32 chips, bit i = chip 32·index+i, set = chip value −1 (chip 0 is the first chip of the code's period, the first one a signal definition lists: Galileo E5a-I code 1, listed as 3CEA9D… in hexadecimal, has 0xB9573C in bits 23:0 of word 0); auto-increments `CODE_WR_ADDR`; burst it with a fixed address (command bit 6 = 0). Taken only while the channel is disabled: a write to an enabled channel changes nothing, the address included. A write to a word the build does not have (an index past the memory's last word, or the data code in a build without one) is dropped and leaves the address where it is |
 | 0x0B | `DUMP_CNT` | R | dumps since the reset, counted when the dump lands two clocks after its last sample: the first dump is 1 |
@@ -742,7 +757,7 @@ five fabric clocks and two SCK clocks, so six SCK periods must exceed five fabri
 periods plus the routing and setup of the two crossings (about 3 ns in the EVN builds):
 f_SCK < 6 / (5 / f_fabric + 3 ns). The rated SCK of 25 MHz is inside that for a fabric clock
 of 21.1 MHz or more, and well inside it on the EVN (34.9 MHz at the slowest: 240 ns against
-143 ns). A board that runs the fabric at 19.2 MHz is bound to 22.7 MHz, and one at 38.4 MHz
+144 ns). A board that runs the fabric at 19.2 MHz is bound to 22.7 MHz, and one at 38.4 MHz
 to 45 MHz by this rule; in simulation the first word was in time at each of 150 random phases for
 SCK up to 1.1 times the fabric clock, and at 40 MHz against 34.9 MHz every word of a long burst was
 right. A read that outruns its data returns zeros from the missing word on, then the
@@ -756,7 +771,7 @@ discards has still fetched: that is why no register reacts to a read.
 
 ### Frame spacing
 
-CS must stay high for at least five fabric clocks between frames (143 ns at the slowest fabric
+CS must stay high for at least five fabric clocks between frames (144 ns at the slowest fabric
 clock), with SCK idle, and it must fall at least one SCK period before the first rising edge
 of SCK. What a shorter gap does is undefined, and nothing counts it. With the logic as it is:
 

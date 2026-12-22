@@ -2,7 +2,7 @@
 
 `top.v` wraps `rx_spi` for the Lattice CrossLink-NX evaluation board (FPGA-EB-02028): SPI with
 four data lanes, the dump interrupt and the event input on the Raspberry Pi header JP5, two
-sample pins on PMOD header J17, five LEDs, SW2 as reset.
+sample pins for each of the two inputs on PMOD header J17, five LEDs, SW2 as reset.
 
 ## Build and load
 
@@ -177,7 +177,8 @@ pulled down, and `pin_valid` is tied high, so select the playback source before 
 | LED4 (D7) | L16 | PLL heartbeat, about 1.7 Hz |
 
 SW2 (G14) resets everything but the RAM contents (playback samples and code chips), the PLL
-(only the power-on reset reaches it) and the two heartbeat counters. Press it
+(only the power-on reset reaches it), the two heartbeat counters and the two timers that
+hold LED2 and LED3 on. Press it
 only while the link is idle: a frame under way when a reset begins or ends is not supported.
 After configuration the design holds itself in reset for 65,536 fabric clocks (1.9 ms at the
 slowest), and frames sent in that time are ignored. A master that is already running, as the
@@ -214,7 +215,7 @@ wires and no supply wire between the boards.
    416 CLK cycles on one line (520 with a poll of `DUMP_PENDING`) plus the host's
    turnaround, against 0.64 ms between
    dumps (`DUMP_MISSED` counts up when it no longer fits). The OCTOSPI holds NCS high for at
-   least a CLK cycle between commands; the slave wants five fabric clocks, 143 ns at the
+   least a CLK cycle between commands; the slave wants five fabric clocks, 144 ns at the
    slowest, so from 7 MHz up set CSHT for it
    ([Frame spacing](../../README.md#frame-spacing)). Words go out high byte first, so
    byte-swap each 32-bit word of a little-endian buffer, and feed the FIFO four bytes per
