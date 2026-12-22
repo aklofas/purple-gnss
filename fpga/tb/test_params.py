@@ -53,8 +53,10 @@ def test_a_missing_yosys_skips_and_fails_under_the_gate(monkeypatch, gate):
     else:
         monkeypatch.setenv("PYRX_REQUIRE_CAPTURES", gate)
     outcome = pytest.fail.Exception if gate == "1" else pytest.skip.Exception
-    with pytest.raises(outcome, match="yosys"):
+    # both are caught: a skip left to pass through would end this test as skipped
+    with pytest.raises((pytest.fail.Exception, pytest.skip.Exception), match="yosys") as raised:
         yosys("N_CHANNELS", 32)
+    assert isinstance(raised.value, outcome)
 
 
 def test_the_board_top_level_hands_its_build_id_to_the_core(tmp_path):

@@ -115,4 +115,3 @@ def test_lambda_fix_on_one_ambiguity_and_on_an_integer():
     np.testing.assert_array_equal(cands[0], [3, -7])
     assert norms[0] == 0.0 and norms[1] == pytest.approx(0.2 / 0.19, rel=1e-9)
     assert (cands[1] - cands[0]).tolist() in ([1, 1], [-1, -1])
-

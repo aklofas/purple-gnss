@@ -51,8 +51,10 @@ def test_a_missing_ruff_skips_and_fails_under_the_gate(monkeypatch):
         with pytest.raises(pytest.skip.Exception):
             test_ruff_is_clean()
     monkeypatch.setenv("PYRX_REQUIRE_CAPTURES", "1")
-    with pytest.raises(pytest.fail.Exception, match="ruff"):
+    # a skip is caught too: left to pass through, it would end this test as skipped
+    with pytest.raises((pytest.fail.Exception, pytest.skip.Exception), match="ruff") as raised:
         test_ruff_is_clean()
+    assert isinstance(raised.value, pytest.fail.Exception)
 
 
 @pytest.mark.parametrize("module", ["pyrx.orbits", "pyrx.pvt", "pyrx.rtk", "pyrx.rinex", "pyrx.models"])
