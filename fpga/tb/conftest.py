@@ -9,7 +9,10 @@ are listed once too, in rtl/sources.txt, for the benches and the board build.
 Cases on the recordings are skipped here, at the pytest level, unless PYRX_CAPTURES names
 their directory (failed instead when PYRX_REQUIRE_CAPTURES is set, so that a gate run
 cannot pass by skipping them): a case must not skip inside the simulator (cocotb runs a
-case named by `testcase=` whatever its `skip=` says), and `run_cocotb` fails if one does."""
+case named by `testcase=` whatever its `skip=` says), and `run_cocotb` fails if one does.
+
+The switches (PYRX_REQUIRE_CAPTURES, FPGA_SLOW, WAVES) are on at any value but 0 and the
+empty one."""
 
 import hashlib
 import os
@@ -39,6 +42,19 @@ needs_captures = pytest.mark.needs_captures  # a case on the recording (see pyte
 needs_pilot_captures = pytest.mark.needs_captures(PILOT_RECORDING)  # on the L5 band recording
 
 
+def env_switch(name: str) -> bool:
+    """Whether the environment switch `name` is on: unset, empty and 0 are off."""
+    return os.environ.get(name, "") not in ("", "0")
+
+
+def skip_or_fail(reason: str) -> None:
+    """Skip a case that lacks a recording or a tool, or fail it when PYRX_REQUIRE_CAPTURES is
+    set: a gate run must not pass by skipping the cases that need them."""
+    if env_switch("PYRX_REQUIRE_CAPTURES"):
+        pytest.fail(f"{reason} (PYRX_REQUIRE_CAPTURES is set)")
+    pytest.skip(reason)
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_setup(item):
     # before any fixture: a build is not worth making for a case that cannot run. A case can
@@ -46,10 +62,9 @@ def pytest_runtest_setup(item):
     for marker in item.iter_markers("needs_captures"):
         recording = marker.args[0] if marker.args else RECORDING
         if not (CAPTURES and (Path(CAPTURES) / recording).is_file()):
-            reason = f"PYRX_CAPTURES does not name the directory holding the recording {recording}"
-            if os.environ.get("PYRX_REQUIRE_CAPTURES"):
-                pytest.fail(f"{reason} (PYRX_REQUIRE_CAPTURES is set)")
-            pytest.skip(reason)
+            skip_or_fail(
+                f"PYRX_CAPTURES does not name the directory holding the recording {recording}"
+            )
 
 _built: dict[tuple[Path, str], Runner] = {}
 BUILT_FROM = "built-from"  # in a build directory: the digest of the sources it was built from
@@ -64,7 +79,7 @@ def build_dir_for(toplevel: str, sources: list[Path], parameters: dict) -> Path:
 
 
 def waves() -> bool:
-    return bool(os.environ.get("WAVES"))
+    return env_switch("WAVES")
 
 
 def sources_digest(sources: list[Path]) -> str:

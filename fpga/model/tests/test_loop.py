@@ -293,6 +293,7 @@ def test_track_model_refuses_dumps_of_several_periods():
         assert ch.sample_count == (0 if when == "before" else 5001)
 
 
+@pytest.mark.needs_captures(RECORDING)
 def test_model_loop_tracks_like_pyrx(captures):
     path = capture_file(captures, RECORDING)
     head = read_samples(path, FS, iq=False, duration=0.01)

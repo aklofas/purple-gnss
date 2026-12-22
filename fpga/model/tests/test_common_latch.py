@@ -5,6 +5,7 @@ code and carrier phases compared with pyrx's tracks of the two files."""
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 from conftest import capture_file
 from pyrx.acquisition import acquire_l1ca, acquire_signal
 from pyrx.codes import CA_CHIP_RATE, CA_PERIOD, gps_ca
@@ -78,6 +79,8 @@ def test_a_latch_of_pyrx_own_state_reads_zero_and_an_offset_reads_true():
     assert abs(code - (0.002 - (24_000 - 0.3) / FS * rate + L5.code_length) / rate) < 1e-13
 
 
+@pytest.mark.needs_captures(L1_RECORDING)
+@pytest.mark.needs_captures(L5_RECORDING)
 def test_l1_and_l5_at_common_latches_agree_with_pyrx(captures):
     l1 = capture_file(captures, L1_RECORDING)
     l5 = capture_file(captures, L5_RECORDING)

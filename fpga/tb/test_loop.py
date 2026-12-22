@@ -1,11 +1,16 @@
-import os
-
 import pytest
 
-from tb.conftest import TB, needs_captures, needs_pilot_captures, run_scheduled, schedule
+from tb.conftest import (
+    TB,
+    env_switch,
+    needs_captures,
+    needs_pilot_captures,
+    run_scheduled,
+    schedule,
+)
 
 slow = pytest.mark.skipif(
-    not os.environ.get("FPGA_SLOW"), reason="set FPGA_SLOW=1 for the closed-loop RTL run"
+    not env_switch("FPGA_SLOW"), reason="set FPGA_SLOW=1 for the closed-loop RTL run"
 )
 
 # build name: (top level, parameters, cases)

@@ -53,6 +53,7 @@ def test_total_loss_on_synthetic_signal():
     assert 0.0 < loss <= 1.5
 
 
+@pytest.mark.needs_captures(RECORDING)
 def test_lo_loss_on_recording(captures):
     path = capture_file(captures, RECORDING)
     x = read_samples(path, FS, iq=False, duration=N_MS * 1e-3).real
@@ -93,6 +94,7 @@ def test_total_loss_on_a_synthetic_pilot(spec, prn):
 
 
 @pytest.mark.parametrize("spec, prn", [(L5, 18), (E5A, 8)])
+@pytest.mark.needs_captures(PILOT_RECORDING)
 def test_one_bit_loss_on_the_l5_recording(captures, spec, prn):
     # the recording holds 2-bit samples, so this is the loss of 1-bit against 2-bit samples
     # plus the LO's share

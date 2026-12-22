@@ -60,6 +60,7 @@ def _pyrx_dump(ref, k):
 
 @pytest.mark.parametrize("spec, prn", [(L5, 18), (E5A, 8)])
 @pytest.mark.parametrize("after_sync", [2000, 2007, 2013])
+@pytest.mark.needs_captures(RECORDING)
 def test_pilot_tracker_matches_pyrx_from_any_seed_epoch(captures, spec, prn, after_sync):
     # fed pyrx's own prompt, early and late sums from the seed epoch on, the tracker is pyrx's
     # arithmetic on pyrx's numbers: the same Doppler to the bit on every epoch, wherever the
@@ -80,6 +81,7 @@ def test_pilot_tracker_matches_pyrx_from_any_seed_epoch(captures, spec, prn, aft
     assert tracker.locked and tracker.epoch == len(ref.t)
 
 
+@pytest.mark.needs_captures(RECORDING)
 def test_pilot_tracker_continues_the_partial_sums_of_the_seed(captures):
     # a seed that restarted the 20 ms sum or the 10 ms windows at the seed epoch would leave
     # the Doppler apart from the first completed sum on: the seed carries what pyrx had summed
@@ -97,6 +99,7 @@ def test_pilot_tracker_continues_the_partial_sums_of_the_seed(captures):
 
 
 @pytest.mark.parametrize("spec, prn", [(L5, 18), (E5A, 8)])
+@pytest.mark.needs_captures(RECORDING)
 def test_seeds_at_different_epochs_continue_the_same_loop(captures, spec, prn):
     # a tracker seeded later holds what one seeded earlier has reached by then, the DLL's
     # window in progress and its rate offset included: on the same dumps the two then agree
@@ -117,6 +120,7 @@ def test_seeds_at_different_epochs_continue_the_same_loop(captures, spec, prn):
         assert len(offsets) >= 6  # the DLL moved the rate at each of its updates
 
 
+@pytest.mark.needs_captures(RECORDING)
 def test_a_window_the_tracker_did_not_see_whole_is_not_judged(captures):
     # the seed falls inside one of pyrx's 1 s C/N0 windows: at that window's end the tracker
     # holds only part of it and leaves C/N0 and the phase-lock indicator alone; the next
@@ -134,6 +138,7 @@ def test_a_window_the_tracker_did_not_see_whole_is_not_judged(captures):
     assert tracker.phase_lock == ref.phase_lock[4999]  # the coherent sums' indicator, as pyrx's
 
 
+@pytest.mark.needs_captures(RECORDING)
 def test_a_seed_in_another_gain_raises_the_hold_at_the_handover(captures):
     # why the gains must match: the same dumps at half the amplitude, a quarter of the power
     # the seed's fade reference holds, read as a fade from the first whole 10 ms window on
@@ -155,6 +160,7 @@ def test_a_seed_in_another_gain_raises_the_hold_at_the_handover(captures):
     assert halved.index(True) < 20 and sum(halved) > 50
 
 
+@pytest.mark.needs_captures(RECORDING)
 def test_pilot_seed_needs_a_sync(captures):
     ref = _ref(captures, L5, 18)
     with pytest.raises(ValueError):
@@ -198,6 +204,7 @@ class _Watched:
 
 
 @pytest.mark.parametrize("spec, prn", [(L5, 18), (E5A, 8)])
+@pytest.mark.needs_captures(RECORDING)
 def test_pilot_loop_on_the_channel_tracks_like_pyrx(captures, spec, prn):
     # the channel's integer arithmetic on 1-bit samples with the loop closed on its 1 ms
     # dumps, started where pyrx stood 2 s after the secondary code's sync
@@ -325,6 +332,7 @@ def test_channel_start_is_never_before_its_period_on_a_grid_of_starts(fs):
 
 
 @pytest.mark.parametrize("spec, prn, coasted_of_50", [(L5, 18, 49), (E5A, 8, 48)])
+@pytest.mark.needs_captures(RECORDING)
 def test_the_conjugate_sample_convention_makes_the_pilot_loop_coast(
     captures, spec, prn, coasted_of_50
 ):
@@ -392,6 +400,7 @@ def test_code_start_includes_the_quarter_chip_index_after_the_wrap(step):
         assert isinstance(e, Epoch) and 0.0 <= e.code_frac_q < 4.0
 
 
+@pytest.mark.needs_captures(RECORDING)
 def test_pilot_tracker_rejects_a_dump_out_of_sequence(captures):
     ref = _ref(captures, L5, 18)
     k0 = ref.sec_sync + 2000
@@ -407,6 +416,7 @@ def test_pilot_tracker_rejects_a_dump_out_of_sequence(captures):
     assert tracker.epoch == k0 + 2 and len(tracker.data_prompts) == 2
 
 
+@pytest.mark.needs_captures(RECORDING)
 def test_pilot_tracker_steps_follow_the_signal(captures):
     ref = _ref(captures, E5A, 8)
     seed = pilot_seed(ref, E5A, 8, ref.sec_sync + 2000)

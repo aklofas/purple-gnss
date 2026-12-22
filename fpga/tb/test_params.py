@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-from tb.conftest import RTL, RTL_SOURCES
+from tb.conftest import RTL, RTL_SOURCES, skip_or_fail
 
 SOURCES = [str(source) for source in RTL_SOURCES]
 
@@ -18,7 +18,14 @@ def icarus(name: str, value: int) -> subprocess.CompletedProcess:
     return subprocess.run(cmd + SOURCES, capture_output=True, text=True, check=False)
 
 
+def need_yosys() -> None:
+    """Skip a case without Yosys on the path, or fail it in a gate run."""
+    if shutil.which("yosys") is None:
+        skip_or_fail("yosys is not on the path")
+
+
 def yosys(name: str, value: int) -> subprocess.CompletedProcess:
+    need_yosys()
     script = (
         f"read_verilog {' '.join(SOURCES)}; chparam -set {name} {value} rx_core; "
         "hierarchy -check -top rx_core"
@@ -27,10 +34,7 @@ def yosys(name: str, value: int) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, capture_output=True, text=True, check=False)
 
 
-needs_yosys = pytest.mark.skipif(shutil.which("yosys") is None, reason="yosys is not on the path")
-
-
-@pytest.mark.parametrize("tool", [icarus, pytest.param(yosys, marks=needs_yosys)])
+@pytest.mark.parametrize("tool", [icarus, yosys])
 @pytest.mark.parametrize(
     ("name", "highest"), [("N_CHANNELS", 32), ("CODE_LEN", 16352)], ids=["channels", "code"]
 )
@@ -41,8 +45,20 @@ def test_a_parameter_past_the_map_does_not_elaborate(tool, name, highest):
     assert f"{name} above {highest} is not supported" in refused.stdout + refused.stderr
 
 
-@needs_yosys
+@pytest.mark.parametrize("gate", [None, "", "0", "1"])
+def test_a_missing_yosys_skips_and_fails_under_the_gate(monkeypatch, gate):
+    monkeypatch.setattr(shutil, "which", lambda *args, **kwargs: None)
+    if gate is None:
+        monkeypatch.delenv("PYRX_REQUIRE_CAPTURES", raising=False)
+    else:
+        monkeypatch.setenv("PYRX_REQUIRE_CAPTURES", gate)
+    outcome = pytest.fail.Exception if gate == "1" else pytest.skip.Exception
+    with pytest.raises(outcome, match="yosys"):
+        yosys("N_CHANNELS", 32)
+
+
 def test_the_board_top_level_hands_its_build_id_to_the_core(tmp_path):
+    need_yosys()
     top, out = RTL.parent / "targets" / "evn" / "top.v", tmp_path / "top.json"
     script = (
         f"read_verilog {' '.join(SOURCES)} {top}; chparam -set BUILD_ID 32'h12345671 top; "
