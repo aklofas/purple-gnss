@@ -531,3 +531,79 @@ def test_writers_take_header_values_that_fill_their_fields(tmp_path, write):
 def test_nav_writer_refuses_a_program_name_wider_than_its_field(tmp_path):
     with pytest.raises(ValueError, match="program"):
         write_rinex_nav(tmp_path / "a.nav", [], {}, program="P" * 21)
+
+
+def _nav_records(tmp_path):
+    """A written navigation file of six GPS satellites as (header lines, records of eight
+    lines), and the time of ephemeris of them all."""
+    ephs = constellation()
+    write_rinex_nav(tmp_path / "s.nav", ephs, dict.fromkeys((e.prn for e in ephs), 28800.0))
+    lines = (tmp_path / "s.nav").read_text().splitlines()
+    body = next(i for i, line in enumerate(lines) if "END OF HEADER" in line) + 1
+    return lines[:body], [lines[i : i + 8] for i in range(body, len(lines), 8)]
+
+
+@pytest.mark.parametrize("after", [1, 4, 5])
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_read_rinex_nav_reads_past_a_blank_line_between_records(tmp_path, after, blank):
+    # the parser stops at an empty line and reads nothing after it, without a word
+    head, records = _nav_records(tmp_path)
+    body = [line for k, r in enumerate(records, 1) for line in r + ([blank] if k == after else [])]
+    (tmp_path / "b.nav").write_text("\n".join(head + body) + "\n")
+    assert [e.prn for e in read_rinex_nav(tmp_path / "b.nav")[0]] == [1, 2, 3, 4, 5, 6]
+
+
+def _newer_unhealthy(record: list[str]) -> list[str]:
+    """The record an hour later, with health 63 and the worst accuracy."""
+    new = list(record)
+    new[0] = new[0][:15] + f"{int(new[0][15:17]) + 1:02d}" + new[0][17:]
+    new[3] = new[3][:4] + f"{28800.0 + 3600.0:19.12E}" + new[3][23:]
+    new[6] = " " * 4 + f"{4096.0:19.12E}" + f"{63.0:19.12E}" + new[6][42:]
+    return new
+
+
+@pytest.mark.parametrize("kept", range(1, 9))
+def test_read_rinex_nav_leaves_out_a_record_cut_by_the_end_of_the_file(tmp_path, capsys, kept):
+    # six of the eight lines read as a whole record with health 0 and accuracy index 0,
+    # which the selection then prefers to the healthy record before it
+    head, records = _nav_records(tmp_path)
+    new = _newer_unhealthy(records[0])
+    whole = [line for r in records for line in r]
+    (tmp_path / "c.nav").write_text("\n".join(head + whole + new[:kept]) + "\n")
+    ephs = read_rinex_nav(tmp_path / "c.nav")[0]
+    err = capsys.readouterr().err
+    newer = [e for e in ephs if e.toe == 28800.0 + 3600.0]
+    if kept == 8:
+        assert len(ephs) == 7 and not usable(newer[0]) and err == ""
+    else:
+        assert len(ephs) == 6 and not newer
+        assert err.count("\n") == 1 and f"line {len(head) + len(whole) + 1}" in err
+
+
+@pytest.mark.parametrize("missing", range(1, 8))
+def test_read_rinex_nav_refuses_a_record_cut_short_inside_the_file(tmp_path, missing):
+    head, records = _nav_records(tmp_path)
+    body = records[0] + records[1][:missing] + records[2]
+    (tmp_path / "d.nav").write_text("\n".join(head + body) + "\n")
+    with pytest.raises(ValueError, match=f"line {len(head) + 8 + missing + 1}: .* cut short"):
+        read_rinex_nav(tmp_path / "d.nav")
+
+
+def test_read_rinex_nav_refuses_a_line_that_begins_no_record(tmp_path):
+    head, records = _nav_records(tmp_path)
+    (tmp_path / "e.nav").write_text("\n".join(head + records[0] + ["    1.0"] + records[1]) + "\n")
+    with pytest.raises(ValueError, match=f"line {len(head) + 9}: not the first line"):
+        read_rinex_nav(tmp_path / "e.nav")
+
+
+def test_read_rinex_nav_frames_the_records_of_other_systems_by_their_own_lengths(tmp_path):
+    # a GLONASS record has three lines after its first up to RINEX 3.04 and four from 3.05
+    # on, an SBAS record three; a file may hold them between the GPS records
+    head, records = _nav_records(tmp_path)
+    orbit = "    " + " 1.000000000000E+00" * 4
+    glonass = "R09 2021 12 26 08 15 00" + " 1.000000000000E-04" * 3
+    sbas = "S23 2021 12 26 08 15 00" + " 1.000000000000E-04" * 3
+    body = [*records[0], glonass, *[orbit] * 3, *records[1], glonass, *[orbit] * 4, sbas]
+    body += [*[orbit] * 3, *[line for r in records[2:] for line in r]]
+    (tmp_path / "m.nav").write_text("\n".join(head + body) + "\n")
+    assert [e.prn for e in read_rinex_nav(tmp_path / "m.nav")[0]] == [1, 2, 3, 4, 5, 6]
