@@ -4,7 +4,9 @@ For each Doppler bin the samples are mixed to baseband and circularly correlated
 with one code period through the FFT; the squared magnitudes of every whole code
 period in the buffer are summed non-coherently. The peak of the resulting
 Doppler x code-offset grid gives the signal's code offset and Doppler, and the
-ratio of the peak to the grid mean gives a C/N0 estimate.
+ratio of the peak to the grid mean gives a C/N0 estimate. The Doppler is
+interpolated between the peak bin and its neighbors; when the peak is in the first
+or last bin, the neighbor outside the search is computed for that purpose alone.
 
 A signal with a secondary code changes sign between code periods, and a period that
 straddles a sign change cancels part of itself in a circular correlation. Such signals
@@ -28,7 +30,7 @@ DETECT_THRESHOLD = 36.0  # dB-Hz
 class AcqResult:
     prn: int
     code_offset: float  # seconds from the buffer start to the start of a code period
-    doppler: float  # Hz, after quadratic interpolation between bins
+    doppler: float  # Hz, after quadratic interpolation between bins, within the search
     cn0: float  # dB-Hz
     detected: bool
     grid: np.ndarray  # float32, shape (len(dopplers), samples per period), peak normalized to 1
@@ -69,18 +71,31 @@ def acquire(
     code_fft = np.conj(fft.fft(replica, workers=1))
     n_blocks = (len(samples) - span) // n + 1
     k = np.arange(span, dtype=np.float64)
-    grid = np.zeros((len(dopplers), n), dtype=np.float32)
-    for i, fd in enumerate(dopplers):
+
+    def power(fd: float) -> np.ndarray:
+        """The summed power at every code offset for the Doppler `fd`."""
+        row = np.zeros(n, dtype=np.float32)
         carrier = np.exp(-2j * np.pi * (f_if + fd) / fs * k).astype(np.complex64)
         for b in range(n_blocks):
             x = samples[b * n : b * n + span] * carrier
             corr = fft.ifft(fft.fft(x, workers=1) * code_fft, workers=1)[:n]
-            grid[i] += np.abs(corr).astype(np.float32) ** 2
+            row += np.abs(corr).astype(np.float32) ** 2
+        return row
+
+    grid = np.zeros((len(dopplers), n), dtype=np.float32)
+    for i, fd in enumerate(dopplers):
+        grid[i] = power(fd)
     bin_idx, col = np.unravel_index(np.argmax(grid), grid.shape)
     p_max = grid[bin_idx, col]
     p_mean = float(np.mean(grid))
     cn0 = 10.0 * np.log10((p_max - p_mean) / p_mean / period) if p_mean > 0 else 0.0
-    doppler = _fine_doppler(grid[:, col], dopplers, bin_idx)
+    # a peak in the first or last bin has one neighbor: the other is computed outside the
+    # search, at the peak's code offset, and takes no part in the grid or the C/N0
+    outside = None
+    if len(dopplers) > 1 and bin_idx in (0, len(dopplers) - 1):
+        fd = dopplers[bin_idx] + (doppler_step if bin_idx else -doppler_step)
+        outside = (fd, power(fd)[col])
+    doppler = _fine_doppler(grid[:, col], dopplers, bin_idx, outside)
     return AcqResult(
         prn=prn,
         code_offset=col / fs,
@@ -92,10 +107,24 @@ def acquire(
     )
 
 
-def _fine_doppler(column: np.ndarray, dopplers: np.ndarray, i: int) -> float:
-    """Vertex of the parabola through the peak bin and its neighbors; edge bins as-is."""
+def _fine_doppler(
+    column: np.ndarray, dopplers: np.ndarray, i: int, outside: tuple[float, float] | None = None
+) -> float:
+    """Vertex of the parabola through the peak bin and its neighbors.
+
+    In the first or last bin the neighbor the grid lacks is `outside`, its Doppler and
+    power; the result then stays within the grid, so a signal beyond the search reads as
+    its limit. Without it (a grid of one bin) the bin is returned as it stands.
+    """
     if i == 0 or i == len(dopplers) - 1:
-        return float(dopplers[i])
+        if outside is None:
+            return float(dopplers[i])
+        inside = i + 1 if i == 0 else i - 1
+        x = np.array([dopplers[inside], dopplers[i], outside[0]])
+        y = np.array([column[inside], column[i], outside[1]], dtype=np.float64)
+        a, b, _ = np.polyfit(x, y, 2)
+        vertex = -b / (2.0 * a) if a < 0 else outside[0]  # no maximum: it rises outward
+        return float(np.clip(vertex, dopplers[0], dopplers[-1]))
     a, b, _ = np.polyfit(dopplers[i - 1 : i + 2], column[i - 1 : i + 2].astype(np.float64), 2)
     return float(-b / (2.0 * a)) if a != 0 else float(dopplers[i])
 

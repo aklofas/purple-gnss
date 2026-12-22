@@ -9,9 +9,9 @@ from pyrx.acquisition import AcqResult, acquire_l1ca
 from pyrx.channels import track_prn, track_prns
 from pyrx.navdecode import decode_lnav, ephemerides_by_prn
 from pyrx.observables import LLI_HALF_CYCLE, LLI_SLIP, make_observables
-from pyrx.samples import SampleFile, read_samples
+from pyrx.samples import ArraySamples, SampleFile, read_samples
 from pyrx.signalspec import E1, L5
-from pyrx.synth import synth_pilot, write_iq_int8
+from pyrx.synth import synth_l1ca, synth_pilot, write_iq_int8
 from pyrx.tracking import PLI_LOCKED, track_l1ca
 
 FS = 2.5e6
@@ -248,3 +248,16 @@ def test_a_probe_interval_that_does_not_advance_is_refused(tmp_path, interval):
         track_prn(path, 2.5e6, False, 0.0, 1, interval=interval)
     with pytest.raises(ValueError, match="interval"):
         track_prns(path, 2.5e6, False, 0.0, [1, 2], interval=interval)
+
+
+@pytest.mark.parametrize("doppler", [4760.0, 4800.0, 4850.0, -4800.0])
+def test_a_satellite_near_the_edge_of_the_doppler_search_is_tracked(doppler):
+    # acquisition answered 5000 Hz for anything past 4750: the FLL settled a fold away and
+    # the trial ended the channel
+    fs = 4e6
+    bits = np.random.default_rng(5).integers(0, 2, 400)
+    x = synth_l1ca(7, fs, 0.0, doppler, 1000, int(fs * 5.0), 45.0, True, seed=1, bits=bits)
+    acq = acquire_l1ca(x[:80000], fs, 0.0, 7)
+    track = track_l1ca(ArraySamples(x, fs), 0.0, 7, acq.code_offset, acq.doppler, acq.cn0)
+    assert track.locked and channels._bit_syncs(track)
+    assert abs(float(track.doppler[-100:].mean()) - doppler) < 2.0
