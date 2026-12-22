@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from conftest import capture_file
 from pocketsdr_ctrk import load_ctrk_ch
-from rtklib import horizontal, parse_pos, rms, rnx2rtkp_single
+from rtklib import horizontal, paired_residuals, parse_pos, rms, rnx2rtkp_single
 
 from pyrx.acquisition import acquire_l1ca
 from pyrx.cli import rinex_main
@@ -132,8 +132,8 @@ def test_rtklib_fix(captures, tmp_path, case):
         return
     # pseudorange residuals over those epochs, ours against Pocket SDR's observations
     _, ref_resid = rnx2rtkp_single(capture_file(captures, psdr_obs_name), brdc, tmp_path / "psdr")
-    ours = rms([v for prn in ref_resid for v in resid[prn][-7:]])
-    theirs = rms([v for prn in ref_resid for v in ref_resid[prn][-7:]])
+    assert sorted(ref_resid) == [4, 16, 18, 26, 31]
+    ours, theirs = (rms(v) for v in paired_residuals(resid, ref_resid, 7))
     assert ours < 2 * theirs, (ours, theirs)
     # our own navigation file gives a fix within 5 m horizontal and 10 m vertical of the
     # broadcast-nav one
@@ -143,6 +143,6 @@ def test_rtklib_fix(captures, tmp_path, case):
     nav = tmp_path / "pyrx.nav"
     write_rinex_nav(nav, ephs, tow1)
     sol_own, _ = rnx2rtkp_single(obs, nav, tmp_path / "own")
-    assert len(sol_own) == len(sol)
+    assert [s["time"] for s in sol_own] == [s["time"] for s in sol]
     for a, b in zip(sol, sol_own):
         assert horizontal(a, b) < 5.0 and abs(a["height"] - b["height"]) < 10.0, a["time"]

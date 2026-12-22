@@ -15,7 +15,9 @@ from pyrx.tracking import track_channels
 # (UTC) agree to 0.5 s for the first recording and are 4 s early for the second.
 # Each 30 s window holds four whole subframes, so the subframe sequence is fixed by
 # the start time; the second window starts inside subframe 1 and so holds no
-# complete ephemeris.
+# complete ephemeris. The last entry of a case is the page (SV ID) of its subframes 4 and
+# 5: neither window holds subframe 4 page 18 (56), so no ionosphere parameters come out of
+# a recording; a hand-laid page decoded from a generated signal covers them.
 CASES = [
     (
         "L1_20211226_082401_24MHz_I.bin",
@@ -23,10 +25,10 @@ CASES = [
         6.0e6,
         [4, 16, 18, 26, 27, 29, 31],
         "brdc/BRDC00WRD_R_20213600000_01D_GN.rnx",
-        None,
         2190,
         30259.5,
         [5, 1, 2, 3],
+        [9],
     ),
     (
         "L1_20220114_004440_8MHz_I.bin",
@@ -34,10 +36,10 @@ CASES = [
         2.0e6,
         [10, 12, 15, 23, 24, 32],
         "brdc/BRDC00WRD_R_20220140000_01D_GN.rnx",
-        "brdc/BRDC00IGS_R_20220140000_01D_MN.rnx",
         2192,
         434702.1,
         [2, 3, 4, 5],
+        [57, 16],
     ),
 ]
 # (field, LSB in the decoded units) per subframe, from IS-GPS-200 Tables 20-I and 20-III.
@@ -80,13 +82,12 @@ SF_FIELDS = {
 
 
 @pytest.mark.parametrize(
-    "name,fs,f_if,prns,nav_name,iono_name,week,tow0,sf_ids", CASES, ids=[c[0] for c in CASES]
+    "name,fs,f_if,prns,nav_name,week,tow0,sf_ids,pages", CASES, ids=[c[0] for c in CASES]
 )
 def test_lnav_matches_broadcast(
-    captures, name, fs, f_if, prns, nav_name, iono_name, week, tow0, sf_ids
+    captures, name, fs, f_if, prns, nav_name, week, tow0, sf_ids, pages
 ):
     ephs, _ = read_rinex_nav(capture_file(captures, nav_name))
-    iono = read_rinex_nav(capture_file(captures, iono_name))[1] if iono_name else None
     path = capture_file(captures, name)
     head = read_samples(path, fs, iq=False, duration=0.010)
     seeds = []
@@ -94,6 +95,7 @@ def test_lnav_matches_broadcast(
         a = acquire_l1ca(head, fs, f_if, prn)
         seeds.append((prn, a.code_offset, a.doppler, a.cn0))
     results = [decode_lnav(r) for r in track_channels(path, fs, False, f_if, seeds)]
+    assert [res.prn for res in results] == prns  # every satellite asked for, in order
     complete = 0
     starts = []  # file start in GPS time implied by each subframe's time tag
     for res in results:
@@ -117,10 +119,8 @@ def test_lnav_matches_broadcast(
                 assert sf.fields["wn"] == rec.wn, prn
         if res.ephemeris is not None:
             complete += 1
-        if res.ionosphere is not None and iono is not None:
-            # the header stores five significant digits
-            assert res.ionosphere.alpha == pytest.approx(iono.alpha, rel=1e-4)
-            assert res.ionosphere.beta == pytest.approx(iono.beta, rel=1e-4)
+        seen = [sf.fields["page_sv_id"] for sf in res.subframes if sf.sf_id in (4, 5)]
+        assert seen == pages and res.ionosphere is None, (prn, seen)
     # satellites differ in range by up to 20 ms of light time
     assert max(starts) - min(starts) <= 0.03
     assert complete == (len(prns) if 1 in sf_ids else 0)
