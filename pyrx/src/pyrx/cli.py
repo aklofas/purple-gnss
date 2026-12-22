@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import sys
 import time
 from dataclasses import asdict
@@ -246,6 +247,7 @@ def trk_main(argv: list[str] | None = None) -> int:
     p.add_argument("--plot", default=None, help="directory for trk_prnNN.png")
     args = p.parse_args(argv)
     _signal_prns(p, args)
+    _keep_inputs(p, {"--log": args.log}, [args.file])
 
     tracked = _acquire_and_track(args)
     if tracked is None:
@@ -281,6 +283,7 @@ def nav_main(argv: list[str] | None = None) -> int:
     p.add_argument("--duration", type=float, default=0.0, help="length to decode (s), 0 = all")
     p.add_argument("--json", default=None, help="write decoded ephemerides and ionosphere here")
     args = p.parse_args(argv)
+    _keep_inputs(p, {"--json": args.json}, [args.file])
 
     tracked = _acquire_and_track(args)
     if tracked is None:
@@ -341,11 +344,26 @@ def _length(value: str) -> float:
 
 
 def _interval(value: str) -> float:
-    """An argument type: a time step in s, more than 0."""
+    """An argument type: a time step in s, a millisecond at least. The files give an epoch
+    its time to a fraction of that, and epochs closer together would run into one."""
     x = float(value)
-    if not 0.0 < x < inf:
-        raise argparse.ArgumentTypeError(f"must be more than 0: {value}")
+    if not 1e-3 <= x < inf:
+        raise argparse.ArgumentTypeError(f"must be 0.001 or more: {value}")
     return x
+
+
+def _keep_inputs(p: argparse.ArgumentParser, outputs: dict, inputs: list) -> None:
+    """A usage error when an output (by option, None when not asked for) is one of the
+    input files: the same file under any name, a link to it included. Writing it would
+    destroy the input."""
+    for option, out in outputs.items():
+        for source in inputs:
+            try:
+                same = out is not None and source is not None and os.path.samefile(out, source)
+            except OSError:  # one of the two is not there
+                same = False
+            if same:
+                p.error(f"argument {option}: {out} is an input and would be written over")
 
 
 def _instant(value: str) -> datetime:
@@ -400,6 +418,7 @@ def rinex_main(argv: list[str] | None = None) -> int:
         "S5Q, on the receiver's GPS time",
     )
     args = p.parse_args(argv)
+    _keep_inputs(p, {"--obs": args.obs, "--nav": args.nav}, [args.file, args.l5])
     if args.galileo and args.l5 is None:
         print("--galileo needs --l5: the recording that holds the E5a band", file=sys.stderr)
         return 2
@@ -566,6 +585,7 @@ def pvt_main(argv: list[str] | None = None) -> int:
     )  # fmt: skip
     _add_positioning_arguments(p)
     args = p.parse_args(argv)
+    _keep_inputs(p, {"-o/--out": args.out}, [args.obs, args.nav])
 
     tlim = _time_limits(args.ts, args.te)
     t0 = time.perf_counter()
@@ -673,6 +693,7 @@ def rtk_main(argv: list[str] | None = None) -> int:
     )
     _add_positioning_arguments(p)
     args = p.parse_args(argv)
+    _keep_inputs(p, {"-o/--out": args.out}, [args.rover, args.base, args.nav, *args.nav_add])
 
     signals = tuple(args.signals.split(","))
     for sig in signals:

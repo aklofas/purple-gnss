@@ -274,7 +274,7 @@ pyrx-rinex FILE --fs 24e6 --f-if 6e6 [--iq] [--prn 1-32] [--t-start 0] [--durati
 ```
 
 Acquires, tracks and decodes as `pyrx-nav` does, forms observations at every
-whole multiple of `--interval` seconds of GPS time, and writes them as a RINEX 3.05
+whole multiple of `--interval` seconds of GPS time (a millisecond at least), and writes them as a RINEX 3.05
 observation file with `C1C L1C D1C S1C` for every channel that has a decoded
 subframe. With `--nav`, the decoded ephemerides (and the ionosphere parameters when
 seen) are written as a RINEX navigation file: every data set a satellite sent during the
@@ -414,6 +414,9 @@ time; `-v` prints one line per solved epoch; `-o` writes those lines with the he
 `% week tow x y z Q ns ratio age` (rover marker in ECEF meters, `Q` 1 fixed 2
 float, satellites used, ratio, age of the base epoch). It returns 2 when no
 epoch solves.
+
+No command writes over its input: an output that names one of the command's input files,
+under any name or through a link, is a usage error.
 
 Exit status 2 is every command's answer to a usage error and to input it cannot work on,
 with a line on standard error, so it does not mean an empty result alone: `pyrx-acq` for a

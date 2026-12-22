@@ -812,14 +812,17 @@ def test_rtk_main_turns_away_a_second_signal_of_a_band(signals, capsys):
     assert "argument --signals" in err and "second signal of band" in err
 
 
-@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf"])
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "0.00099", "4e-7", "1e-310"])
 def test_rinex_main_turns_away_an_interval_that_is_no_step(value, tmp_path, capsys):
+    # below a millisecond the epochs run together in the files' time fields, and a step
+    # small enough overflowed the epoch count
     obs = tmp_path / "o.obs"
     with pytest.raises(SystemExit) as e:
         rinex_main(["s.bin", "--fs", "2.5e6", "--obs", str(obs), "--interval", value])
     assert e.value.code == 2
     out, err = capsys.readouterr()
-    assert "argument --interval: must be more than 0" in err and out == "" and not obs.exists()
+    assert "argument --interval: must be 0.001 or more" in err and out == "" and not obs.exists()
+    assert cli._interval("0.001") == 0.001
 
 
 def test_acq_main_with_a_file_shorter_than_its_window_exits_2(tmp_path, capsys):
@@ -1180,3 +1183,46 @@ def test_pvt_and_rtk_name_a_file_they_cannot_read(tmp_path, capsys):
         assert run() == 2
         err = capsys.readouterr().err
         assert err.startswith(f"{tmp_path / 'nope.nav'}: ") and err.count("\n") == 1, err
+
+
+def _refused(main, args, capsys, option):
+    with pytest.raises(SystemExit) as e:
+        main(args)
+    assert e.value.code == 2
+    err = capsys.readouterr().err
+    assert f"argument {option}: " in err and "would be written over" in err, err
+
+
+def test_an_output_that_is_an_input_is_refused_before_anything_is_written(tmp_path, capsys):
+    # by file identity: under its own name, another spelling of it, a symbolic and a hard link
+    rec, l5 = tmp_path / "rec.bin", tmp_path / "l5.bin"
+    rec.write_bytes(bytes(range(200)) * 50)
+    l5.write_bytes(bytes(range(100)) * 50)
+    (tmp_path / "sub").mkdir()
+    soft, hard = tmp_path / "soft.obs", tmp_path / "hard.obs"
+    soft.symlink_to(rec)
+    hard.hardlink_to(rec)
+    before = rec.read_bytes(), l5.read_bytes()
+    sample = [str(rec), "--fs", "2.5e6"]
+    free = str(tmp_path / "free.obs")
+    for name in (rec, tmp_path / "sub" / ".." / "rec.bin", soft, hard):
+        _refused(rinex_main, [*sample, "--obs", str(name)], capsys, "--obs")
+        _refused(rinex_main, [*sample, "--obs", free, "--nav", str(name)], capsys, "--nav")
+        _refused(trk_main, [*sample, "--log", str(name)], capsys, "--log")
+        _refused(nav_main, [*sample, "--json", str(name)], capsys, "--json")
+    _refused(rinex_main, [*sample, "--l5", str(l5), "--obs", str(l5)], capsys, "--obs")
+    assert (rec.read_bytes(), l5.read_bytes()) == before and not Path(free).exists()
+
+
+def test_pvt_and_rtk_refuse_an_output_that_is_one_of_their_files(tmp_path, capsys):
+    rov, base, nav = _small_run(tmp_path)
+    extra = tmp_path / "extra.nav"
+    extra.write_bytes(nav.read_bytes())
+    before = [f.read_bytes() for f in (rov, base, nav, extra)]
+    for name in (rov, nav):
+        _refused(pvt_main, [str(rov), str(nav), "-o", str(name)], capsys, "-o/--out")
+    rtk = [str(rov), str(base), str(nav), "--nav-add", str(extra), "--base-xyz", *map(str, USUD)]
+    for name in (rov, base, nav, extra):
+        _refused(rtk_main, [*rtk, "-o", str(name)], capsys, "-o/--out")
+    assert [f.read_bytes() for f in (rov, base, nav, extra)] == before
+    assert rtk_main([*rtk, "-o", str(tmp_path / "fix.txt")]) == 0
