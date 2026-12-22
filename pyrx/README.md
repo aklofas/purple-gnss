@@ -241,9 +241,11 @@ Searches each PRN on 20 ms windows, at the start and then every 10 s wherever th
 PRN is not being tracked, and tracks every detection through the file (`--duration
 0`, the default, means all of it) until the data ends or lock is lost; a detection
 counts only if the data-bit edges show up in a 6 s trial, which keeps noise peaks
-and cross-correlations out. Each PRN runs in its own process. A PRN lost and found
+out (it does not prove the PRN: a cross-correlation strong enough to carry another
+satellite's bit edges would pass). Each PRN runs in its own process. A PRN lost and found
 again has several track segments; the command prints the final C/N0, the phase-lock
-indicator (`PLI`), the Doppler and the lock state per segment, the later segments of a
+indicator (`PLI`, of the last window that has one), the Doppler and the lock state per
+segment, the later segments of a
 PRN as `PRN nn from t s`. The indicator is cos 2φ of the prompt correlator over each
 1 s window, 1 when the Costas loop is phase-locked and near 0 when the carrier spins
 or there is only noise; a segment ends after two consecutive windows with C/N0 below
@@ -259,7 +261,8 @@ correlator magnitudes.
 
 With `--signal L5` or `--signal E5A` the channels track the pilot (see "Pilot signals"
 below). A pilot has no data bits, so its trial is passed when the secondary code was
-found and the trial's last complete window is phase-locked. Each segment's line also
+found and the trial's last whole 1 s window is phase-locked (a window without any
+power has no indicator and fails the trial). Each segment's line also
 says when the secondary code was found (`SYNC 1.5 s`, seconds into the segment, or
 `SYNC none`), and the CSV has one more column, `synced`, 1 from the epoch the
 secondary chip is removed. `--signal E1` tracks the Galileo E1 pilot the same way; its

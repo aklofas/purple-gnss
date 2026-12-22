@@ -9,12 +9,15 @@ so the walk ends after at most one probe per grid instant.
 
 A detection is accepted only after a trial: the seed is tracked for `TRIAL`
 seconds and kept when `bit_sync` finds the data-bit edges in that stretch. The
-trial validates a detection beyond the tracker's own loss rule: the tracker's C/N0
-estimate on an absent PRN settles near 30 dB-Hz, above `CN0_LOST`, and while its
-phase-lock rule ends a noise seed after about 3 s, the data-bit edges are the
-direct test of a real signal at the probe. An accepted seed is tracked again from
+trial tests a detection beyond the tracker's own loss rule. On noise alone the
+tracker's C/N0 estimate falls to 16 to 20 dB-Hz and the track ends after 2 to 3 s, but
+in a recording the cross-correlation of strong satellites can hold the estimate of an
+absent PRN near 30 dB-Hz, above `CN0_LOST`, until the phase-lock rule ends it; the
+data-bit edges are a direct sign of a signal at the probe. They are not proof of the
+PRN: a cross-correlation that carries another satellite's bit edges would pass. An
+accepted seed is tracked again from
 the same seed, so the segment does not depend on the trial. A pilot signal has no data
-bits; its trial is passed when the secondary code was found and the last complete
+bits; its trial is passed when the secondary code was found and the last whole
 window of the trial is phase-locked.
 
 PRNs run in parallel processes; within a PRN everything is sequential, so the
@@ -28,10 +31,11 @@ from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 
 from pyrx.acquisition import DEFAULT_WINDOW, acquire_l1ca, acquire_signal
+from pyrx.codes import CA_PERIOD
 from pyrx.navdecode import settled_bit_stream
 from pyrx.samples import SampleFile, read_samples
 from pyrx.signalspec import SIGNALS
-from pyrx.tracking import PLI_LOCKED, TrackResult, track, track_l1ca
+from pyrx.tracking import PLI_LOCKED, T_CN0, TrackResult, track, track_l1ca
 
 REACQ_INTERVAL = 10.0  # s between probes of a PRN that is not being tracked
 TRIAL = 6.0  # s a detection is tracked before its trial decides whether it is real
@@ -43,11 +47,18 @@ def _bit_syncs(track: TrackResult) -> bool:
 
 
 def _pilot_holds(track: TrackResult) -> bool:
-    """True when the secondary code was found, the last complete window is phase-locked and
-    the trial did not end on a side peak of the replica's correlation."""
-    windows = track.phase_lock[np.isfinite(track.phase_lock)]
-    held = track.sec_sync is not None and len(windows) > 0 and windows[-1] >= PLI_LOCKED
-    return held and not track.side_peak
+    """True when the secondary code was found, the last whole window is phase-locked and
+    the trial did not end on a side peak of the replica's correlation.
+
+    The last whole window is counted in epochs from the trial's start. One without an
+    indicator (there was no power in it) fails, whatever the window before it read, and
+    so does a trial shorter than one window.
+    """
+    window = round(T_CN0 / CA_PERIOD)  # epochs
+    whole = len(track.phase_lock) // window
+    last = track.phase_lock[whole * window - 1] if whole else np.nan
+    held = track.sec_sync is not None and last >= PLI_LOCKED
+    return bool(held) and not track.side_peak
 
 
 def track_prn(
