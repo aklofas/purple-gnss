@@ -173,8 +173,8 @@ def _pack(d: np.ndarray, spec: list, fields: dict) -> None:
 class Subframe:
     """One parity-checked subframe.
 
-    tow_s: GPS seconds of week at the subframe's first bit (the HOW's TOW count
-        refers to the start of the following subframe).
+    tow_s: seconds of week, in the satellite's own time, at the subframe's first bit
+        (the HOW's TOW count refers to the start of the following subframe).
     fields: decoded parameters, named by subframe; subframe 4 page 18 holds the
         ionosphere parameters, other subframe 4/5 pages only `page_sv_id`.
     epoch: tracking epoch index of the first bit, -1 when not known.

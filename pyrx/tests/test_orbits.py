@@ -1,4 +1,5 @@
 from dataclasses import replace
+from math import cos, pi, sin
 
 import numpy as np
 import pytest
@@ -56,7 +57,7 @@ def test_satellite_state_at_toe_matches_closed_form_for_zero_eccentricity():
     eph = ephemeris(e=0.0, cuc=0.0, cus=0.0, crc=0.0, crs=0.0, cic=0.0, cis=0.0, idot=0.0, delta_n=0.0)
     s = satellite_state(eph, eph.toe)
     u = eph.m0 + eph.omega
-    big_omega = eph.omega0 - OMEGA_E * eph.toe
+    big_omega = eph.omega0 - 7.2921151467e-5 * eph.toe  # the rotation rate of IS-GPS-200
     r = eph.sqrt_a**2
     expected = r * np.array([
         np.cos(u) * np.cos(big_omega) - np.sin(u) * np.cos(eph.i0) * np.sin(big_omega),
@@ -65,15 +66,41 @@ def test_satellite_state_at_toe_matches_closed_form_for_zero_eccentricity():
     ])  # fmt: skip
     np.testing.assert_allclose(s.position, expected, atol=1e-6, rtol=0)
     assert s.clock == pytest.approx(satellite_clock(eph, eph.toe))  # no relativity when e = 0
+    # the radial harmonics move the radius by crc cos 2u + crs sin 2u
+    pushed = satellite_state(replace(eph, crc=100.0, crs=-40.0), eph.toe).position
+    radius = r + 100.0 * cos(2 * u) - 40.0 * sin(2 * u)
+    assert np.linalg.norm(pushed) == pytest.approx(radius, abs=1e-6)
 
 
 def test_satellite_clock_and_relativity():
     eph = ephemeris(af0=1e-5, af1=2e-12, af2=0.0)
     assert satellite_clock(eph, eph.toc + 100.0) == pytest.approx(1e-5 + 2e-10, rel=1e-12)
+    curved = replace(eph, af2=3e-18)
+    assert satellite_clock(curved, eph.toc - 100.0) == pytest.approx(1e-5 - 2e-10 + 3e-14, rel=1e-12)
     s = satellite_state(eph, eph.toe + 1000.0)
     rel = s.clock - satellite_clock(eph, eph.toe + 1000.0)
     assert 0 < abs(rel) < 2e-8  # e = 0.0016: a few nanoseconds
     assert s.clock_drift == pytest.approx(2e-12, abs=1e-12)
+
+
+def test_the_relativistic_clock_term_has_its_sign_and_size():
+    # F e sqrt(A) sin E with F negative. A quarter turn of eccentric anomaly at toe
+    # (M = pi/2 - e) gives the whole term; at perigee it is zero and falling at
+    # F e sqrt(A) n / (1 - e). Both signs reversed pass a test of magnitudes and ratios
+    e, sqrt_a = 0.1, 5153.668436
+    eph = ephemeris(e=e, sqrt_a=sqrt_a, m0=pi / 2 - e, delta_n=0.0, af0=0.0, af1=0.0, af2=0.0)
+    assert satellite_state(eph, eph.toe).clock == pytest.approx(
+        -4.442807633e-10 * e * sqrt_a, rel=1e-9
+    )
+    galileo = satellite_state(replace(eph, system="E"), eph.toe)
+    assert galileo.clock == pytest.approx(-4.442807309e-10 * e * sqrt_a, rel=1e-9)
+    perigee = satellite_state(replace(eph, m0=0.0), eph.toe)
+    n = (3.986005e14 / sqrt_a**6) ** 0.5
+    assert perigee.clock == pytest.approx(0.0, abs=1e-15)
+    assert perigee.clock_drift == pytest.approx(
+        -4.442807633e-10 * e * sqrt_a * n / (1 - e), rel=1e-5
+    )
+    assert perigee.clock_drift < -3e-11
 
 
 def test_satellite_state_wraps_week():
@@ -140,8 +167,9 @@ def test_of_two_records_at_the_same_distance_the_last_in_rtklibs_order_is_select
     frac_a, frac_b = replace(a, ttr=30.9), replace(b, ttr=30.1)
     for ephs in ([frac_a, frac_b], [frac_b, frac_a]):
         assert select_ephemeris(ephs, 4, 3600.0) is frac_b
-    # a negative time (a data set of the week after its record's) is cut toward zero as well
-    neg_a, neg_b = replace(a, ttr=-7170.1), replace(b, ttr=-7170.9)
+    # a negative time (a data set of the week after its record's) is cut toward zero as
+    # well: -7170.9 is in the second of -7170.0, not the one before it
+    neg_a, neg_b = replace(a, ttr=-7170.0), replace(b, ttr=-7170.9)
     for ephs in ([neg_a, neg_b], [neg_b, neg_a]):
         assert select_ephemeris(ephs, 4, 3600.0) is neg_b
     # the repeats of one issue keep their fractions: the one sent last by the time stands

@@ -32,6 +32,7 @@ from pyrx.rinex import (
     read_rinex_header,
     read_rinex_nav,
     read_rinex_obs,
+    read_rinex_observations,
     write_rinex_nav,
     write_rinex_obs,
     write_rinex_observations,
@@ -180,6 +181,7 @@ def test_pvt_main_solves_a_synthetic_file(tmp_path, capsys):
     check_golden("cli_pvt_rtklib.pos", out.read_text())
     capsys.readouterr()
     assert pvt_main([str(obs), str(nav), "--ts", "2021-12-26 09:00:00"]) == 2
+    assert capsys.readouterr() == ("", "no epoch solved of 0 read\n")
 
 
 def test_rtk_main_fixes_a_synthetic_pair(tmp_path, capsys):
@@ -204,6 +206,7 @@ def test_rtk_main_fixes_a_synthetic_pair(tmp_path, capsys):
     check_golden("cli_rtk.out", without_elapsed(text))
     check_golden("cli_rtk.pos", out.read_text())
     assert rtk_main([*args, "--ts", "2021-12-26 09:00:00"]) == 2
+    assert capsys.readouterr() == ("", "no epoch solved of 0 rover epochs read\n")
 
 
 def test_mains_report_no_detection_with_exit_2(tmp_path, capsys):
@@ -656,6 +659,11 @@ def test_rinex_main_says_when_no_pilot_is_tracked(
     assert err.count("\n") == 1 and "--l5" in err and "no L5 pilot tracked" in err
     assert f"{trial} secondary-code trial" in err and "--l5-f-if" in err
     assert "C5Q L5Q D5Q S5Q" in obs.read_text()
+    # the L1 values are there and every L5 cell is empty
+    epochs = read_rinex_observations(obs, ("G1C", "G5Q"))
+    assert len(epochs) >= 10 and all(e.sats == ("G04",) for e in epochs)
+    assert all(np.isfinite(getattr(e, name)[0, 0]) for e in epochs for name in FIELDS)
+    assert all(np.isnan(getattr(e, name)[0, 1]) for e in epochs for name in FIELDS)
 
 
 @pytest.mark.parametrize(
@@ -702,6 +710,7 @@ def test_rtk_main_hands_every_option_to_the_engine(tmp_path, monkeypatch, capsys
         "--fix-sats", "6", "--change-limit", "0.04", "--backward",
         "--base-delta", "0.1", "0.2", "0.3", "--rover-delta", "0.4", "0.5", "0.6",
         "--ts", "2021-12-26 08:00:01", "--te", "2021-12-26 08:00:02", "-v", "-o", str(out),
+        "--signals", "G2W,G1C",
     ]  # fmt: skip
     assert rtk_main([str(rov), str(base), str(nav), "--base-xyz", *map(str, USUD), *flags]) == 0
     rover, base_read, _, station, rover_delta, options, _ = calls[0]
@@ -712,10 +721,11 @@ def test_rtk_main_hands_every_option_to_the_engine(tmp_path, monkeypatch, capsys
     np.testing.assert_array_equal(station.marker, USUD)
     np.testing.assert_array_equal(station.delta_enu, [0.1, 0.2, 0.3])
     np.testing.assert_array_equal(rover_delta, [0.4, 0.5, 0.6])
-    assert [o.tow for o in rover] == [TOW + 1.0, TOW + 2.0] and rover[0].signals == SIGNALS
+    assert [o.tow for o in rover] == [TOW + 1.0, TOW + 2.0]
+    assert rover[0].signals == ("G2W", "G1C")  # as asked, not the default's order
     # the window bounds the base as well, and the base is read on the same signals
     assert [o.tow for o in base_read] == [TOW + 1.0, TOW + 2.0]
-    assert base_read[0].signals == SIGNALS
+    assert base_read[0].signals == ("G2W", "G1C")
     rows = out.read_text().splitlines()[1:]
     printed = capsys.readouterr().out.splitlines()
     assert len(rows) == 2 and printed[:2] == rows  # -v prints the rows of the file
@@ -1226,3 +1236,41 @@ def test_pvt_and_rtk_refuse_an_output_that_is_one_of_their_files(tmp_path, capsy
         _refused(rtk_main, [*rtk, "-o", str(name)], capsys, "-o/--out")
     assert [f.read_bytes() for f in (rov, base, nav, extra)] == before
     assert rtk_main([*rtk, "-o", str(tmp_path / "fix.txt")]) == 0
+
+
+FIELDS = ("pseudorange", "carrier_phase", "doppler", "cn0")
+
+
+@pytest.mark.parametrize(
+    "keep, flags, status, said, written",
+    [
+        # nothing decoded: no time, so no observations
+        ((), [], 2, "no observations, nothing written", ()),
+        # subframes without the first: the time of week is known, the week is not
+        ((2, 3), [], 2, "week unknown (no subframe 1); give --week, nothing written", ()),
+        # with the week given the observations are written; there is no ephemeris to write
+        ((2, 3), ["--week", "2200"], 0, "no ephemeris decoded, navigation file not written", ("o.obs",)),
+    ],
+)
+def test_rinex_main_says_what_it_could_not_write(
+    tmp_path, capsys, monkeypatch, keep, flags, status, said, written
+):
+    fs = 2.5e6
+    seq = np.concatenate([np.zeros(100, dtype=np.uint8), frame()])
+    x = synth_l1ca(4, fs, 0.0, 800.0, 500, int(fs * (len(seq) * 0.020 + 0.1)), 45.0, True, bits=seq)
+    write_iq_int8(x, tmp_path / "s.bin")
+    decode = cli.decode_lnav
+
+    def decoded(track):
+        result = decode(track)
+        kept = [s for s in result.subframes if s.sf_id in keep]
+        return dataclasses.replace(result, subframes=kept, ephemeris=None)
+
+    monkeypatch.setattr(cli, "decode_lnav", decoded)
+    args = [str(tmp_path / "s.bin"), "--fs", "2.5e6", "--iq", "--prn", "4"]
+    outputs = ["--obs", str(tmp_path / "o.obs"), "--nav", str(tmp_path / "n.nav")]
+    assert rinex_main([*args, *outputs, *flags]) == status
+    out, err = capsys.readouterr()
+    assert (out if status == 0 else err).count(said + "\n") == 1
+    assert (err == "") == (status == 0)
+    assert tuple(sorted(f.name for f in tmp_path.iterdir() if f.suffix != ".bin")) == written
