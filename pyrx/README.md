@@ -1570,7 +1570,11 @@ of the signal (`signalspec.py`); for a pilot it runs in stages:
 1. Pull-in, 1 s: the FLL on single epochs (5 Hz for 0.5 s, then 2 Hz), because a
    coherent sum over a sign change of the secondary code cancels. This is Pocket SDR's
    pull-in and the one that handed a 30 dB-Hz L1 channel over 10 Hz off; the weakest
-   pilot held on the parked car-roof capture, G14, reads 35 dB-Hz.
+   pilot held on the parked car-roof capture, G14, reads 35 dB-Hz. The change of
+   bandwidth differs from Pocket SDR's C tracker by an epoch: here the 500th epoch is
+   the last at 5 Hz and the 501st, the first of the 2 Hz stage, has no earlier prompt
+   to take a difference with and moves nothing; there the 500th is already at 2 Hz
+   and the 501st is differenced with it.
 2. The 1 ms Costas loop, which does not care about the sign changes.
 3. From 1.5 s the last prompts are compared with the secondary code at the current
    alignment (Pocket SDR's rule: the correlation of the code with the in-phase prompts
@@ -1581,7 +1585,9 @@ of the signal (`signalspec.py`); for a pilot it runs in stages:
 4. From then on the secondary chip is removed from every prompt and the carrier loop
    is the same third-order update on the four-quadrant phase of 20 ms coherent sums
    (Pocket SDR's pilot loop): no half-cycle ambiguity, and 13 dB more signal in each
-   update. A sum whose prompts do not add up coherently is not used and the loop
+   update. The first sum starts on the epoch after the one at which the code was
+   found, which still gets its Costas update; Pocket SDR's C tracker starts its first
+   sum with the epoch of the sync. A sum whose prompts do not add up coherently is not used and the loop
    coasts on it (see "L5 observations" above for the rule and what it
    was measured to do); the integrator hold of the 1 ms stage runs on. The phase-lock
    indicator is cos 2φ of the sums; it reads -1 if the loop ever stood half its 50 Hz
