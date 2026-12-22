@@ -1,13 +1,27 @@
-"""The bench build cache: the settings that select a build directory, and no build in a
-parallel worker."""
+"""The bench build cache: the settings that select a build directory, a build made again
+when the contents of a source change, and no build in a parallel worker."""
 
+import os
+import time
 from pathlib import Path
 
 import pytest
 
-from tb.conftest import BUILT_FROM, build, build_dir_for, refuse_parallel_build, sources_digest
+from tb import conftest
+from tb.conftest import (
+    BUILT_FROM,
+    SIM,
+    build,
+    build_dir_for,
+    image_path,
+    run_cocotb,
+    sources_digest,
+)
 
 SRC = [Path("rtl/channel.v")]
+A = 'module top(input wire clk); initial $display("IMAGE A"); endmodule\n'
+B = A.replace("IMAGE A", "IMAGE B")
+icarus_only = pytest.mark.skipif(SIM != "icarus", reason="reads the text of an Icarus image")
 
 
 def test_waves_setting_selects_its_own_build(monkeypatch):
@@ -24,23 +38,121 @@ def test_parameters_and_sources_select_their_own_builds():
     assert build_dir_for("tb_channel", SRC, {}) == base
 
 
-def test_a_parallel_worker_does_not_build(monkeypatch, tmp_path):
-    # the workers of a pytest -n run share a bench's build directory: one that would have to
-    # build fails instead, and a directory built from the current sources is used as it is
-    source = tmp_path / "top.v"
-    source.write_text("module top; endmodule\n")
-    build_dir = tmp_path / "build"
+@pytest.fixture
+def source(monkeypatch, tmp_path):
+    """A source file whose builds go under the temporary directory, in a serial run that has
+    built nothing yet."""
+    monkeypatch.setattr(conftest, "TB", tmp_path)
+    monkeypatch.setattr(conftest, "_built", {})
     monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)  # this test may run in a worker
-    refuse_parallel_build(build_dir, sources_digest([source]))  # a serial run builds
-    monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw0")
-    with pytest.raises(pytest.fail.Exception, match="without -n"):
-        refuse_parallel_build(build_dir, sources_digest([source]))
-    build_dir.mkdir()
-    (build_dir / BUILT_FROM).write_text(sources_digest([source]))
-    refuse_parallel_build(build_dir, sources_digest([source]))
-    source.write_text("module top; wire changed; endmodule\n")
-    with pytest.raises(pytest.fail.Exception, match="without -n"):
-        refuse_parallel_build(build_dir, sources_digest([source]))
+    path = tmp_path / "top.v"
+    path.write_text(A)
+    return path
+
+
+def image_file(source: Path) -> Path:
+    return image_path(build_dir_for("top", [source], {}), "top")
+
+
+def image(source: Path) -> str:
+    """Which text the built image was compiled from."""
+    return "A" if "IMAGE A" in image_file(source).read_text() else "B"
+
+
+def marker(source: Path) -> Path:
+    return build_dir_for("top", [source], {}) / BUILT_FROM
+
+
+def new_run(monkeypatch, worker: bool = False) -> None:
+    """What a later pytest process starts with: no runner kept, and its own worker setting."""
+    monkeypatch.setattr(conftest, "_built", {})
+    if worker:
+        monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw0")
+    else:
+        monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
+
+
+@icarus_only
+def test_a_source_changed_during_a_run_is_built_again(source):
+    build("top", [source])
+    assert image(source) == "A"
+    source.write_text(B)
+    build("top", [source])
+    assert image(source) == "B"
+
+
+@icarus_only
+def test_a_source_replaced_by_an_older_file_is_built_again(source, monkeypatch):
+    # the file's time says nothing: a source restored from a backup or checked out by git can
+    # be older than the image built from the text it replaces
+    build("top", [source])
+    new_run(monkeypatch)
+    source.write_text(B)
+    an_hour_ago = time.time() - 3600
+    os.utime(source, (an_hour_ago, an_hour_ago))
+    build("top", [source])
+    assert image(source) == "B"
+    assert marker(source).read_text() == sources_digest([source])
+
+
+@icarus_only
+def test_a_failed_build_leaves_no_marker(source, monkeypatch):
+    build("top", [source])
+    new_run(monkeypatch)
+    source.write_text("module top(input wire clk); not verilog\n")
+    with pytest.raises(RuntimeError, match="return code"):
+        build("top", [source])
+    assert not marker(source).exists()
+    # and the next run builds, although the old image is newer than the restored source
+    new_run(monkeypatch)
+    source.write_text(B)
+    an_hour_ago = time.time() - 3600
+    os.utime(source, (an_hour_ago, an_hour_ago))
+    build("top", [source])
+    assert image(source) == "B"
+
+
+def test_a_parallel_worker_refuses_a_bench_that_is_not_built(source, monkeypatch):
+    # the workers of a pytest -n run share a bench's build directory: one that would have to
+    # build fails instead, before anything is made
+    new_run(monkeypatch, worker=True)
     with pytest.raises(pytest.fail.Exception, match="without -n"):
         build("top", [source])
-    assert not build_dir_for("top", [source], {}).exists()  # refused before anything is made
+    assert not build_dir_for("top", [source], {}).exists()
+
+
+def test_a_parallel_worker_uses_a_current_build_without_compiling(source, monkeypatch):
+    build("top", [source])
+    built = image_file(source).stat().st_mtime_ns
+    new_run(monkeypatch, worker=True)
+    os.utime(source)  # newer than the image, with the same contents
+    runner = build("top", [source])
+    assert image_file(source).stat().st_mtime_ns == built
+    # and the runner that built nothing runs a case
+    (source.parent / "cocotb_nothing.py").write_text(
+        "import cocotb\n\n\n@cocotb.test()\nasync def nothing(dut):\n    pass\n"
+    )
+    monkeypatch.syspath_prepend(source.parent)  # the runner hands sys.path to the simulator
+    run_cocotb(runner, "top", "cocotb_nothing", "nothing")
+
+
+def test_a_parallel_worker_refuses_a_missing_image(source, monkeypatch):
+    build("top", [source])
+    image_file(source).unlink()
+    new_run(monkeypatch, worker=True)
+    with pytest.raises(pytest.fail.Exception, match="without -n"):
+        build("top", [source])
+    assert not image_file(source).exists()  # and compiled nothing
+    new_run(monkeypatch)
+    build("top", [source])  # a serial run makes it again
+    assert image_file(source).is_file()
+
+
+def test_a_parallel_worker_refuses_a_changed_source(source, monkeypatch):
+    build("top", [source])
+    built = image_file(source).stat().st_mtime_ns
+    new_run(monkeypatch, worker=True)
+    source.write_text(B)
+    with pytest.raises(pytest.fail.Exception, match="without -n"):
+        build("top", [source])
+    assert image_file(source).stat().st_mtime_ns == built

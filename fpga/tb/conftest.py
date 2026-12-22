@@ -51,7 +51,7 @@ def pytest_runtest_setup(item):
                 pytest.fail(f"{reason} (PYRX_REQUIRE_CAPTURES is set)")
             pytest.skip(reason)
 
-_built: dict[Path, Runner] = {}
+_built: dict[tuple[Path, str], Runner] = {}
 BUILT_FROM = "built-from"  # in a build directory: the digest of the sources it was built from
 
 
@@ -75,41 +75,53 @@ def sources_digest(sources: list[Path]) -> str:
     return digest.hexdigest()
 
 
-def refuse_parallel_build(build_dir: Path, digest: str) -> None:
-    """Fail in a pytest-xdist worker that would have to build: the workers of a run share
-    one build directory per bench, and several building it at once leave it broken. A
-    directory built from the current sources by an earlier run is only read."""
-    marker = build_dir / BUILT_FROM
-    if not os.environ.get("PYTEST_XDIST_WORKER"):
-        return
-    if not (marker.is_file() and marker.read_text() == digest):
-        pytest.fail(
-            f"{build_dir.name} is not built from the current sources, and the workers of a "
-            "parallel run would all build it at once: run the bench without -n first",
-            pytrace=False,
-        )
+def image_path(build_dir: Path, toplevel: str) -> Path:
+    """The file a build leaves for the simulator to run."""
+    return build_dir / ("sim.vvp" if SIM == "icarus" else toplevel)
 
 
 def build(toplevel: str, sources: list[Path], parameters: dict | None = None) -> Runner:
-    """Build `toplevel` from `sources`; returns the runner that built it (cached per session)."""
+    """A runner for `toplevel` built from `sources`, kept for the session.
+
+    A build directory is current when its marker holds the digest of the sources' contents
+    and its image is there; the files' times decide nothing, since a source restored or
+    checked out can be older than an image built from other text. Anything else is compiled
+    again, and the marker is written only after that compilation. A pytest-xdist worker
+    never compiles: the workers of a run share one build directory per bench, and several
+    building it at once leave it broken, so a worker fails on a directory that is not
+    current."""
     parameters = parameters or {}
     build_dir = build_dir_for(toplevel, sources, parameters)
-    if build_dir not in _built:
-        digest = sources_digest(sources)
-        refuse_parallel_build(build_dir, digest)
-        runner = get_runner(SIM)
-        runner.build(
-            sources=list(sources),
-            hdl_toplevel=toplevel,
-            parameters=parameters,
-            build_dir=build_dir,
-            timescale=("1ns", "1ps"),
-            waves=waves(),
+    digest = sources_digest(sources)
+    if (build_dir, digest) not in _built:
+        marker = build_dir / BUILT_FROM
+        current = (
+            marker.is_file()
+            and marker.read_text() == digest
+            and image_path(build_dir, toplevel).is_file()
         )
-        if not os.environ.get("PYTEST_XDIST_WORKER"):
-            (build_dir / BUILT_FROM).write_text(digest)
-        _built[build_dir] = runner
-    return _built[build_dir]
+        runner = get_runner(SIM)
+        runner.build_dir = build_dir  # what `run_cocotb` reads; a current build is not built
+        if not current and os.environ.get("PYTEST_XDIST_WORKER"):
+            pytest.fail(
+                f"{build_dir.name} is not built from the current sources, and the workers of a "
+                "parallel run would all build it at once: run the bench without -n first",
+                pytrace=False,
+            )
+        if not current:
+            marker.unlink(missing_ok=True)
+            runner.build(
+                sources=list(sources),
+                hdl_toplevel=toplevel,
+                parameters=parameters,
+                build_dir=build_dir,
+                timescale=("1ns", "1ps"),
+                waves=waves(),
+                always=True,
+            )
+            marker.write_text(digest)
+        _built[build_dir, digest] = runner
+    return _built[build_dir, digest]
 
 
 def run_cocotb(runner: Runner, toplevel: str, module: str, testcase: str) -> None:
@@ -118,8 +130,10 @@ def run_cocotb(runner: Runner, toplevel: str, module: str, testcase: str) -> Non
     test_dir.mkdir(exist_ok=True)
     xml = runner.test(
         hdl_toplevel=toplevel,
+        hdl_toplevel_lang="verilog",  # not taken from a build: a current one is not built again
         test_module=module,
         testcase=testcase,
+        build_dir=runner.build_dir,
         test_dir=test_dir,
         timescale=("1ns", "1ps"),
         waves=waves(),
