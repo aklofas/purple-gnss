@@ -141,7 +141,7 @@ def _velocity(x, used):
     when the iteration does not converge. A Doppler of exactly zero is a missing value
     (RINEX writes one as 0.000). The modeled rate is the time derivative of the range
     `geometric_range` gives, its Earth-rotation term included; RTKLIB 2.4.3 b34 has that
-    term with the other sign (up to 2 mm/s in a range rate).
+    term, up to 4.4 mm/s of a range rate, with the other sign.
     """
     sats = [(o, s, e) for o, _, s, e in used if isfinite(o.doppler) and o.doppler != 0.0]
     if len(sats) < 4:
