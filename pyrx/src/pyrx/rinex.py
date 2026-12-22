@@ -267,6 +267,28 @@ def _scaled(line: str) -> bool:
     return factor != "" and not (factor.isdigit() and int(factor) == 1)
 
 
+def _obs_types(records: list[tuple[int, str]]) -> dict[str, list[str]]:
+    """The observation descriptors of SYS / # / OBS TYPES records (line number and line), by
+    system: as many as the system's record counts, each from its own four columns, as
+    RTKLIB walks them. A slot left blank is an empty name that keeps its place, so the
+    descriptors after it keep their columns."""
+    types: dict[str, list[str]] = {}
+    want, system = 0, ""
+    for n, line in records:
+        if line[0] != " ":
+            system = line[0]
+            types[system] = []
+            try:
+                want = int(line[3:6])
+            except ValueError:
+                raise ValueError(f"line {n}: malformed SYS / # / OBS TYPES record") from None
+        elif not system:
+            raise ValueError(f"line {n}: malformed SYS / # / OBS TYPES record")
+        slots = [line[7 + 4 * k : 10 + 4 * k].strip() for k in range(13)]
+        types[system] += slots[: max(want - len(types[system]), 0)]
+    return types
+
+
 _STATION_RECORDS = ("MARKER NAME", "APPROX POSITION XYZ", "ANTENNA: DELTA H/E/N")
 
 
@@ -285,9 +307,11 @@ def _check_observation_header(lines: list[str], signals: tuple[str, ...]) -> Non
     if not lines or lines[-1][60:].strip() != "END OF HEADER":
         raise ValueError("no END OF HEADER record")
     version = None
-    for line in lines:
+    for n, line in enumerate(lines, 1):
         label = line[60:].strip()
         if label == "RINEX VERSION / TYPE":
+            if version is not None:  # two files in one: which header's would the body be?
+                raise ValueError(f"line {n}: a second RINEX VERSION / TYPE record")
             version = float(line[:9])
             if line[20] != "O":
                 raise ValueError("not a RINEX observation file")
@@ -350,7 +374,11 @@ def read_rinex_observations(
     that holds one marker, position and antenna offset for the file: a new site
     occupation (flag 3), and a flag-4 event whose MARKER NAME, APPROX POSITION XYZ
     or ANTENNA: DELTA H/E/N differs from the header's (RTKLIB uses the last one
-    stated for the whole run).
+    stated for the whole run). An event that states the header's observation types
+    again changes nothing and is skipped. One that states another time system or
+    another unit of signal strength than the header's is refused, since the caller
+    took both from the header, and so is a second RINEX VERSION / TYPE record, in
+    the header or in an event: the file is then two files in one.
     """
     import hatanaka
 
@@ -358,22 +386,24 @@ def read_rinex_observations(
     lines = (text.decode() if isinstance(text, bytes) else text).splitlines()
     while lines and not lines[-1].strip():
         lines.pop()
-    types: dict[str, list[str]] = {}
+    declared: list[tuple[int, str]] = []
     station = dict.fromkeys(_STATION_RECORDS, "")  # the header's line of each
-    system = ""
+    time_system = unit = ""
     i = 0
     for i, line in enumerate(lines):
         label = line[60:].strip()
         if label == "SYS / # / OBS TYPES":
-            if line[0] != " ":
-                system = line[0]
-                types[system] = []
-            types[system] += line[7:60].split()
+            declared.append((i + 1, line))
         elif label in station:
             station[label] = line
+        elif label == "TIME OF FIRST OBS":
+            time_system = line[48:51].strip()
+        elif label == "SIGNAL STRENGTH UNIT":
+            unit = line[:20].strip()
         elif label == "END OF HEADER":
             break
     _check_observation_header(lines[: i + 1], signals)
+    types = _obs_types(declared)
     # column of each requested signal's C, L, D, S code within its system's record
     columns = []
     for sig in signals:
@@ -397,8 +427,22 @@ def read_rinex_observations(
             for n, r in enumerate(records, first + 1):
                 if r.startswith(">") and not r[60:].strip():  # no header label: an epoch line
                     raise ValueError(f"line {n}: an event's count runs into the next epoch")
-            if any(r[60:].strip() == "SYS / # / OBS TYPES" for r in records):
+            numbered = list(enumerate(records, first + 1))
+            again = _obs_types(
+                [(n, r) for n, r in numbered if r[60:].strip() == "SYS / # / OBS TYPES"]
+            )
+            if any(codes != types.get(system) for system, codes in again.items()):
                 raise ValueError(f"line {i + 1}: observation types change inside the file")
+            for n, r in numbered:
+                label = r[60:].strip()
+                if label == "RINEX VERSION / TYPE":
+                    raise ValueError(f"line {n}: a second RINEX VERSION / TYPE record")
+                if label == "TIME OF FIRST OBS" and r[48:51].strip() not in ("", time_system):
+                    raise ValueError(f"line {n}: the time system changes inside the file")
+                # no unit stated is dB-Hz to the caller
+                restated = label == "SIGNAL STRENGTH UNIT"
+                if restated and (r[:20].strip() or "DBHZ") != (unit or "DBHZ"):
+                    raise ValueError(f"line {n}: SIGNAL STRENGTH UNIT changes inside the file")
             if any(_scaled(r) for r in records):
                 raise ValueError(f"line {i + 1}: a scale factor other than 1 inside the file")
             if flag == 3:
