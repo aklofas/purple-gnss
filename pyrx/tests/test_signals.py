@@ -1,3 +1,5 @@
+import gzip
+import re
 from datetime import datetime, timedelta
 from math import nan
 
@@ -6,9 +8,11 @@ import pytest
 
 from pyrx.observations import Epoch, Observation, Observations, from_epoch, to_epoch
 from pyrx.rinex import (
+    observation_lines,
     read_rinex_header,
     read_rinex_obs,
     read_rinex_observations,
+    signal_strength_unit,
     write_rinex_obs,
     write_rinex_observations,
 )
@@ -757,3 +761,40 @@ def test_a_flag_before_the_window_marks_the_earliest_phase_inside_it(tmp_path):
     assert _phases(tmp_path, (10, 1), (20, 0), (30, 0)) == [(20, 1), (30, 0)]
     assert _phases(tmp_path, (10, 1), (30, 0), (20, 0)) == [(20, 1), (30, 0)]
     assert _phases(tmp_path, (30, 0), (20, 0), (10, 1)) == [(20, 1), (30, 0)]
+
+
+def test_header_and_unit_are_read_from_the_file_as_expanded(tmp_path):
+    # by content, not by suffix: a gzip file named .obs gave the header reader bytes
+    text = RINEX.replace(END_OF_HEADER, "S/N".ljust(60) + "SIGNAL STRENGTH UNIT\n" + END_OF_HEADER)
+    (tmp_path / "p.obs").write_text(text)
+    (tmp_path / "g.obs").write_bytes(gzip.compress(text.encode()))
+    plain, packed = read_rinex_header(tmp_path / "p.obs"), read_rinex_header(tmp_path / "g.obs")
+    assert (packed.marker, packed.antenna, packed.receiver) == ("TEST", plain.antenna, plain.receiver)
+    assert plain.receiver == "SEPT POLARX5TR"
+    np.testing.assert_array_equal(packed.position, plain.position)
+    np.testing.assert_array_equal(packed.delta_enu, plain.delta_enu)
+    assert signal_strength_unit(tmp_path / "g.obs") == "S/N"
+
+
+def test_the_readers_share_one_expansion_of_a_file(tmp_path):
+    path = tmp_path / "g.obs"
+    path.write_bytes(gzip.compress(RINEX.encode()))
+    lines = observation_lines(path)
+    assert lines == RINEX.splitlines()
+    path.unlink()  # the file is not opened again
+    assert read_rinex_header(path, lines).marker == "TEST"
+    assert signal_strength_unit(path, lines) == ""
+    assert [e.tow for e in read_rinex_observations(path, ("G1C",), lines=lines)] == [0.0, 30.0]
+    assert [e.tow for e in read_rinex_obs(path, lines=lines)] == [0.0, 30.0]
+
+
+def test_a_file_that_cannot_be_expanded_is_refused_with_its_name(tmp_path):
+    cut, junk = tmp_path / "cut.obs.gz", tmp_path / "junk.obs"
+    cut.write_bytes(gzip.compress(RINEX.encode())[:60])
+    junk.write_bytes(bytes(range(256)) * 4)
+    for path in (cut, junk):
+        for read in (observation_lines, read_rinex_header, signal_strength_unit, read_rinex_obs):
+            with pytest.raises(ValueError, match=re.escape(f"{path}: ")):
+                read(path)
+    with pytest.raises(FileNotFoundError):
+        observation_lines(tmp_path / "nope.obs")

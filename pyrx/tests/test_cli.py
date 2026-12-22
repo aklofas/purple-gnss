@@ -1,8 +1,12 @@
 import argparse
+import bz2
 import dataclasses
+import gzip
+import io
 import json
 import re
 import sys
+import zipfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -1093,3 +1097,86 @@ def test_pvt_and_rtk_refuse_a_navigation_file_of_another_version_or_kind(
     ):
         assert run() == 2
         assert capsys.readouterr().err.strip() == message
+
+
+def _zipped(data: bytes) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as z:
+        z.writestr("s.obs", data)
+    return buffer.getvalue()
+
+
+ENVELOPES = {
+    "gzip named .obs": ("g.obs", gzip.compress),
+    "gzip named .GZ": ("g.obs.GZ", gzip.compress),
+    "gzip named .gz": ("g.obs.gz", gzip.compress),
+    "bzip2": ("b.obs.bz2", bz2.compress),
+    "bzip2 named .obs": ("b.obs", bz2.compress),
+    "zip": ("z.zip", _zipped),
+}
+
+
+def _small_run(tmp_path):
+    """A rover and a base file that fix, and their navigation file."""
+    rng = np.random.default_rng(20)
+    ephs = constellation()
+    pairs = [
+        synthetic_pair(ephs, USUD, ROVER, TOW + 30.0 * k, SIGNALS, AMB_R, AMB_B, rng)
+        for k in range(4)
+    ]
+    rov, base, nav = (tmp_path / n for n in ("r.obs", "b.obs", "n.nav"))
+    write_rinex_observations(rov, [p[0] for p in pairs], "ROVR")
+    write_rinex_observations(base, [p[1] for p in pairs], "BASE")
+    write_rinex_nav(nav, ephs, {e.prn: TOW for e in ephs})
+    return rov, base, nav
+
+
+@pytest.mark.parametrize("envelope", list(ENVELOPES))
+def test_pvt_and_rtk_read_an_observation_file_whatever_holds_it(tmp_path, capsys, envelope):
+    # header and body come from one expansion of the file, told by its content: a gzip file
+    # without the suffix ended pyrx-pvt in a traceback and pyrx-rtk with status 2
+    rov, base, nav = _small_run(tmp_path)
+    name, pack = ENVELOPES[envelope]
+    (tmp_path / "rover").mkdir()
+    (tmp_path / "base").mkdir()
+    rov_packed, base_packed = tmp_path / "rover" / name, tmp_path / "base" / name
+    rov_packed.write_bytes(pack(rov.read_bytes()))
+    base_packed.write_bytes(pack(base.read_bytes()))
+    rtk = [str(nav), "-v", "--base-xyz", *map(str, USUD)]
+    for run in (
+        lambda r, b: pvt_main([str(r), str(nav), "-v"]),
+        lambda r, b: rtk_main([str(r), str(b), *rtk]),
+    ):
+        assert run(rov, base) == 0
+        plain = capsys.readouterr()
+        assert run(rov_packed, base_packed) == 0
+        got = capsys.readouterr()
+        assert without_elapsed(got.out) == without_elapsed(plain.out) and got.err == plain.err
+
+
+def test_pvt_and_rtk_name_a_file_they_cannot_read(tmp_path, capsys):
+    obs, base, nav = _small_run(tmp_path)
+    missing, folder = tmp_path / "nope.obs", tmp_path / "folder.obs"
+    folder.mkdir()
+    cut, junk, crx = tmp_path / "cut.obs.gz", tmp_path / "junk.obs", tmp_path / "bad.crx"
+    cut.write_bytes(gzip.compress(obs.read_bytes())[:60])
+    junk.write_bytes(bytes(range(256)) * 4)
+    crx.write_text("3.0".ljust(20) + "COMPACT RINEX FORMAT".ljust(40) + "CRINEX VERS   / TYPE\nx\n")
+    rtk = ["--base-xyz", *map(str, USUD)]
+    for bad in (missing, folder, cut, junk, crx):
+        for run in (
+            lambda f: pvt_main([str(f), str(nav)]),
+            lambda f: rtk_main([str(f), str(base), str(nav), *rtk]),
+            lambda f: rtk_main([str(obs), str(f), str(nav), *rtk]),
+        ):
+            assert run(bad) == 2
+            err = capsys.readouterr().err
+            assert err.startswith(f"{bad}: ") and err.count("\n") == 1, err
+    for run in (
+        lambda: pvt_main([str(obs), str(tmp_path / "nope.nav")]),
+        lambda: rtk_main([str(obs), str(base), str(tmp_path / "nope.nav"), *rtk]),
+        lambda: rtk_main([str(obs), str(base), str(nav), "--nav-add", str(tmp_path / "nope.nav"), *rtk]),
+    ):
+        assert run() == 2
+        err = capsys.readouterr().err
+        assert err.startswith(f"{tmp_path / 'nope.nav'}: ") and err.count("\n") == 1, err

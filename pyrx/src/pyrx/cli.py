@@ -21,6 +21,7 @@ from pyrx.observables import joint_observables, l1_observables, prepare
 from pyrx.plots import plot_acquisition, plot_cn0, plot_tracking, write_track_log
 from pyrx.pvt import ELEVATION_MASK, WEIGHTS, solve
 from pyrx.rinex import (
+    observation_lines,
     read_rinex_header,
     read_rinex_nav,
     read_rinex_obs,
@@ -537,6 +538,22 @@ def _solution_line(sol) -> str:
     )
 
 
+def _refusal(e: Exception) -> str:
+    """The line for a file a reader refuses (a file outside the profile the readers
+    accept) or cannot open, which names the path."""
+    if isinstance(e, OSError) and e.filename is not None and e.strerror:
+        return f"{e.filename}: {e.strerror}"
+    return str(e)
+
+
+def _station_file(path, delta, signals, tlim):
+    """The antenna offset (`delta` when given, else the header's) and the epochs of one
+    observation file, from one expansion of it."""
+    lines = observation_lines(path)
+    delta = delta or read_rinex_header(path, lines).delta_enu
+    return delta, read_rinex_observations(path, signals, tlim, lines)
+
+
 def pvt_main(argv: list[str] | None = None) -> int:
     """Standalone position, clock and velocity per epoch from RINEX observation and navigation files."""
     p = argparse.ArgumentParser(prog="pyrx-pvt", description=pvt_main.__doc__)
@@ -553,13 +570,15 @@ def pvt_main(argv: list[str] | None = None) -> int:
     tlim = _time_limits(args.ts, args.te)
     t0 = time.perf_counter()
     try:
-        epochs = read_rinex_obs(args.obs, tlim)
+        lines = observation_lines(args.obs)  # header and epochs from one expansion
+        epochs = read_rinex_obs(args.obs, tlim, lines)
+        unit = signal_strength_unit(args.obs, lines)
+        del lines
         ephs, iono = read_rinex_nav(args.nav)
-    except ValueError as e:  # a file outside the profile the readers accept
-        print(e, file=sys.stderr)
+    except (ValueError, OSError) as e:
+        print(_refusal(e), file=sys.stderr)
         return 2
     weights = args.weights
-    unit = signal_strength_unit(args.obs)
     if weights == "cn0" and unit not in ("", "DBHZ"):  # the C/N0 term takes S1C as dB-Hz
         print(f"{args.obs}: SIGNAL STRENGTH UNIT {unit}, not DBHZ: rtklib weights", file=sys.stderr)
         weights = "rtklib"
@@ -668,13 +687,11 @@ def rtk_main(argv: list[str] | None = None) -> int:
     tlim = _time_limits(args.ts, args.te)
     t0 = time.perf_counter()
     try:
-        rover_delta = args.rover_delta or read_rinex_header(args.rover).delta_enu
-        base_delta = args.base_delta or read_rinex_header(args.base).delta_enu
-        rover = read_rinex_observations(args.rover, signals, tlim)
-        base = read_rinex_observations(args.base, signals, tlim)
+        rover_delta, rover = _station_file(args.rover, args.rover_delta, signals, tlim)
+        base_delta, base = _station_file(args.base, args.base_delta, signals, tlim)
         ephs, iono = _navigation([args.nav, *args.nav_add])
-    except ValueError as e:  # a file outside the profile the readers accept
-        print(e, file=sys.stderr)
+    except (ValueError, OSError) as e:
+        print(_refusal(e), file=sys.stderr)
         return 2
     for system, name in (("G", "GPS"), ("E", "Galileo")):
         if any(sig[0] == system for sig in signals) and not any(e.system == system for e in ephs):

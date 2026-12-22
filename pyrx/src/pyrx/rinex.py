@@ -212,48 +212,67 @@ def _three_numbers(text: str) -> np.ndarray:
     return np.array([float(v) if v.strip() else 0.0 for v in fields])
 
 
-def read_rinex_header(path) -> RinexHeader:
-    """Marker, approximate position, antenna offset and equipment of an observation file."""
+def observation_lines(path) -> list[str]:
+    """The text lines of an observation file, expanded from whatever holds it: plain text,
+    or what the `hatanaka` package expands (gzip, bzip2, zip, .Z and Hatanaka compression),
+    told by the file's content and not by its name.
+
+    The readers of this module take these lines as `lines` in place of expanding the file
+    again, so a header and a body can come from one expansion. A file that is there but
+    cannot be expanded, or is no text, raises ValueError with its name; one that cannot
+    be opened raises the OSError of the attempt.
+    """
+    import hatanaka
+
+    try:
+        text = hatanaka.decompress(Path(path))
+        return (text.decode() if isinstance(text, bytes) else text).splitlines()
+    except Exception as e:
+        if isinstance(e, OSError) and e.filename is not None:
+            raise  # missing, a directory, no permission: the error names the path
+        reason = "not text" if isinstance(e, UnicodeDecodeError) else str(e).strip()
+        raise ValueError(f"{path}: {reason.splitlines()[0] if reason else 'unreadable'}") from None
+
+
+def read_rinex_header(path, lines: list[str] | None = None) -> RinexHeader:
+    """Marker, approximate position, antenna offset and equipment of an observation file
+    (of its `lines` when the caller has them from `observation_lines`)."""
     marker = antenna = receiver = ""
     position, delta = np.zeros(3), np.zeros(3)
-    with _open_text(path) as f:
-        for line in f:
-            label = line[60:].strip()
-            if label == "END OF HEADER":
-                break
-            if label == "MARKER NAME":
-                marker = line[:60].strip()
-            elif label in ("APPROX POSITION XYZ", "ANTENNA: DELTA H/E/N"):
-                try:
-                    values = _three_numbers(line[:42])
-                except ValueError:
-                    raise ValueError(f"{path}: malformed {label} header record") from None
-                if label == "APPROX POSITION XYZ":
-                    position = values
-                else:
-                    delta = values[[1, 2, 0]]  # H, E, N in the file; (E, N, U) here
-            elif label == "ANT # / TYPE":
-                antenna = line[20:40].rstrip()
-            elif label == "REC # / TYPE / VERS":
-                receiver = line[20:40].rstrip()
+    for line in _header_lines(path, lines):
+        label = line[60:].strip()
+        if label == "MARKER NAME":
+            marker = line[:60].strip()
+        elif label in ("APPROX POSITION XYZ", "ANTENNA: DELTA H/E/N"):
+            try:
+                values = _three_numbers(line[:42])
+            except ValueError:
+                raise ValueError(f"{path}: malformed {label} header record") from None
+            if label == "APPROX POSITION XYZ":
+                position = values
+            else:
+                delta = values[[1, 2, 0]]  # H, E, N in the file; (E, N, U) here
+        elif label == "ANT # / TYPE":
+            antenna = line[20:40].rstrip()
+        elif label == "REC # / TYPE / VERS":
+            receiver = line[20:40].rstrip()
     return RinexHeader(marker, position, delta, antenna, receiver)
 
 
-def _header_lines(path) -> list[str]:
-    """The header of an observation file (plain, gzip or Hatanaka: its header is plain text)."""
-    lines = []
-    with _open_text(path) as f:
-        for line in f:
-            lines.append(line.rstrip("\n"))
-            if line[60:].strip() == "END OF HEADER":
-                break
-    return lines
+def _header_lines(path, lines: list[str] | None = None) -> list[str]:
+    """The header of an observation file, up to and with its END OF HEADER record."""
+    header = []
+    for line in observation_lines(path) if lines is None else lines:
+        header.append(line)
+        if line[60:].strip() == "END OF HEADER":
+            break
+    return header
 
 
-def signal_strength_unit(path) -> str:
+def signal_strength_unit(path, lines: list[str] | None = None) -> str:
     """The SIGNAL STRENGTH UNIT of an observation file's header (DBHZ for dB-Hz), empty when
     the file has no such record or a blank one."""
-    for line in _header_lines(path):
+    for line in _header_lines(path, lines):
         if line[60:].strip() == "SIGNAL STRENGTH UNIT":
             return line[:20].strip()
     return ""
@@ -359,12 +378,16 @@ def _epoch_line(line: str) -> bool:
 
 
 def read_rinex_observations(
-    path, signals: tuple[str, ...] = ("G1C",), tlim: tuple[datetime, datetime] | None = None
+    path,
+    signals: tuple[str, ...] = ("G1C",),
+    tlim: tuple[datetime, datetime] | None = None,
+    lines: list[str] | None = None,
 ) -> list[Observations]:
     """Every satellite by every requested signal, one `Observations` per epoch.
 
-    Parses the RINEX 3 text itself (after Hatanaka or gzip decompression) so the
-    loss-of-lock indicators come through. A blank or 0.0 field is a missing value.
+    Parses the RINEX 3 text itself (the file as `observation_lines` expands it, or the
+    `lines` the caller has from there) so the loss-of-lock indicators come through. A
+    blank or 0.0 field is a missing value.
     `tlim` bounds the epochs in GPS time, both ends included exactly (RTKLIB lets an
     epoch 25 ms outside in); a phase flagged as having lost lock (indicator bit 0) in
     an epoch before the first bound hands the bit to the earliest phase of its
@@ -398,10 +421,7 @@ def read_rinex_observations(
     took both from the header, and so is a second RINEX VERSION / TYPE record, in
     the header or in an event: the file is then two files in one.
     """
-    import hatanaka
-
-    text = hatanaka.decompress(Path(path))
-    lines = (text.decode() if isinstance(text, bytes) else text).splitlines()
+    lines = observation_lines(path) if lines is None else list(lines)
     while lines and not lines[-1].strip():
         lines.pop()
     declared: list[tuple[int, str]] = []
@@ -562,7 +582,9 @@ def _whole(rec: str) -> bool:
     return n % 16 >= 14 or rec[3 + 16 * (n // 16) :].strip() == ""
 
 
-def read_rinex_obs(path, tlim: tuple[datetime, datetime] | None = None) -> list[Epoch]:
+def read_rinex_obs(
+    path, tlim: tuple[datetime, datetime] | None = None, lines: list[str] | None = None
+) -> list[Epoch]:
     """GPS L1 C/A observations (C1C L1C D1C S1C) of a RINEX 3 observation file.
 
     The epochs of `read_rinex_observations`, with its input profile, its refusals and
@@ -571,7 +593,7 @@ def read_rinex_obs(path, tlim: tuple[datetime, datetime] | None = None) -> list[
     epoch without satellites dropped; a missing carrier phase, Doppler or C/N0 is
     `nan`. `tlim` bounds the epochs in GPS time.
     """
-    epochs = [to_epoch(obs) for obs in read_rinex_observations(path, ("G1C",), tlim)]
+    epochs = [to_epoch(obs) for obs in read_rinex_observations(path, ("G1C",), tlim, lines)]
     return [e for e in epochs if e.obs]
 
 
