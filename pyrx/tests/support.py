@@ -34,7 +34,8 @@ GOLDEN_DIR = Path(__file__).parent / "golden"
 
 
 def check_golden(name: str, text: str) -> None:
-    """Compare `text` with the golden file `tests/golden/<name>` byte for byte.
+    """Compare `text` with the golden file `tests/golden/<name>`, read as text: every
+    character counts, the file's line-ending convention does not.
 
     Set `PYRX_UPDATE_GOLDENS=1` to rewrite the file after a deliberate output change.
     """

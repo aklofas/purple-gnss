@@ -1,8 +1,8 @@
 """Register map of the FPGA receiver core, the bench's and the firmware's view of rx_core.v.
 
 Word addresses. The global block starts at 0, channel k at CH_BASE + k * CH_STRIDE. The
-bench checks rx_core.v's offsets against these constants name for name; the model itself
-does not use them.
+bench checks the offsets in rx_core.v and ch_slot.v against these constants name for name;
+the model itself does not use them.
 """
 
 ID_VALUE = 0x50474E53  # "PGNS"
@@ -39,20 +39,22 @@ PLAYBACK_CTRL = 0x0B
 PLAYBACK_LEN = 0x0C
 PB_DEPTH = 0x0D
 MEAS_SEQ = 0x0E  # measurement strobes since reset: read before and after the MEAS_* words
-LINK_STATUS = 0x0F  # 15:0 frames rejected by their header, 23:16 write overruns, 31:24 read underruns
+# 15:0 frames rejected by their header, 23:16 request overruns (a write word or a header
+# refused, a read's header included), 31:24 read underruns
+LINK_STATUS = 0x0F
 # what the build is
 CODE_LEN_MAX = 0x10  # chips of code memory per code: the largest CH_CODE_LEN
 N_SUMS = 0x11  # correlator sums per dump: 6, or 8 in a build with the data code
-CODE_EPOCHS = 0x12  # epochs per code period; a dump is CH_INTEG epochs
+CODE_EPOCHS = 0x12  # epochs per code period; a dump is CH_INTEG epochs, fewer after a restart
 # 31:4 the first seven hexadecimal digits of the commit an image was built from, bit 0 set
 # when the tree had uncommitted changes; 0 where no build script gave one
 BUILD_ID = 0x13
 N_INPUTS = 0x14  # sample inputs: 2
 # bit i set: input i carries complex samples of one bit per part; clear: real sign and magnitude
 INPUT_FMT = 0x15
-LINK_STATUS2 = 0x16  # 15:0 write frames whose last word did not land
+LINK_STATUS2 = 0x16  # 15:0 write frames whose header was taken and whose last word did not land
 # DUMP_ACK + k, write-only: clears slot k's pending bit if the word is the count of the dump in
-# its holding registers
+# its holding registers; a dump that arrives on the clock of the write stays pending
 DUMP_ACK = 0x40
 PB_ADDR0 = 0x100  # input 0's playback memory: the word index and the data word
 PB_DATA0 = 0x101
@@ -78,7 +80,7 @@ CH_BASE = 0x1000
 CH_STRIDE = 0x100
 N_SLOTS = 32  # channel slots of the map; a build has N_CHANNELS of them
 # bit0 enable; bit1 integration restart (write 1, reads 0); bits 3:2 the sample input, taken
-# from a write that finds the channel disabled
+# from a write that finds the channel disabled and names input 0 or 1 (2 and 3 leave it)
 CH_CTRL = 0x00
 CH_START_SAMPLE_LO = 0x01  # global sample count of the first sample accepted after the enable
 CH_START_SAMPLE_HI = 0x02
@@ -92,7 +94,7 @@ CODE_WR_ADDR = 0x09  # word index in a code; CODE_WR_DATA_CODE selects the data 
 CODE_WR_DATA = 0x0A
 DUMP_CNT = 0x0B  # dumps so far
 DUMP_MISSED = 0x0C
-CH_INTEG = 0x0D  # epochs per dump, 1 to 20
+CH_INTEG = 0x0D  # epochs per dump, 1 to 20 (a restart ends a dump early)
 CODE_STEP_HI = 0x0E  # bits 33:32 of the code step, staged until the CODE_STEP write
 DUMP_HEAD = 0x0F  # DUMP_CNT again, right before the sums
 IE = 0x10
@@ -181,9 +183,9 @@ def ch(k: int, offset: int) -> int:
 
 
 # SPI command byte: bit 7 write, bit 6 auto-increment, bit 5 data on four lanes, bits 4:0 a
-# fixed signature that a frame shifted by one or two clocks does not carry, and neither does
-# a command of the frame before `VERSION_CHECKED_FRAMES` (its signature was 10110), as sent
-# or shifted
+# fixed signature that a frame shifted by one, two or three clocks does not carry, and
+# neither does a command of the frame before `VERSION_CHECKED_FRAMES` (its signature was
+# 10110), as sent or shifted by one or two
 CMD_SIGNATURE = 0b00001
 CMD_SIGNATURE_MASK = 0x1F
 CMD_READ = CMD_SIGNATURE

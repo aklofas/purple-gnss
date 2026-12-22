@@ -1,7 +1,8 @@
 """The tracking loop closed around the RTL through SPI, as the MCU will close it.
 
 Three seconds of the recording stream into rx_spi's live sample pins; after every dump the
-bench reads the six sums over SPI, runs the tracker and writes the next step words. The RTL's
+bench reads the build's sums over SPI (eight here, of which the C/A tracker uses six), runs
+the tracker and writes the next step words. The RTL's
 dumps must equal a model run fed the same samples and the same step schedule, and the loop
 must track like pyrx (`fpgamodel.loop.compare_with_pyrx`).
 
@@ -215,7 +216,7 @@ async def closed_loop_rtl_pilot(dut):
     first_steps = tracker.steps()
     step_hi = first_steps[1] >> 32  # staged once: the loop moves the code step's low word only
     pilot, data = code_bits(spec.code(prn)), code_bits(spec.data_code(prn))
-    await spi.write(R.INPUT_FMT, 0b10)  # input 1 complex; input 0, without a stream, reads 0
+    await spi.write(R.INPUT_FMT, 0b10)  # input 1 complex; input 0 has no stream and no channel
     await program_channel(
         spi, 0, pilot, first_steps, data_words=data, phase=(carr_phase, frac, chip_q), input=1
     )

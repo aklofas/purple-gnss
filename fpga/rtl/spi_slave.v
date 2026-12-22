@@ -15,10 +15,11 @@
 // received them and the words as it sent them, high byte first) and a closing byte, the
 // complement of the CRC's low byte as sent. The slave drives lane 1, or all four, only
 // while it sends read data and this tail. A write's words are followed by the same CRC-16
-// from the master, over the header and the words. The words before the last go to the bus
-// as they arrive; the last is held back and goes on the clock edge that brings the last
-// bit of a matching CRC-16, or not at all. After a write's CRC-16 or a read's closing byte
-// the slave ignores SCK until the frame ends.
+// from the master, over the header and the words. The words before the last are queued
+// for the bus as they arrive; the last is held back and is queued on the clock edge that
+// brings the last bit of a matching CRC-16, or not at all. The fabric side writes the
+// queued words in order, each a few of its clocks after its SCK edge. After a write's
+// CRC-16 or a read's closing byte the slave ignores SCK until the frame ends.
 //
 // The frame logic runs on SCK itself (inputs taken on the rising edge, outputs changed on
 // the falling edge). A frame ends, and a partial word is dropped, when CS has stayed high
@@ -31,7 +32,9 @@
 // address, then each write word; the fabric side issues the writes in order. For a read
 // the fabric side fetches the word at the address as soon as the request arrives and the
 // frame's other words as the response FIFO has room, the address advancing per word in
-// auto-increment mode: the words the header announced and none past them. A read that the
+// auto-increment mode: never a word past the ones the header announced, and all of them
+// when the master takes each in time (after an underrun, or once the frame is cut short,
+// no word is taken from the FIFO, and the fetching stops when it is full). A read that the
 // master cuts short or discards has fetched all the same: nothing on the bus may react to
 // a read.
 //
@@ -73,7 +76,8 @@
 // two reads can be compared for as long as the core runs; clr zeroes them. An overrun
 // is any request refused, a read's command and address included; an underrun is a response
 // FIFO found empty when a word of the frame is taken, which happens at the last bit of the
-// word before it (the last dummy clock for the first). An event still crossing from the SCK
+// word before it (the last dummy clock for the first), or a response found waiting when a
+// read's header ends (the answer to an earlier frame). An event still crossing from the SCK
 // domain when clr comes counts after it. rst resets
 // both clock domains and must not come while a frame is in flight: frames during it are
 // ignored without a count, and one under way when it ends is parsed from where it stands.

@@ -2242,8 +2242,9 @@ async def a_dump_on_the_clock_of_an_ack_wins(dut):
 @cocotb.test()
 async def ack_burst_serves_many_slots_and_spares_the_ones_not_read(dut):
     # one write burst over all 32 acknowledgment words, in a build of three channels: the
-    # slots read get their counts, the slot not read gets the count acknowledged last (0,
-    # none yet) and keeps its dump, and the words of slots the build lacks land nowhere
+    # slots served get their counts; slot 1, whose count the bench has read too, stands
+    # for one not served: it gets the count acknowledged last (0, none yet) and keeps its
+    # dump. The words of slots the build lacks land nowhere
     bus = await start(dut)
     assert await bus.read(R.N_CHANNELS) == 3
     await play_fast(bus, [0, 1, 2], random_words(107), 2, seed=108)
@@ -2267,7 +2268,7 @@ async def ack_burst_serves_many_slots_and_spares_the_ones_not_read(dut):
 
 @cocotb.test()
 async def dump_tail_follows_the_count_past_255(dut):
-    # a code of four chips at the fast step dumps every eight samples
+    # a code of four chips at the fast step dumps every seven or eight samples
     bus = await start(dut)
     words, data, codes = random_words(111), data_words_of(dut, 0), random_samples(2400, seed=112)
     await program_channel(
@@ -2433,7 +2434,9 @@ async def play_again(bus, codes) -> list:
 
 @cocotb.test()
 async def restart_written_with_a_disable_and_with_an_enable(dut):
-    # two periods per dump, four runs that each end inside a period with one period counted.
+    # two periods per dump, four runs of nearly three and a half periods, the code phase
+    # running on from one to the next: each ends inside a period, the first two with one
+    # whole period counted toward the next dump.
     # Between them: a disable, then an enable with the restart; the restart with a disable,
     # then a plain enable; and the restart on the running channel, which waits for the
     # period's end. The first two zero sums and count at once. The second names an input

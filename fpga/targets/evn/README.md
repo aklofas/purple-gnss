@@ -291,7 +291,9 @@ is Python on `pyrx` and `fpgamodel`.
    `sample` field is not compared).
    In `fpga/tb/cocotb_spi.py`, `board_sequence_over_spi` is this sequence in simulation on
    one lane with synthetic samples, `board_sequence_over_spi_quad` the same on four lanes and
-   `board_sequence_over_spi_recording` on one lane with the recording. At the end
+   `board_sequence_over_spi_recording` on one lane with the recording, each on the
+   default build of one channel, whose dumps hold eight sums, and on the six-sum build
+   of this step. At the end
    `LINK_STATUS` and `LINK_STATUS2` must still read 0.
 
 The default build (`./build.sh`, `build/n1/top.bit`) takes the same steps for a pilot
