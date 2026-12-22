@@ -310,7 +310,7 @@ Global block at `0x0000`:
 | 0x06 | `DUMP_PENDING` | R | bit k = channel k holds a dump that has not been acknowledged (`DUMP_ACK[k]`) |
 | 0x08 | `MEAS_TRIG` | W | write 1: measurement strobe on the next valid sample after the write; a write on the clock of a periodic strobe gets its own strobe one valid sample later |
 | 0x09 | `MEAS_PERIOD` | RW | valid samples between periodic strobes, counted from the write: `MEAS_PERIOD` valid samples pass after it without a periodic strobe and the next one is latched (its `MEAS_SAMPLE` is the sample count after the write plus `MEAS_PERIOD`); 0 = off |
-| 0x0A | `N_CHANNELS` | R | channels in this build, 1 to 32 (the core's `N_CHANNELS` parameter): 1 and 10 in the EVN images of [Boards](#boards) |
+| 0x0A | `N_CHANNELS` | R | channels in this build, 1 to 32 (the core's `N_CHANNELS` parameter): 1, 10, 11 or 12 in the EVN builds of [Boards](#boards) |
 | 0x0B | `PLAYBACK_CTRL` | W | bit0 start, one-shot from sample 0 of both playback RAMs |
 | 0x0C | `PLAYBACK_LEN` | RW | samples to play; a run plays at most `PB_DEPTH` of them, and the register reads back what was written, not the clamped length. 0 is done at once, and 0 is its reset value |
 | 0x0D | `PB_DEPTH` | R | size of each playback RAM in samples |
@@ -437,7 +437,8 @@ was read. The `DUMP_ACK` words are contiguous, and on the register bus one burst
 acknowledge many channels, but over the SPI a burst is not safe: its words before the last
 go to the bus as they arrive, before the frame's CRC-16 is checked ([Writes](#writes)). A
 word for a channel that was not read, sent as the count acknowledged last there, is one bit
-error away from the count of the dump that waits there unread, and that error clears the
+error away from the count of the dump that waits there unread whenever the count sent is
+even, and that error clears the
 dump's bit although the frame fails; repeating the frame does not bring the dump back. The
 one word of a one-word frame is the frame's last, and lands only with a matching CRC-16.
 
@@ -655,7 +656,7 @@ slave sends zeros from that word on and then a CRC-16 with every bit inverted, s
 discards the frame without having to read a counter. The closing byte, the complement of
 the low byte sent, is then the low byte of the right CRC. The mark is as strong as the
 checks it turns around: no single wrong bit lets a marked reply pass the master's two
-checks, two in the right places do.
+checks, two in the right places do in a read of six words or more.
 
 The closing byte is there for the read that nobody answers. After a header the slave
 rejected, in a frame it ignores, or from an FPGA that is not configured or is held in
@@ -720,7 +721,7 @@ What the same write does when it is sent again, for every register a master writ
 
 | Register | The same write again |
 |---|---|
-| `CTRL` | bits 0 and 2 are levels: no effect. Bit 1 resets again, and what was written since the first reset is gone. Write it as a one-word frame: as a word inside a burst it acts before the frame's check, and it zeroes the counts that would report the frame |
+| `CTRL` | bits 0 and 2 are levels: no effect. Bit 1 resets again, and what was written since the first reset is gone. Write it as a one-word frame: as a word inside a burst it acts before the frame's check, it zeroes the counts of the frames before it, and when the frame ends right after it, it can zero the count of its own frame too |
 | `INPUT_FMT`, `EVT_CTRL`, `PLAYBACK_LEN`, `SPACING_Q`, `CH_INTEG` | levels: no effect |
 | `MEAS_TRIG` | a second strobe, on a later sample |
 | `MEAS_PERIOD` | starts the count to the next strobe again, also with the value it already holds: every later strobe moves |
@@ -789,7 +790,7 @@ five fabric clocks and two SCK clocks, so six SCK periods must exceed five fabri
 periods plus the routing and setup of the two crossings (about 3 ns in the EVN builds):
 f_SCK < 6 / (5 / f_fabric + 3 ns). The rated SCK of 25 MHz is inside that for a fabric clock
 of 21.1 MHz or more, and well inside it on the EVN (34.9 MHz at the slowest: 240 ns against
-144 ns). A board that runs the fabric at 19.2 MHz is bound to 22.7 MHz, and one at 38.4 MHz
+146 ns). A board that runs the fabric at 19.2 MHz is bound to 22.7 MHz, and one at 38.4 MHz
 to 45 MHz by this rule; in simulation the first word was in time at each of 150 random phases for
 SCK up to 1.1 times the fabric clock, and at 40 MHz against 34.9 MHz every word of a long burst was
 right. A read that outruns its data returns zeros from the missing word on, then the
