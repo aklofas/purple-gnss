@@ -288,7 +288,7 @@ Channel k at `0x1000 + k·0x100` (up to 32 channels):
 | Offset | Name | Access | Notes |
 |---|---|---|---|
 | 0x00 | `CH_CTRL` | RW | bit0 enable; bit1 `INTEG_RESTART`: write 1 to start the channel's integration again (below the table), reads 0; bits 3:2 the sample input the channel takes, 0 or 1 (reset 0). The input is taken from a write that finds the channel disabled, so the write that enables a channel can name its input; a write to an enabled channel, the one that disables it included, leaves the input as it is, and so does a 2 or a 3, whose enable and restart bits are taken all the same |
-| 0x01, 0x02 | `CH_START_SAMPLE_LO/HI` | R | the 48-bit sample count of the first sample the channel accepted after its latest enable (the n0 of the carrier-phase formula below). 0 after a reset; a disabled channel keeps its last value, and so does an enabled one until it accepts its first sample |
+| 0x01, 0x02 | `CH_START_SAMPLE_LO/HI` | R | the 48-bit sample count of the first sample the channel accepted after its latest enable (the sample its NCOs run from; the carrier phase of [Measurement reads](#measurement-reads) does not need it). 0 after a reset; a disabled channel keeps its last value, and so does an enabled one until it accepts its first sample |
 | 0x03 | `CARR_STEP` | W | carrier NCO step, cycles per sample × 2^32; staged until `CODE_STEP` is written |
 | 0x04 | `CODE_STEP` | W | bits 31:0 of the code NCO step, chips per sample × 2^34; its write commits `CARR_STEP`, `CODE_STEP_HI` and itself together, and they take effect at the end of the code period, or at once while disabled and in the seven clocks after the enable is written |
 | 0x05 | `CARR_PHASE` | W | carrier NCO phase; written only while disabled |
@@ -389,20 +389,45 @@ phases of different channels are comparable to the sample. A periodic strobe can
 the six words are being read, so read `MEAS_SEQ` before and after them and read again when it
 changed; for pseudoranges, which pair several channels on one strobe, put the one check around
 the whole set of channel reads. A disabled channel, or one still in the eight clocks after its enable, latches its
-frozen state on every strobe. The carrier NCO advances only on the samples a channel accepts,
-so the latched `MEAS_CARR_PHASE` is the phase loaded at enable plus f_IF × (accepted samples)
-/ f_sample plus the Doppler integral, all modulo one cycle. The Doppler integral an observable
-needs is that value less the loaded phase less f_IF × (`MEAS_SAMPLE` − n0) / f_sample, modulo
-one cycle, with n0 the channel's first accepted sample, which `CH_START_SAMPLE` reports (0 for a
-channel enabled before the first valid sample). That holds for a channel whose phase words
-were written before the enable: a disabled channel keeps its NCO phases, so one enabled again
-without them starts from where it stopped while `CH_START_SAMPLE` takes a new value, and the
-"phase loaded" of the formula is then not what the NCO started from. Write the three phase
-words before every enable. Referenced that way, every channel shares
-pyrx's origin, the IF phase at sample 0, with no per-channel start phase to load. `fpgamodel.channel.Channel.measurement`
-returns the first four of those numbers for the model; its `sample`, like `Dump.sample`, is the
-channel's own count of the samples it processed while enabled, which equals `MEAS_SAMPLE` only
-for a channel whose enable was in effect before the first valid sample and never dropped since.
+frozen state on every strobe.
+
+The carrier NCO advances only on the samples a channel accepts: from the phase it holds at its
+first accepted sample (`CH_START_SAMPLE`) it adds its step word at every sample, modulo one
+cycle, and `MEAS_CARR_PHASE` is that sum at the latched sample. While the loop is locked the
+sum is the phase of the received carrier at that sample, whatever phase the channel was loaded
+with and whenever it was enabled: the loop has steered both out (on a signal with data bits
+it holds that phase or the one half a cycle from it, until the data's polarity says which).
+The carrier phase an observable needs is
+
+    MEAS_CARR_PHASE / 2^32 − f_IF × MEAS_SAMPLE / f_sample      (cycles, modulo one)
+
+with neither the loaded phase nor the start sample in it. It is the integral of the Doppler
+from sample 0 plus the carrier's phase there, so every channel of a band has one origin, the
+IF's phase at sample 0 (`pyrx`'s origin too), wherever it started, and the differences between
+satellites keep their integers. A phase that subtracts the loaded phase and counts the samples
+from the channel's own start keeps f_IF × (start sample) / f_sample less the loaded phase, a
+different fraction of a cycle in every channel.
+
+f_IF is the band's carrier frequency less the local oscillator's, signed as in the step word
+([Sample encoding and channel arithmetic](#sample-encoding-and-channel-arithmetic): negative
+for an oscillator above the band), and it is that nominal frequency exactly, not the frequency
+of a step word. An NCO runs at a multiple of f_sample / 2^32 (0.009 Hz at 38.4 MHz), and the
+word nearest an IF of 6.18 MHz is 0.0018 Hz low. The loop makes up for that as for any other
+frequency error, so the latched phase follows the carrier, and a rounded IF in the formula
+would put a ramp of 154 cycles a day into every phase of the band. f_IF / f_sample is a ratio
+of two integers (103 / 640 for 6.18 MHz at 38.4 MHz): reduce `MEAS_SAMPLE` modulo the
+denominator first and the term is exact for any run, where a product in floating point loses
+the fraction as the count grows (single precision within a second). Only a latch predicted
+from the words written, as the benches compare the core with the model, is the loaded phase
+plus the step words over the samples from `CH_START_SAMPLE` on.
+
+A disabled channel keeps its NCO phases, so one enabled again without the three phase words
+starts from where it stopped: write them before every enable, for the code phase's sake.
+
+`fpgamodel.channel.Channel.measurement` returns the latch's first four words for the model;
+its `sample`, like `Dump.sample`, is the channel's own count of the samples it processed
+while enabled, which equals `MEAS_SAMPLE` only for a channel whose enable was in effect
+before the first valid sample and never dropped since.
 
 ### Event stamp
 

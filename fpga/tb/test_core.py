@@ -76,6 +76,7 @@ CASES = [
     "ch_start_sample_relatches_on_each_enable",
     "code_step_hi_commits_with_the_code_step_write",
     "collectors_return_the_dump_and_the_latch_of_the_last_sample",
+    "channels_started_apart_on_one_signal_latch_one_carrier_phase",
     "restart_leaves_an_unread_dump_and_its_pending_bit",
     "spacing_q_written_over_the_bus_moves_the_early_and_late_taps",
     "read_only_words_take_no_write",
