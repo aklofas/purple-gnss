@@ -2141,6 +2141,28 @@ async def a_dump_between_the_burst_and_the_ack_stays_pending_and_is_read_next(du
 
 
 @cocotb.test()
+async def dumps_lost_between_two_read_are_the_step_of_the_count_less_one(dut):
+    # dump 1 is read and acknowledged, dumps 2 and 3 land unread and dump 4 is read: the
+    # count has stepped by three and two dumps are gone, the two DUMP_MISSED counted
+    bus = await start(dut)
+    words, codes = random_words(185), random_samples(4 * PERIOD + 100, seed=186)
+    await set_up_fast_channel(bus, 0, words)
+    await load_playback(bus, codes)
+    await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK)
+    await start_playback(bus, len(codes))
+    await until_sample(dut, PERIOD + 100)
+    first = await read_dump(bus, 0)
+    assert first.epoch == 1 and await bus.read(R.DUMP_PENDING) == 0
+    await until_sample(dut, len(codes))
+    await ClockCycles(dut.clk, 8)
+    last = await read_dump(bus, 0)
+    expected = fast_model(dut, words).run(codes)
+    assert_dumps_equal([first, last], [expected[0], expected[3]], ignore_sample=True)
+    assert last.epoch - first.epoch == 3
+    assert await bus.read(R.ch(0, R.DUMP_MISSED)) == last.epoch - first.epoch - 1 == 2
+
+
+@cocotb.test()
 async def ack_of_the_last_dump_around_the_landing_of_the_next_leaves_it_pending(dut):
     # the acknowledgment of dump n written at every clock around the landing of dump n + 1.
     # Before it, the bit clears and the new dump sets it again; from the clock of the landing
@@ -2578,6 +2600,46 @@ async def long_integration_starts_on_a_chosen_period_by_restart(dut):
     assert [round(d.sample / PERIOD) for d in expected] == [3, 23, 43]
     assert_dumps_equal(dumps, expected, ignore_sample=True)
     assert await bus.read(R.ch(0, R.DUMP_MISSED)) == 0
+
+
+@cocotb.test()
+async def restart_two_clocks_before_a_periods_last_sample_still_ends_that_period(dut):
+    # a restart on a running channel, written at every clock near the end of a code period.
+    # A write the bus carries two clocks or more before the clock that takes the period's
+    # last sample ends the integration with that period; one clock before it, or on it, the
+    # write ends the integration with the next period
+    bus = await start(dut)
+    offsets = range(1, 9)
+    codes = random_samples((4 * len(offsets) + 4) * PERIOD, seed=188)
+    ends = [d.sample for d in fast_model(dut, random_words(187)).run(codes)]
+    await set_up_fast_channel(bus, 0, random_words(187), integ=20)
+    await bus.write(R.CTRL, R.CTRL_ENABLE)
+    cocotb.start_soon(feed_pins(dut, codes))
+    ch = dut.g[0].slot.ch
+    outcomes = {}
+    for n, offset in enumerate(offsets):
+        period = 4 * n + 2  # the second period or a later one of an integration of 20
+        await until_sample(dut, ends[period - 1] - 1 - offset)
+        dut.bus_addr.value = R.ch(0, R.CH_CTRL)
+        dut.bus_wdata.value = R.ch_ctrl(True, 0, True)
+        dut.bus_we.value = 1
+        lead = None  # clocks from the one that takes the write to the one that takes the sample
+        for clock in range(12):
+            await RisingEdge(dut.clk)  # the values read below are the ones this edge saw
+            dut.bus_we.value = 0
+            if int(ch.wrap.value) and int(ch.v0.value):
+                lead = clock
+                break
+        assert lead is not None, offset
+        await ClockCycles(dut.clk, 20)
+        ended_it = await bus.read(R.ch(0, R.DUMP_CNT)) == n + 1
+        await until_sample(dut, ends[period] + 20)
+        # this period's end or the next one's: one dump either way
+        assert await bus.read(R.ch(0, R.DUMP_CNT)) == n + 1, offset
+        assert outcomes.setdefault(lead, ended_it) == ended_it, (lead, outcomes)
+    assert {0, 1, 2, 3} <= set(outcomes), outcomes
+    assert all(ended_it == (lead >= 2) for lead, ended_it in outcomes.items()), outcomes
+    dut._log.info(f"restart leads and whether the period ended: {sorted(outcomes.items())}")
 
 
 # ---- the L1 recording and the L5 band recording through one image ------------------------
