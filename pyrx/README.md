@@ -1121,7 +1121,11 @@ ones there, which the geometry needs, so they are weighted down and not left out
 chi-square test uses the same variances, so it tolerates a larger residual on a weak
 satellite. Velocity and clock drift then come
 from an unweighted least-squares fit of the Dopplers of the satellites used, when
-at least four have one.
+at least four have one and they determine all four unknowns. The range rate fitted
+is the time derivative of the range used for the position, its Earth-rotation term
+included. RTKLIB 2.4.3 b34 carries that term with the opposite sign, which is not
+the derivative of its own range: the two differ by up to 2 mm/s in a satellite's
+range rate and by several millimeters per second in the velocity.
 
 The reference tests check the broadcast satellite positions and clocks against the
 IGS final orbit over a day (within 6 m and 20 ns at every 15 min epoch of every

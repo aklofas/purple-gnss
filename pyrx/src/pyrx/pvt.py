@@ -135,8 +135,11 @@ def _position(epoch, sats, iono, mask, x, by_cn0):
 def _velocity(x, used):
     """Doppler solution over the satellites of the position solution.
 
-    None with fewer than four Dopplers or when the iteration does not converge. A
-    Doppler of exactly zero is a missing value (RINEX writes one as 0.000).
+    None with fewer than four Dopplers, when they do not determine all four unknowns or
+    when the iteration does not converge. A Doppler of exactly zero is a missing value
+    (RINEX writes one as 0.000). The modeled rate is the time derivative of the range
+    `geometric_range` gives, its Earth-rotation term included; RTKLIB 2.4.3 b34 has that
+    term with the other sign (up to 2 mm/s in a range rate).
     """
     sats = [(o, s, e) for o, _, s, e in used if isfinite(o.doppler) and o.doppler != 0.0]
     if len(sats) < 4:
@@ -146,14 +149,16 @@ def _velocity(x, used):
         rows, res = [], []
         for o, s, e in sats:
             rate = e @ (s.velocity - xv[:3]) + OMEGA_E / C_LIGHT * (
-                s.velocity[1] * x[0]
-                + s.position[1] * xv[0]
-                - s.velocity[0] * x[1]
-                - s.position[0] * xv[1]
+                s.velocity[0] * x[1]
+                + s.position[0] * xv[1]
+                - s.velocity[1] * x[0]
+                - s.position[1] * xv[0]
             )
             res.append(-LAMBDA_L1 * o.doppler - (rate + xv[3] - C_LIGHT * s.clock_drift))
             rows.append([-e[0], -e[1], -e[2], 1.0])
-        dx = np.linalg.lstsq(np.array(rows), np.array(res), rcond=None)[0]
+        dx, _, rank, _ = np.linalg.lstsq(np.array(rows), np.array(res), rcond=None)
+        if rank < 4:  # the least-norm answer of a deficient set is not a velocity
+            return None
         xv = xv + dx
         if np.linalg.norm(dx) < _CONVERGED_VEL:
             return xv
