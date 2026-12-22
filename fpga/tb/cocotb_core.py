@@ -969,9 +969,13 @@ async def code_step_hi_commits_with_the_code_step_write(dut):
     await start_playback(bus, len(codes))
     dumps = []
     budget = 40 * len(codes)
-    while not (await bus.read(R.STATUS) & R.STATUS_PB_DONE and not await bus.read(R.DUMP_PENDING)):
+    while True:
         assert budget > 0
         budget -= 20
+        if await bus.read(R.STATUS) & R.STATUS_PB_DONE and not await bus.read(R.DUMP_PENDING):
+            await ClockCycles(dut.clk, 8)  # a dump from the last sample is still in the pipeline
+            if not await bus.read(R.DUMP_PENDING):
+                break
         if await bus.read(R.DUMP_PENDING) & 1:
             before = len(dumps)
             dumps.extend(await read_dumps_now(bus, 0))
@@ -1775,11 +1779,45 @@ async def collect_dumps_and_latches(bus, n_channels: int) -> tuple[list, list]:
                 latches[k].append(await read_measurement(bus, k))
             assert await bus.read(R.MEAS_SEQ) == now
             seq = now
-        done = await bus.read(R.STATUS) & R.STATUS_PB_DONE
-        if done and not pending and not await bus.read(R.DUMP_PENDING):
-            return dumps, latches
-        await ClockCycles(bus.dut.clk, 10)
+        if await bus.read(R.STATUS) & R.STATUS_PB_DONE and not pending:
+            # the dump and the strobe of the last sample are still in the pipeline
+            await ClockCycles(bus.dut.clk, 8)
+            if not await bus.read(R.DUMP_PENDING) and await bus.read(R.MEAS_SEQ) == seq:
+                return dumps, latches
+        else:
+            await ClockCycles(bus.dut.clk, 10)
     raise AssertionError("playback not done and served")
+
+
+@cocotb.test()
+async def collectors_return_the_dump_and_the_latch_of_the_last_sample(dut):
+    # a stream that ends on the last sample of a code period, with a strobe on that sample:
+    # playback is done three clocks before the dump is pending, and a poll in between finds
+    # playback done and nothing to read. With the first poll at each of 24 clock phases,
+    # both collectors return every dump, and the one that reads the latches the latch
+    bus = await start(dut)
+    words = random_words(5)
+    n = fast_model(dut, words).run(random_samples(4 * PERIOD, 6))[2].sample  # the third wrap
+    codes = random_samples(4 * PERIOD, 6)[:n]
+    expected, latched = run_with_latches(fast_model(dut, words), codes, [n - 1])
+    assert len(expected) == 3
+    for delay in range(24):
+        for with_latches in (False, True):
+            await bus.write(R.CTRL, R.CTRL_RESET)
+            await ClockCycles(dut.clk, 4)
+            await load_playback(bus, codes)
+            await set_up_fast_channel(bus, 0, words)
+            await bus.write(R.MEAS_PERIOD, n - 1)
+            await bus.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK)
+            await start_playback(bus, n)
+            await ClockCycles(dut.clk, delay)
+            if with_latches:
+                dumps, latches = await collect_dumps_and_latches(bus, 1)
+                assert latches[0] == latched, delay
+            else:
+                dumps = await collect_dumps(bus, 1)
+            assert len(dumps[0]) == 3, (delay, with_latches)
+            assert_dumps_equal(dumps[0], expected, ignore_sample=True)
 
 
 async def track_on_inputs(dut, setups, streams, fmt: int, period: int) -> None:
