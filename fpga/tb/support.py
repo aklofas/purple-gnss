@@ -631,10 +631,14 @@ class SpiMaster:
         self.dut.spi_cs_n.value = 0
         await Timer(self.half_ns, unit="ns")
 
-    async def end(self) -> None:
-        """Raise chip select and keep it high for the master's frame spacing."""
+    async def end(self, hold_ps: int | None = None) -> None:
+        """Raise chip select, half an SCK period after the last falling edge of SCK or
+        `hold_ps` after it, and keep it high for the master's frame spacing."""
         self._open = False
-        await Timer(self.half_ns, unit="ns")
+        if hold_ps is None:
+            await Timer(self.half_ns, unit="ns")
+        else:
+            await Timer(hold_ps, unit="ps")
         self.dut.spi_cs_n.value = 1
         self.dut.spi_io_i.value = 0
         await Timer(10, unit="ps")
@@ -715,6 +719,16 @@ class SpiMaster:
     async def read(self, addr: int) -> int:
         return (await self.read_words(addr, 1))[0]
 
+    async def read_clocks(self, n: int, clocks: int, quad: bool) -> None:
+        """`clocks` more clocks of a read of `n` words whose header is out, sampled by
+        nobody: the slave must be on its lanes from the eighth on, through the words, the
+        CRC-16 and the closing byte, and off them before and after."""
+        per_word = 8 if quad else 32
+        answered = range(8, 8 + n * per_word + 3 * per_word // 4)
+        lanes = 0b1111 if quad else 0b0010
+        for clock in range(clocks):
+            await self.clock(driven=lanes if clock in answered else 0)
+
     # ---- malformed transactions ----
     async def abort_mid_word(self, addr: int, data: int) -> None:
         """A write cut short by CS after two data bytes."""
@@ -739,6 +753,14 @@ class SpiMaster:
         await self.transfer(b"", end=False)
         await self.clock(0)
         await self.transfer(*self.write_frame(addr, [data], increment=False, quad=False))
+
+    async def raw_clocks(self, lanes) -> None:
+        """One chip-select assertion of clocks with these levels on the four lanes, one entry
+        a clock, the slave expected to drive nothing."""
+        await self._begin(None)
+        for value in lanes:
+            await self.clock(value)
+        await self.end()
 
     async def raw_frame(self, data: bytes) -> None:
         """Bytes on lane 0 in one chip-select assertion, the slave expected to drive nothing."""

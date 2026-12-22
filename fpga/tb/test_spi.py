@@ -7,6 +7,8 @@ BOARD_SEQUENCES = [
     "board_sequence_over_spi",
     "board_sequence_over_spi_quad",
     pytest.param("board_sequence_over_spi_recording", marks=needs_captures),
+    "board_sequence_on_a_damaged_link_loses_no_dump",
+    "board_sequence_on_a_damaged_link_loses_no_dump_quad",
 ]
 
 CASES = [
@@ -39,6 +41,11 @@ CASES = [
     "write_cut_short_is_counted_at_the_next_header_too",
     "step_update_lands_whole_or_not_at_all",
     "good_write_is_never_counted_at_any_phase",
+    "write_with_one_clock_more_or_fewer_does_what_its_clocks_say",
+    "slipped_write_whose_checks_still_pass_is_written",
+    "burst_that_gained_a_clock_is_repaired_from_its_index",
+    "read_with_one_clock_more_or_fewer_is_never_taken_wrong",
+    "readiness_reads_through_a_hard_reset_are_answered_right_or_not_at_all",
     "long_frames_are_counted_and_addressed_to_their_end",
     "write_ended_inside_its_header_moves_no_counter",
     "clocks_after_a_write_change_nothing",

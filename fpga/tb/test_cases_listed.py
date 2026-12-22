@@ -75,9 +75,10 @@ def test_the_builds_and_their_parameters_are_the_listed_ones(bench):
 
 
 def test_the_board_sequences_run_on_the_six_sum_build_too():
-    # the board guide's C/A sequence, on one lane, on four and on the recording
+    # the board guide's C/A sequence, on one lane, on four and on the recording, and on a
+    # link that damages frames, on one lane and on four
     sequences = {name for name in cocotb_cases(TB / "cocotb_spi.py") if name.startswith("board_sequence")}
-    assert len(sequences) == 3
+    assert len(sequences) == 5
     for build in ("n1", "small"):
         cases = {case_name(case) for case in scheduled_builds("spi")[build][2]}
         assert sequences <= cases, build
