@@ -122,6 +122,7 @@ async def closed_loop_rtl(dut):
     assert len(dumps) >= 2990
     assert await spi.read(R.ch(0, R.DUMP_MISSED)) == 0
     assert await spi.read(R.LINK_STATUS) == 0  # no frame rejected, overrun or underrun
+    assert await spi.read(R.LINK_STATUS2) == 0  # and every write frame landed whole
 
     # the same samples and step schedule through the model: bit-exact closed loop
     m = Channel(code_bits(gps_ca(best.prn)), code_len=CA_LEN, data_bits=data)
@@ -232,6 +233,7 @@ async def closed_loop_rtl_pilot(dut):
     assert len(dumps) >= round(PILOT_DURATION * 1e3) - 1
     assert await spi.read(R.ch(0, R.DUMP_MISSED)) == 0
     assert await spi.read(R.LINK_STATUS) == 0  # no frame rejected, overrun or underrun
+    assert await spi.read(R.LINK_STATUS2) == 0  # and every write frame landed whole
 
     # the same samples and step schedule through the model, and its dumps through a second
     # tracker: the closed loop is bit-exact, the eight sums of every dump and the Doppler
@@ -412,6 +414,7 @@ async def common_latch_rtl(dut):
     for k in (0, 1):
         assert await spi.read(R.ch(k, R.DUMP_MISSED)) == 0
     assert await spi.read(R.LINK_STATUS) == 0  # no frame rejected, overrun or underrun
+    assert await spi.read(R.LINK_STATUS2) == 0  # and every write frame landed whole
     strobes = [m.sample for m in latches[0]]
     assert strobes == [first + COMMON_STROBE * (i + 1) for i in range(len(strobes))]
     assert strobes == [m.sample for m in latches[1]]

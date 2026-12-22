@@ -550,8 +550,10 @@ class SpiMaster:
     is asynchronous to the fabric clock, as the board's is: a transaction starts at a random
     offset from the clock (seeded by cocotb) unless the case gives one, and the default
     period, 82.6 ns, is not a multiple of it. On every clock it checks which lanes the slave
-    drives: none while chip select is high, during the header, the dummy clocks and a write's
-    data; lane 1, or all four in a quad frame, during read data.
+    drives, before the rising edge and again before the falling one (the slave takes and
+    releases the lanes on falling edges only): none while chip select is high, during the
+    header, the dummy clocks and a write's data; lane 1, or all four in a quad frame, during
+    read data.
 
     Every frame, whole or malformed, goes through `head` and `transfer`.
     """
@@ -568,6 +570,7 @@ class SpiMaster:
         dut.spi_io_i.value = 0
         dut.spi_cs_n.value = 1
         self.released_samples = 0  # read-data samples taken while the slave had let go
+        self.released = b""  # of the last transfer's sampled bytes: the bits of such samples
         self._open = False  # a frame left open by transfer(..., end=False)
 
     def _expect_driven(self, lanes: int) -> None:
@@ -592,6 +595,7 @@ class SpiMaster:
             inp = LogicArray("0000")
         dut.spi_sck.value = 1
         await Timer(self.half_ns, unit="ns")
+        self._expect_driven(driven)  # no lane changes hands on a rising edge
         dut.spi_sck.value = 0
         return inp
 
@@ -650,6 +654,8 @@ class SpiMaster:
         lane carries them, that is sent inverted. With `driven=False` the slave must stay off
         the lanes during the `n_in` bytes, and what comes back is what their pull-downs give.
         A frame starts at `phase_ps` behind a fabric clock edge, or at a random phase.
+        `released` then holds, for each returned byte, the bits sampled under a pulse on chip
+        select: not the slave's, but the pull-downs' zeros.
         """
         sent = bytearray(head + out)
         if flip is not None:
@@ -668,16 +674,20 @@ class SpiMaster:
             else:
                 await self._byte(byte)
         lanes = (0b1111 if quad else 0b0010) if driven else 0
-        data = bytearray()
+        data, released = bytearray(), bytearray()
         for _ in range(n_in):
-            byte = 0
-            if quad:
-                for _ in range(2):
-                    byte = (byte << 4) | int(await self.clock(driven=lanes))
-            else:
-                for _ in range(8):
-                    byte = (byte << 1) | int((await self.clock(driven=lanes))[1])
+            byte = mask = 0
+            for _ in range(2 if quad else 8):
+                before = self.released_samples
+                lanes_in = await self.clock(driven=lanes)
+                let_go = self.released_samples != before
+                if quad:
+                    byte, mask = (byte << 4) | int(lanes_in), (mask << 4) | (0xF * let_go)
+                else:
+                    byte, mask = (byte << 1) | int(lanes_in[1]), (mask << 1) | let_go
             data.append(byte if driven else 0)
+            released.append(mask)
+        self.released = bytes(released)
         if end:
             await self.end()
         return bytes(data)
