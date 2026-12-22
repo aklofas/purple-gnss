@@ -52,6 +52,7 @@ CASES = [
     "read_in_a_fabric_stall_at_a_frame_end_is_marked",
     "cs_glitch_right_after_the_frame_start_does_not_end_it",
     "cs_glitches_inside_a_frame_do_not_end_it",
+    "read_symbols_under_a_cs_pulse_are_lost_and_the_check_says_so",
     "cs_glitches_on_consecutive_fabric_edges_do_not_end_a_frame",
     "five_fabric_clocks_of_cs_high_separate_frames",
     "write_after_a_cs_gap_of_up_to_six_fabric_clocks",

@@ -182,6 +182,7 @@ async def quad_read_and_write_bursts(dut):
     assert await spi.read(R.PB_ADDR0) == 16
     assert [int(dut.core.pb.mem0[i].value) for i in range(16)] == words
     assert await link_status(spi) == (0, 0, 0)
+    assert await link_status2(spi) == 0
 
 
 @cocotb.test()
@@ -194,6 +195,7 @@ async def single_and_quad_frames_interleave(dut):
         assert await spi.read_words(R.MEAS_PERIOD, 4, quad=not quad) == [0x1000 + i, 1, 0, 0x2000 + i]
         assert await spi.read(R.ID) == R.ID_VALUE
     assert await link_status(spi) == (0, 0, 0)
+    assert await link_status2(spi) == 0
 
 
 @cocotb.test()
@@ -372,6 +374,7 @@ async def sck_at_1_to_4_and_1_to_1_of_the_fabric_clock(dut):
             assert await fast.read_words(R.MEAS_PERIOD, 4) == PATTERN_BACK, (period, quad)
             assert await fast.read(R.ID) == R.ID_VALUE
     assert await link_status(spi) == (0, 0, 0)
+    assert await link_status2(spi) == 0
 
 
 async def long_bursts(dut, period_ns: float, quad: bool) -> bool:
@@ -398,6 +401,7 @@ async def sck_at_the_rated_rate_against_the_slow_fabric(dut):
     for quad in (False, True):
         assert await long_bursts(dut, RATED_NS, quad), quad
     assert await link_status(spi) == (0, 0, 0)
+    assert await link_status2(spi) == 0
 
 
 @cocotb.test()
@@ -412,6 +416,7 @@ async def first_read_word_is_in_time_at_any_phase_up_to_the_fabric_rate(dut):
             fast = SpiMaster(dut, period, quad=bool(i & 1))
             assert await fast.read(R.ID) == R.ID_VALUE, (period, i)
     assert await link_status(spi) == (0, 0, 0)
+    assert await link_status2(spi) == 0
 
 
 @cocotb.test()
@@ -883,6 +888,7 @@ async def read_crc_and_closing_byte(dut):
                     assert words == [R.ID_VALUE] * n, where
                 assert words == await spi.read_words(R.ID, n, increment), where
     assert await link_status(spi) == (0, 0, 0)
+    assert await link_status2(spi) == 0
 
 
 @cocotb.test()
@@ -986,6 +992,7 @@ async def read_cut_short_after_the_header_leaves_the_next_read_clean(dut):
         await cut.read_header_only(R.MEAS_PERIOD, quad=cut.quad)
         assert await cut.read(R.ID) == R.ID_VALUE, i
     assert await link_status(spi) == (0, 0, 0)
+    assert await link_status2(spi) == 0
 
 
 @cocotb.test()
@@ -1030,20 +1037,24 @@ async def read_in_a_fabric_stall_at_a_frame_end_is_marked(dut):
     # the fabric clock stops right after the third edge of a frame end: the slave's side of
     # the response queue has been cleared and the fabric side has not, so the queue shows
     # words of the read before, whole or cut short. A read sent while the clock stands must
-    # not return them as its own: it is answered right when the clock is back inside its
-    # header, marked as an underrun when the clock is back after its dummy clocks, and one
-    # or the other when the clock is back in between
+    # not return them as its own. Its reply is one of two byte strings and nothing else: its
+    # words under their check, when the clock is back early in its header (ten clocks or more
+    # before the header's end); zeros with the complemented CRC-16 and its closing byte, when
+    # the clock is back after its dummy clocks; and one or the other when the clock is back
+    # in between
     spi = await start(dut)
     await spi.write(R.MEAS_PERIOD, 0x0BADF00D)
     marked = 0
     for quad in (False, True):
         m = SpiMaster(dut, RATED_NS, quad)
         word = 8 if quad else 32  # clocks
-        # the read before: its words, and the clocks sent after its header (None: all of it)
-        for n1, cut in ((1, None), (2, None), (3, None), (1, 0), (1, 6), (4, 8 + word),
-                        (8, 8 + 3 * word)):
+        # the read before: its words, and the clocks sent after its header (None: all of it).
+        # Four whole words bring the queue's pointers round to where they started
+        befores = ((1, None), (2, None), (3, None), (4, None), (5, None), (1, 0), (1, 6),
+                   (4, 8 + word), (8, 8 + 3 * word))
+        for n1, cut in befores:
             for run in range(12):
-                n2, back = 1 + run % 2, ("header", "dummy", "late")[run // 2 % 3]
+                n2, back = 1 + run % 2, ("early", "between", "late")[run // 2 % 3]
                 head = m.head(False, R.MEAS_PERIOD, n1, increment=False)
                 if cut is None:
                     got = await m.transfer(head, n_in=4 * n1 + 3, quad=quad, dummy=8, end=False)
@@ -1063,12 +1074,15 @@ async def read_in_a_fabric_stall_at_a_frame_end_is_marked(dut):
                 await Timer(1, unit="ns")
                 spi.fabric.cancel()
                 await Timer(50, unit="ns")
+                # the clock comes back this long after chip select falls: the header's last
+                # clock rises 40 SCK periods after that, the last dummy clock 48
                 frame_ns = (48 + n2 * word + 3 * word // 4) * RATED_NS
-                back_ns = {"header": random.randint(15, int(40 * RATED_NS) - 30),
-                           "dummy": random.randint(int(40 * RATED_NS) - 30, int(46 * RATED_NS)),
-                           "late": random.randint(int(46 * RATED_NS), int(frame_ns) + 100)}[back]
+                back_ns = {"early": random.randint(10, int(30 * RATED_NS)),
+                           "between": random.randint(int(30 * RATED_NS) + 1, int(48 * RATED_NS) + 19),
+                           "late": random.randint(int(48 * RATED_NS) + 20, int(frame_ns) + 100)}[back]
 
                 async def restart(after_ns=back_ns):
+                    await FallingEdge(dut.spi_cs_n)
                     await Timer(after_ns, unit="ns")
                     spi.fabric = fabric_clock(dut)
 
@@ -1076,53 +1090,104 @@ async def read_in_a_fabric_stall_at_a_frame_end_is_marked(dut):
                 head = m.head(False, R.ID, n2)
                 got = await m.transfer(head, n_in=4 * n2 + 3, quad=quad, dummy=8)
                 where = (quad, n1, cut, n2, back, back_ns)
-                try:
-                    words = frame.check_read(head, got)
-                except frame.FrameError:
-                    marked += 1
-                    assert got[:4 * n2] == bytes(4 * n2), where  # an underrun's zeros
-                else:
-                    assert words == [R.ID_VALUE, R.VERSION_ALL][:n2], where
-                    assert back != "late", where
+                right = [R.ID_VALUE, R.VERSION_ALL][:n2]
+                answered = words_be(right) + frame.read_tail(head, right)
+                underrun = bytes(4 * n2) + frame.read_tail(head, [0] * n2, underrun=True)
+                allowed = {"early": (answered,), "between": (answered, underrun), "late": (underrun,)}
+                assert got in allowed[back], (where, got.hex())
+                marked += got == underrun
                 await Timer(int(frame_ns) + 200, unit="ns")
                 await ClockCycles(dut.clk, 30)
                 assert await spi.read(R.ID) == R.ID_VALUE, where
-    assert marked >= 2 * 7 * 4  # every read the clock came back too late for
+    assert marked >= 2 * len(befores) * 4  # every read the clock came back too late for
     assert await link_status(spi) == (0, 0, marked % 256)
+    assert await link_status2(spi) == 0
 
 
-async def word_in(master: SpiMaster, quad: bool) -> tuple[int, bool]:
-    """A read word as the pins carry it, and whether the slave drove the lanes at every
-    sample of it: under a pulse on chip select it lets go, and the word is not read data."""
-    before = master.released_samples
-    word = int.from_bytes(await master.transfer(b"", n_in=4, quad=quad, end=False), "big")
-    return word, master.released_samples == before
+def check_must_fail(lost: list[int], n: int) -> bool:
+    """Whether the master's check is sure to reject a read of `n` words that lost these bits
+    (indexes over the words, the CRC-16 and the closing byte, in order) to the pull-downs: a
+    lost bit of the closing byte leaves it no complement of the byte before it, and the
+    CRC-16 catches up to three wrong bits and any number within 16. A larger loss can leave
+    a matching CRC, which no rule of the frame forbids."""
+    closing = 8 * (4 * n + 2)
+    return bool(lost) and (lost[-1] >= closing or len(lost) <= 3 or lost[-1] - lost[0] < 16)
 
 
 async def check_read_under_pulses(master: SpiMaster, head: bytes, quad: bool, expected: int,
-                                  at_least: int, before_word=None) -> None:
+                                  at_least: int, before_word=None) -> list[int]:
     """The words and the tail of a read frame whose header is out, taken with pulses on chip
-    select (`before_word(i)` may start some): every word read with the slave driving
-    throughout is `expected`, and there are `at_least` of them; a word sampled under a pulse
-    has only lost bits to the pull-downs; and the master's check passes exactly when no bit
-    of the frame was lost."""
+    select (`before_word(i)` may start some): every bit sampled while the slave drove is the
+    frame's, the CRC-16 and the closing byte included; a symbol sampled under a pulse reads
+    the pull-downs' zero; `at_least` words are clear of any pulse; and the master's check
+    passes when no bit was lost and fails for every loss the CRC-16 is sure to catch.
+    Returns the indexes of the bits lost."""
     n = head[3] or frame.MAX_WORDS
-    got = []
+    data, released = bytearray(), bytearray()
     for i in range(n):
         if before_word is not None:
             before_word(i)
-        got.append(await word_in(master, quad))
-    tail = await master.transfer(b"", n_in=3, quad=quad, end=False)
-    clear = [word for word, driven in got if driven]
-    assert len(clear) >= at_least, f"{len(clear)} of {len(got)} words read clear of a pulse"
-    assert set(clear) == {expected}, [hex(w) for w in clear if w != expected]
-    assert all(word | expected == expected for word, _ in got)
-    data = words_be(word for word, _ in got) + tail
+        data += await master.transfer(b"", n_in=4, quad=quad, end=False)
+        released += master.released
+    data += await master.transfer(b"", n_in=3, quad=quad, end=False)
+    released += master.released
+    clear = sum(not any(released[4 * i:4 * i + 4]) for i in range(n))
+    assert clear >= at_least, f"{clear} of {n} words read clear of a pulse"
     sent = words_be([expected] * n) + frame.read_tail(head, [expected] * n)
-    if data == sent:
-        assert frame.check_read(head, data) == [expected] * n
-    else:
-        check_fails(head, data, "")
+    seen = bytes(byte & ~mask & 0xFF for byte, mask in zip(sent, released, strict=True))
+    assert bytes(data) == seen, (bytes(data).hex(), seen.hex())
+    lost = [8 * i + bit for i, (byte, mask) in enumerate(zip(sent, released, strict=True))
+            for bit in range(8) if byte & mask & (0x80 >> bit)]
+    if not lost:
+        assert frame.check_read(head, bytes(data)) == [expected] * n
+    elif check_must_fail(lost, n):
+        check_fails(head, bytes(data), "")
+    return lost
+
+
+async def pulse_cs_at_a_sample(master: SpiMaster) -> None:
+    """A 2 ns pulse on chip select across the master's next sample of the lanes."""
+    await Timer(round(master.half_ns * 1000) - 1000, unit="ps")
+    master.dut.spi_cs_n.value = 1
+    await Timer(2000, unit="ps")
+    master.dut.spi_cs_n.value = 0
+
+
+@cocotb.test()
+async def read_symbols_under_a_cs_pulse_are_lost_and_the_check_says_so(dut):
+    # one short pulse on chip select across each sample of a read in turn, on one lane and
+    # on four: the symbol under it reads the pull-downs' zero and every other bit is the
+    # frame's, the ones beside it and the three closing bytes included; the frame passes the
+    # master's check when the symbol was zero anyway and fails it when a one was lost,
+    # whether in a word, in the CRC-16 or in the closing byte
+    spi = await start(dut)
+    n, value = 3, 0x0BADF00D
+    await spi.write(R.MEAS_PERIOD, value)
+    for quad in (False, True):
+        fast = SpiMaster(dut, RATED_NS, quad)
+        head = fast.head(False, R.MEAS_PERIOD, n, increment=False)
+        sent = words_be([value] * n) + frame.read_tail(head, [value] * n)
+        bits = 4 if quad else 1  # per sample
+        whole = failed = 0
+        for symbol in range(8 * len(sent) // bits):
+            await fast.transfer(head, dummy=8, end=False)
+
+            async def pulse(symbol=symbol, fast=fast):
+                if symbol:
+                    await Timer(round(2 * fast.half_ns * 1000) * symbol, unit="ps")
+                await pulse_cs_at_a_sample(fast)
+
+            pulsing = cocotb.start_soon(pulse())
+            lost = await check_read_under_pulses(fast, head, quad, value, n - 1)
+            await pulsing
+            await fast.end()
+            under = range(bits * symbol, bits * symbol + bits)
+            assert lost == [i for i in under if sent[i // 8] & (0x80 >> i % 8)], (quad, symbol)
+            assert fast.released_samples == symbol + 1, (quad, symbol)
+            whole, failed = whole + (not lost), failed + bool(lost)
+        assert whole >= 4 and failed >= 20, (quad, whole, failed)
+    assert await link_status(spi) == (0, 0, 0)
+    assert await link_status2(spi) == 0
 
 
 async def glitch_cs(dut, active: list, widths_ns) -> int:
@@ -1178,6 +1243,7 @@ async def cs_glitch_right_after_the_frame_start_does_not_end_it(dut):
                     await fast.end()
                     assert frame.check_read(head, got) == [n], where
     assert await link_status(spi) == (0, 0, 0)
+    assert await link_status2(spi) == 0
 
 
 async def pulse_cs_on_fabric_edges(dut, n_edges: int, width_ps: int) -> None:
@@ -1290,6 +1356,7 @@ async def five_fabric_clocks_of_cs_high_separate_frames(dut):
         await tight.write(R.PLAYBACK_LEN, 77 + i)
         assert await tight.read(R.PLAYBACK_LEN) == 77 + i, i
     assert await link_status(spi) == (0, 0, 0)
+    assert await link_status2(spi) == 0
 
 
 async def cs_high_over_fabric_edges(dut, n_edges: int, after_ns: int) -> None:
@@ -1365,6 +1432,7 @@ async def read_after_a_cs_gap_of_up_to_six_fabric_clocks(dut):
                     got = await m.transfer(head2, n_in=7, quad=quad, dummy=8)
                     assert frame.check_read(head2, got) == [R.ID_VALUE], where
     assert await link_status(spi) == (0, 0, 0)
+    assert await link_status2(spi) == 0
 
 
 @cocotb.test()
@@ -1390,6 +1458,7 @@ async def clocks_after_a_read_change_nothing(dut):
             assert log == [("r", R.ID), ("r", R.VERSION)], (quad, trailing)
             assert await tight.read(R.MEAS_PERIOD) == 0x0BADF00D, (quad, trailing)
     assert await link_status(spi) == (0, 0, 0)
+    assert await link_status2(spi) == 0
 
 
 @cocotb.test()
@@ -1579,6 +1648,7 @@ async def board_sequence(spi, prn: int, doppler: float, code_offset_s: float, co
     assert await spi.read(R.SAMPLE_CNT_LO) == len(codes)
     assert np.all(np.array([d.ip for d in expected]) != 0)
     assert await link_status(spi) == (0, 0, 0)
+    assert await link_status2(spi) == 0
 
 
 @cocotb.test()
@@ -1647,4 +1717,6 @@ async def pilot_dump_read_on_four_lanes_and_on_one(dut):
         assert await tight.read_words(R.ch(0, R.DUMP_BURST), R.dump_burst_words(8)) == burst
     assert await read_dump(spi, 0, n_sums=8) == replace(last, sample=-1)
     assert await spi.read(R.DUMP_PENDING) == 0
+    assert await spi.read(R.ch(0, R.DUMP_MISSED)) == 0
     assert await link_status(spi) == (0, 0, 0)
+    assert await link_status2(spi) == 0
