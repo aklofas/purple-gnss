@@ -95,20 +95,21 @@ def test_control_bits_and_the_data_code_select_match_regmap():
     assert _bit(r"!code_addr\[(\d+)\]") == R.CODE_WR_DATA_CODE
 
 
-def _readme_tables() -> list[dict[str, str]]:
-    """The register tables of the README's map section in order: {offset cell: name cell}."""
+def _readme_tables() -> list[dict[str, tuple[str, str]]]:
+    """The register tables of the README's map section in order: {offset cell: (name cell,
+    access cell)}."""
     section = README.split("\n## Register map\n")[1].split("\n## ")[0]
     tables: list[dict[str, str]] = []
     before = ""
     for line in section.splitlines():
         cells = [cell.strip() for cell in line.split("|")]
-        if cells[1:3] == ["Offset", "Name"]:
+        if cells[1:4] == ["Offset", "Name", "Access"]:
             tables.append({})
         elif line.startswith("|") and not set(cells[1]) <= set("-"):
             # a row behind a blank line is outside the table and renders as plain text
             assert before.startswith("|"), line[:40]
             assert cells[1] not in tables[-1], cells[1]
-            tables[-1][cells[1]] = cells[2]
+            tables[-1][cells[1]] = (cells[2], cells[3])
         before = line
     return tables
 
@@ -129,18 +130,42 @@ def _names(cell: str) -> list[str]:
     return text.split(", ")
 
 
-def _readme_map(table: dict[str, str], special: dict[str, str]) -> dict[str, int]:
-    """{register name: offset} of a README table; `special` names the rows that are not a
-    plain list of registers and are checked by themselves."""
+def _readme_map(
+    table: dict[str, tuple[str, str]], special: dict[str, tuple[str, str]]
+) -> tuple[dict[str, int], dict[str, str]]:
+    """({register name: offset}, {register name: access}) of a README table; `special` names
+    the rows that are not a plain list of registers and are checked by themselves, name and
+    access. A register named in two rows is refused: the second would replace the first."""
     regs: dict[str, int] = {}
-    for offset_cell, name_cell in table.items():
+    access: dict[str, str] = {}
+    for offset_cell, (name_cell, access_cell) in table.items():
         if offset_cell in special:
-            assert name_cell == special[offset_cell], offset_cell
+            assert (name_cell, access_cell) == special[offset_cell], offset_cell
             continue
         offsets, names = _offsets(offset_cell), _names(name_cell)
         assert len(offsets) == len(names), offset_cell
+        assert not set(names) & set(regs), (offset_cell, names)
         regs.update(zip(names, offsets, strict=True))
-    return regs
+        access.update(dict.fromkeys(names, access_cell))
+    return regs, access
+
+
+def _access(names: list[str], read_only: tuple[int, ...], write_only: tuple[int, ...]) -> dict[str, str]:
+    """{register name: R, W or RW} as regmap has it."""
+    return {
+        name: "R" if getattr(R, name) in read_only else "W" if getattr(R, name) in write_only else "RW"
+        for name in names
+    }  # fmt: skip
+
+
+def test_regmap_access_lists_hold_registers_once():
+    for names, read_only, write_only in (
+        (GLOBAL, R.READ_ONLY, R.WRITE_ONLY),
+        (CHANNEL, R.CH_READ_ONLY, R.CH_WRITE_ONLY),
+    ):
+        listed = [*read_only, *write_only]
+        assert len(set(listed)) == len(listed)
+        assert set(listed) <= {getattr(R, name) for name in names}
 
 
 def test_readme_register_tables_match_regmap():
@@ -148,16 +173,21 @@ def test_readme_register_tables_match_regmap():
     assert f"Channel k at `0x{R.CH_BASE:04X} + k·0x{R.CH_STRIDE:X}` (up to {R.N_SLOTS} channels)" in README
     global_table, channel_table = _readme_tables()
     # the acknowledgment words are one row, a word per slot from DUMP_ACK on
-    ack = {f"0x{R.DUMP_ACK:02X} + k": "`DUMP_ACK[k]`"}
+    ack = {f"0x{R.DUMP_ACK:02X} + k": ("`DUMP_ACK[k]`", "W")}
+    assert R.DUMP_ACK in R.WRITE_ONLY
     expected = {name: getattr(R, name) for name in GLOBAL}
     del expected["DUMP_ACK"]
-    assert _readme_map(global_table, ack) == expected and set(ack) <= set(global_table)
+    in_readme, access = _readme_map(global_table, ack)
+    assert in_readme == expected and set(ack) <= set(global_table)
+    assert access == _access(list(expected), R.READ_ONLY, R.WRITE_ONLY)
     # the tail is every offset of the dump block behind the build's sums
-    tail = {f"the rest of 0x{R.IE:02X}..0x{R.DUMP_BLOCK_END:02X}": "`DUMP_TAIL`"}
-    in_readme = _readme_map(channel_table, tail)
+    tail = {f"the rest of 0x{R.IE:02X}..0x{R.DUMP_BLOCK_END:02X}": ("`DUMP_TAIL`", "R")}
+    assert R.DUMP_BLOCK_END in R.CH_READ_ONLY
+    in_readme, access = _readme_map(channel_table, tail)
     assert set(tail) <= set(channel_table)
     expected = {name: getattr(R, name) for name in CHANNEL}
     del expected["DUMP_BLOCK_END"]
     assert in_readme == expected
+    assert access == _access(list(expected), R.CH_READ_ONLY, R.CH_WRITE_ONLY)
     assert f"| 0x{R.ID:02X} | `ID` | R | `0x{R.ID_VALUE:08X}` |" in README
     assert f"| 0x{R.VERSION:02X} | `VERSION` | R | `0x{R.VERSION_ALL:08X}`" in README
