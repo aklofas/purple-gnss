@@ -58,7 +58,11 @@ T_FADE_REF = 0.5  # s
 # one epoch alone hands over 10 Hz off.
 FLL_STAGES = ((0.3, 5.0, 2), (0.7, 2.0, 5))
 # The same for a pilot before its secondary code is known: single epochs, since a sum over a
-# sign change cancels. This is Pocket SDR's pull-in; at 30 dB-Hz it hands over 10 Hz off.
+# sign change cancels. These are the bandwidths and times of Pocket SDR's pull-in; at
+# 30 dB-Hz it hands over 10 Hz off. The change of stage is this receiver's: epoch 500
+# (counted from one) is the last at 5 Hz and the differences start afresh at 501, which
+# therefore moves nothing. Pocket SDR's C tracker is at 2 Hz from epoch 500 on and takes
+# the difference of 501 against 500.
 PILOT_FLL_STAGES = ((0.5, 5.0, 1), (0.5, 2.0, 1))
 T_SEC_SYNC = 1.5  # s into a channel from which the secondary code is searched
 SEC_SYNC_RATIO = 0.8  # the code's correlation with the last in-phase prompts over their mean size
@@ -516,7 +520,8 @@ def track(
 
         # pilot: the secondary code at the current alignment against the last in-phase
         # prompts, accepted while the Costas loop is phase-locked; the chip is removed from
-        # the next epoch on
+        # the next epoch on (Pocket SDR's C tracker removes it from the epoch of the sync,
+        # which is the first of its first coherent sum)
         if (
             pilot
             and sec_sync is None

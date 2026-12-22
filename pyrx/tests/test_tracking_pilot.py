@@ -92,6 +92,34 @@ def test_pilot_stage_constants():
     assert (T_SEC_SYNC, SEC_SYNC_RATIO, T_PILOT_COH) == (1.5, 0.8, 0.020)
 
 
+def test_the_pilot_pull_in_changes_stage_after_epoch_500(monkeypatch):
+    # prompts that turn an eighth of a cycle per epoch, 125 Hz, from epoch 499 to 503
+    # (counted from one). Epoch 500 is the last of the 5 Hz stage and moves the Doppler
+    # by 4 x 5 Hz x 1 ms x 125 Hz; the 2 Hz stage starts its differences afresh, so epoch
+    # 501 moves nothing and 502 and 503 move it by 4 x 2 Hz x 1 ms x 125 Hz. Pocket SDR's
+    # C tracker is narrow from epoch 500 on and keeps the previous prompt: 1 Hz at each of
+    # 500 to 503
+    from pyrx import tracking
+
+    fs = 6e6
+    script = {499: 1, 500: 1 + 1j, 501: 1j, 502: -1 + 1j, 503: -1}
+    correlate, calls = tracking.correlate, [0]
+
+    def scripted(*args):
+        c = correlate(*args)
+        calls[0] += 1
+        c[:] = 0
+        c[0] = script.get(calls[0], -1 if calls[0] > 503 else 1)
+        c[1:3] = 0.5
+        return c
+
+    monkeypatch.setattr(tracking, "correlate", scripted)
+    x = np.zeros(int(fs * 0.6), dtype=np.complex64)
+    r = track(ArraySamples(x, fs), 0.0, L5, 6, 0.0, 0.0, 45.0)
+    steps = np.diff(r.doppler)[497:504]  # of epochs 499 to 505
+    assert steps.tolist() == pytest.approx([0.0, 2.5, 0.0, 1.0, 1.0, 0.0, 0.0], abs=1e-12)
+
+
 @pytest.mark.parametrize("name", SPECS)
 @pytest.mark.parametrize("cn0", [40.0, 45.0])
 @pytest.mark.parametrize("seed", [0, 1, 2])
