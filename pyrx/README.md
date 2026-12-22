@@ -1084,7 +1084,9 @@ for number on the files tested. Four differences are known and kept, each at an 
 those comparisons do not reach. RTKLIB applies the mask and the atmospheric models from
 its second iteration on, wherever it starts; this solver from the first when it starts on
 the Earth, as an epoch seeded with the previous fix does (a satellite within hundredths of
-a degree of the mask can then be in one solution and not the other). RTKLIB starts an
+a degree of the mask can then be in one solution and not the other), and from the Earth's
+center only once the geometry alone has given a first position (the early iterates are
+some 1400 km above the receiver, where a 25 degree mask turns away satellites in view). RTKLIB starts an
 epoch from the last position it computed, also one it rejected; this solver from the last
 fix it accepted. RTKLIB's Klobuchar delay is zero below −1 km, a height only an
 intermediate iterate has. And RTKLIB takes a satellite's group delay from the first

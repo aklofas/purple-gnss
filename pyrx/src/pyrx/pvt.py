@@ -96,10 +96,12 @@ def _variance(ura: int, el: float, dion: float, cn0: float = float("nan")) -> fl
 
 
 def _position(epoch, sats, iono, mask, x, by_cn0):
-    """Iterate the pseudorange solution from `x`; None when it does not converge."""
+    """Iterate the pseudorange solution from `x`; None when it does not converge. A `mask`
+    of None gives the solution of the geometry alone: every satellite, equal weights, no
+    atmosphere, as an estimate off the Earth is treated in any case."""
     dx = np.full(4, np.inf)
     for _ in range(MAX_ITER + 1):
-        on_earth = np.linalg.norm(x[:3]) > _ON_EARTH
+        on_earth = mask is not None and np.linalg.norm(x[:3]) > _ON_EARTH
         if on_earth:
             lat, lon, h = geodetic(x[:3])
         rows, res, sig, used = [], [], [], []
@@ -176,7 +178,8 @@ def solve_epoch(
     """Least-squares fix of one epoch, or None when it has none that passes validation.
 
     `x0` seeds the position (ECEF m); from None the iteration starts at the Earth's
-    center. Satellites without an ephemeris within 2 h, with an unhealthy or
+    center and finds a first position from the geometry alone, from which the solution
+    proper starts as a seeded one does. Satellites without an ephemeris within 2 h, with an unhealthy or
     unusable record (a blank or zero orbit field) and those below `mask_deg` are
     left out; degenerate geometry gives no solution. `iono` None or all zeros (a
     navigation file without GPSA/GPSB) means RTKLIB's default Klobuchar
@@ -199,7 +202,16 @@ def solve_epoch(
         sats.append((o, eph, satellite_state(eph, t - satellite_clock(eph, t))))
     if len(sats) < 4:
         return None
-    x = np.zeros(4) if x0 is None else np.array([x0[0], x0[1], x0[2], 0.0])
+    if x0 is None:
+        # the iterates from the center pass far above the receiver (some 1400 km after one
+        # pass), where a mask turns away satellites that are in view: at 25 degrees it left
+        # three of six and the epoch had no solution
+        first = _position(epoch, sats, iono, None, np.zeros(4), False)
+        if first is None:
+            return None
+        x = first[0]
+    else:
+        x = np.array([x0[0], x0[1], x0[2], 0.0])
     fix = _position(epoch, sats, iono, radians(mask_deg), x, weights == "cn0")
     if fix is None:
         return None
