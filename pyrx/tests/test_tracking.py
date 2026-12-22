@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 from support import assert_tracks_equal, synth_l1ca_faded, synth_l1ca_ramp
 
+from pyrx.acquisition import acquire_l1ca
 from pyrx.codes import CA_CHIP_RATE, CA_PERIOD
 from pyrx.samples import ArraySamples, SampleFile
 from pyrx.synth import synth_l1ca
@@ -492,3 +493,16 @@ def test_pll_hold_rule_is_rebuilt_from_the_prompts():
     _, held_steady = _rebuild_third_order(steady)
     assert not held_steady.any()
     assert steady.held is not None and not steady.held.any()
+
+
+def test_a_float32_sample_rate_tracks_as_the_same_rate_in_double():
+    # a numpy float32 rate turned the sample arithmetic single: at 4 MHz a start beyond
+    # sample 2^24 is known to two samples only
+    x = synth_l1ca(7, FS, 0.0, 1234.0, 1000, int(FS * 6.0), 45.0, True, seed=1)
+    first = 18_000_001
+    seed = acquire_l1ca(x[first : first + 80_000], FS, 0.0, 7)
+    args = (0.0, 7, seed.code_offset, seed.doppler, seed.cn0)
+    a = track_l1ca(ArraySamples(x, FS), *args, t_start=first / FS)
+    b = track_l1ca(ArraySamples(x, np.float32(FS)), *args, t_start=first / FS)
+    assert a.locked and len(a.t) > 1400
+    assert_tracks_equal(a, b)

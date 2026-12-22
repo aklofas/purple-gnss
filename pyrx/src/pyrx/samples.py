@@ -29,7 +29,9 @@ def read_samples(
     """Return complex64 samples from `path`, starting `t_start` seconds in.
 
     `duration` seconds are read (all remaining samples when None). Raises
-    ValueError if the file holds fewer samples than requested.
+    ValueError if the file holds fewer samples than requested. A last byte without
+    its partner in an I/Q file is no sample and is left out, as `SampleFile` leaves
+    it out.
     """
     bytes_per_sample = 2 if iq else 1
     start = round(fs * t_start)
@@ -45,7 +47,7 @@ def read_samples(
             f"{path}: requested {count} samples from sample {start}, "
             f"file holds {len(raw) // bytes_per_sample}"
         )
-    return _to_complex(raw, iq)
+    return _to_complex(raw[: len(raw) // bytes_per_sample * bytes_per_sample], iq)
 
 
 class SampleFile:

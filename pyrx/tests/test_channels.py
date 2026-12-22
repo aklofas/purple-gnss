@@ -103,7 +103,63 @@ def test_a_loss_exactly_on_a_grid_instant_is_probed_there(gap_file, monkeypatch)
     monkeypatch.setattr(channels, "track_l1ca", lambda *a, **k: SimpleNamespace(lost_at=next(lost)))
     monkeypatch.setattr(channels, "_bit_syncs", lambda trial: True)
     track_prn(gap_file, FS, True, 0.0, 9, t_start=2.002, interval=10.0)
-    assert starts == [2.002, 32.002]
+    assert [round(t * FS) for t in starts] == [5_005_000, 80_005_000]
+
+
+@pytest.mark.parametrize("off", [-1, 0, 1])
+def test_a_loss_on_the_sample_of_a_grid_instant_is_probed_there(tmp_path, monkeypatch, off):
+    # at 4 MHz from 0.351 s: a loss at sample 41,404,000 is 10.351000000000001 s and the grid
+    # instant 0.351 + 10 is 10.350999999999999 s, the same sample. Compared as times the
+    # instant lay before the loss, and the walk went on to 20.351 s
+    fs = 4e6
+    starts = []
+    source = SimpleNamespace(n_samples=int(fs * 35.0))
+    lost = iter([(41_404_000 + off) / fs] * 2 + [None] * 2)  # trial and segment per probe
+    monkeypatch.setattr(channels, "SampleFile", lambda *a: source)
+    monkeypatch.setattr(channels, "read_samples", lambda path, fs, iq, t, d: starts.append(t))
+    monkeypatch.setattr(channels, "acquire_l1ca", lambda *a, **k: _always_detected(9))
+    monkeypatch.setattr(channels, "track_l1ca", lambda *a, **k: SimpleNamespace(lost_at=next(lost)))
+    monkeypatch.setattr(channels, "_bit_syncs", lambda trial: True)
+    track_prn(tmp_path / "none.bin", fs, True, 0.0, 9, t_start=0.351, interval=10.0)
+    second = 81_404_000 if off > 0 else 41_404_000  # a loss one sample later: the next instant
+    assert [round(t * fs) for t in starts] == [1_404_000, second]
+
+
+def test_probes_and_seeds_are_on_the_sample_grid(tmp_path, monkeypatch):
+    # half a sample into the file the read starts at sample 0 or 1, and the seed's code
+    # offset counts from that sample: handed on with the instant asked for, it was half a
+    # sample off
+    fs = 4e6
+    reads, tracks = [], []
+    monkeypatch.setattr(channels, "SampleFile", lambda *a: SimpleNamespace(n_samples=int(fs * 25.0)))
+    monkeypatch.setattr(channels, "read_samples", lambda path, fs, iq, t, d: reads.append(t))
+    monkeypatch.setattr(channels, "acquire_l1ca", lambda *a, **k: _always_detected(9))
+    monkeypatch.setattr(
+        channels, "track_l1ca",
+        lambda *a, t_start, **k: tracks.append(t_start) or SimpleNamespace(lost_at=t_start + 1.0),
+    )  # fmt: skip
+    monkeypatch.setattr(channels, "_bit_syncs", lambda trial: True)
+    track_prn(tmp_path / "none.bin", fs, True, 0.0, 9, t_start=0.3e-6, interval=7.0000001)
+    assert len(reads) == 4 and tracks == [t for t in reads for _ in range(2)]
+    assert [t * fs for t in reads] == [round(fs * (0.3e-6 + 7.0000001 * k)) for k in range(4)]
+    assert reads[1] * fs == 28_000_002.0
+
+
+def test_the_default_grid_is_unchanged_by_the_sample_grid(tmp_path, monkeypatch):
+    reads = []
+    monkeypatch.setattr(channels, "SampleFile", lambda *a: SimpleNamespace(n_samples=720_480_000))
+    monkeypatch.setattr(channels, "read_samples", lambda path, fs, iq, t, d: reads.append(t))
+    monkeypatch.setattr(channels, "acquire_l1ca", lambda *a, **k: SimpleNamespace(detected=False))
+    track_prn(tmp_path / "none.bin", 24e6, False, 6e6, 9)
+    assert reads == [0.0, 10.0, 20.0, 30.0]  # the last 20 ms window ends with the file
+
+
+def test_the_sample_rate_of_a_walk_may_be_single_precision(gap_file):
+    one = track_prn(gap_file, FS, True, 0.0, 4, interval=5.0)
+    other = track_prn(gap_file, np.float32(FS), True, 0.0, 4, interval=5.0)
+    assert len(one) == len(other) == 2
+    for a, b in zip(one, other, strict=True):
+        assert_tracks_equal(a, b)
 
 
 def _always_detected(prn):
