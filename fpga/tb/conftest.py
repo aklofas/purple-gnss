@@ -12,7 +12,8 @@ cannot pass by skipping them): a case must not skip inside the simulator (cocotb
 case named by `testcase=` whatever its `skip=` says), and `run_cocotb` fails if one does.
 
 The switches (PYRX_REQUIRE_CAPTURES, FPGA_SLOW, WAVES) are on at any value but 0 and the
-empty one."""
+empty one. cocotb reads WAVES as well and by its own words (1, yes, y, on, true, enable):
+set it to 1."""
 
 import hashlib
 import os
