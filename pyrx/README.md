@@ -268,7 +268,7 @@ zeros to two periods, as Pocket SDR does: one whole period always correlates. On
 recording the plain search read 2 to 3 dB low wherever the code period started in
 mid-block.
 
-The E1 code lasts 4 ms and is searched with its subcarrier on it (see "Pilot signals"),
+The E1 code lasts 4 ms and is searched with its subcarrier on it (see "Galileo E1"),
 two periods, 8 ms, at a time: 20 ms hold four such sums where a 1 ms pilot has nineteen.
 The code offset printed is that of a code period's start, anywhere in the 4 ms. The
 correlation of this signal has a second peak half a chip either side of the main one, a
@@ -534,7 +534,7 @@ RTKLIB's single-point solution from our observation file and the day's broadcast
 ephemeris gives a position per epoch; the reference test compares it with the same
 solution from Pocket SDR's observations of the 2021-12-26 recording (five
 satellites once both have all of them: horizontal within 5 m, vertical within
-10 m, pseudorange residual RMS within a factor of two). Without a configuration
+10 m, pseudorange residual RMS below twice that of Pocket SDR's observations). Without a configuration
 file (`rnx2rtkp -p 0`) RTKLIB applies no ionospheric or tropospheric model, which
 is how that comparison is made. The positioning tests compare the solver of
 `pyrx-pvt` under RTKLIB's weights (`--weights rtklib`) with RTKLIB running the same
@@ -843,7 +843,7 @@ five of nine satellites, a base 15 km away, kinematic:
 | `min_fix_sats=5` | 153 | 119 | 84 | 0 |
 | `min_lock=5`, `min_fix_sats=5` | 184 | 143 | 105 | 1 |
 | `slips="check"`, `min_fix_sats=5` | 193 | 169 | 134 | 0 |
-| `slips="check"`, `min_lock=5`, `min_fix_sats=5` (the command) | 202 | 178 | 144 | 1 |
+| `slips="check"`, `min_lock=5`, `min_fix_sats=5` (the command, on these signals with or without its change limit) | 202 | 178 | 144 | 1 |
 | `slips="check"`, `min_lock=5`, `min_fix_sats=6` | 198 | 177 | 144 | 0 |
 | `slips="check"`, `min_lock=5` | 214 | 188 | 144 | 5 |
 
@@ -913,7 +913,7 @@ is a GPS solution)
 would be a check that shares no satellite with the GPS one, but on one frequency and seven
 satellites it is not usable: it fixes 8 and 3 epochs of the capture started while driving,
 26 and 8 of the drive, none of the parked car, and no epoch in both directions. That check
-waits for Galileo's second signal, E1.
+is made with Galileo's second signal, E1, below.
 
 With E1 beside E5a (the `pyrx_e1e5a.obs` files, signals `G1C,G5Q,E1C,E5Q`,
 `--change-limit 0`):
@@ -932,7 +932,7 @@ with E5a alone only that flag does ("A slip that only its flag shows" below; bef
 flag existed the two columns read 54 and 132 agreed). Six Galileo satellites take part on
 both bands (two more are tracked but not at the base), four GPS satellites on L1 and L5
 and three on L1. There is no truth: leaving out one satellite at a time (the thirteen
-that take part), 78 to 135 epochs stay agreed and none to four stand apart, and of the forward fixes that
+that take part), 78 to 137 epochs stay agreed and none to four stand apart, and of the forward fixes that
 both runs have, up to 20 lie more than 3 cm apart, single ones up to a meter. RTKLIB's
 rules on the same file agree at 11 epochs.
 
@@ -946,7 +946,7 @@ directions hold the same integers there on every phase both have one for; they h
 for different phases. G24, one of the five GPS satellites with a pilot,
 is 5 to 13 dB down from 53 s with its L1 phase flagged at every epoch, and G11 follows
 from 66 s. The stretch hangs on the satellite set:
-without G24 no epoch stands apart (210 agreed), without G11 or without E27 one, without
+without G24 no epoch stands apart (219 agreed), without G11 or without E27 one, without
 E13 seven. Each direction by itself stays within 2.5 cm when E1 is taken away, at every
 epoch but one. No setting of the lock count or the floor removes the three (floor 6 or 7:
 three; lock count 10: four); restarting every flagged phase leaves one but takes the other
@@ -955,8 +955,8 @@ The parked car is as with E5a: every kinematic fix within 15 mm of their median,
 2 mm from the GPS-only static solution.
 
 **GPS alone against Galileo alone** (alone in the relative solution, as above; the seed
-stays a GPS solution) was to be the check that shares no satellite. With both
-bands Galileo alone still does not fix: no epoch of the parked car in kinematic or static
+stays a GPS solution) would be a check that shares no satellite. Even with both
+bands Galileo alone does not fix: no epoch of the parked car in kinematic or static
 mode (six satellites; the ratio stays below the threshold of 3, at 2.7 at most in static
 mode and 2.1 in kinematic), one of the capture started while driving, 4 forward and 12
 backward of the drive. On the parked car its float solution in static mode ends 7 cm from
@@ -1048,7 +1048,10 @@ epochs with twelve to twenty unflagged phases. A blamed phase costs little: a fl
 epoch where its other signal would have vouched.
 
 Measured with the command's options, without the limit and with 0.03 m (fixed forward and
-backward, agreed, apart):
+backward, agreed, apart). This is the table of the command as it stands, the right column
+with its default limit; each table before it in this part varies one option or one set of
+signals against the left column, and a figure the text gives with "before" or "without
+those bits" is of observations without a flag that today's files carry:
 
 | Capture, signals | without | `change_limit=0.03` |
 |---|---|---|
@@ -1057,12 +1060,13 @@ backward, agreed, apart):
 | parked, kinematic, the same | 294, 299, 294, 0 | 294, 299, 294, 0 |
 | the drive, GPS and Galileo E5a | 242, 253, 225, 4 | 242, 253, 224, 5 |
 | started while driving, GPS and Galileo E5a | 192, 188, 126, 0 | 193, 188, 126, 0 |
+| parked, kinematic, GPS and Galileo E5a | 294, 299, 294, 0 | 294, 299, 294, 0 |
 | the three captures, GPS L1 and L5 | 1, 40, 0, 0; 202, 178, 144, 1; 14, 0, 0, 0 | the same |
 
 With GPS alone the counts do not move because there is little to judge: on the capture
 started while driving no epoch has twelve unflagged phases. On the two station pairs with a
 known marker the option cannot act at all: no phase is ever in question there, and at
-their 30 s there is no verdict. The command's options fix the same epochs as before (714
+their 30 s there is no verdict. The command's options fix the same epochs as with the limit off (714
 and 721 of 721 on L1+L2, 709 and 696 on L1), every fix within 2.4 cm; that says the option
 does no harm there, not that it is right. With Galileo E5a alone beside GPS the drive is
 not better for it: the L1 frequency then has the GPS phases only, at times too few
@@ -1082,12 +1086,12 @@ solution; with that ambiguity kept, three epochs from 187 to 189 s fix clearly (
 5.5 to 6.4 against 2.2 to 2.8) and thirteen from 213 to 225 s pass the ratio test at 3.0 to
 3.5 where without the limit, or with 0.035 m, they fail it at 2.9 to 3.0. The three
 restarts the limit itself adds there bring no fix. Left out one satellite at a
-time, the drive keeps 210 to 236 agreed
+time, the drive keeps 211 to 237 agreed
 epochs and has none apart in 12 cases of the 16 satellites that take part (three without
 either of two Galileo satellites, six without a third, one without a GPS satellite;
-without the limit 207 to 231 agreed and none apart in 2 cases of 16). The capture started while driving is no
+without the limit 209 to 233 agreed and none apart in 2 cases of 16). The capture started while driving is no
 firmer for it: 79 to 147 agreed and none to five apart with one satellite left out (78
-to 135 and none to four without the limit), and single forward fixes
+to 137 and none to four without the limit), and single forward fixes
 still lie up to a meter from where they lay with every satellite. The rule also leaves the
 unflagged signal that moved with the flagged one where it was: its error goes into the
 solution as before. A move that is back at the next epoch, the common kind, costs the
@@ -1106,7 +1110,7 @@ slip without the flag: the geometry-free difference steps and both ambiguities r
 at that observation or, where the other signal has no phase then, at the next. With one
 signal nothing else shows it. Without those bits the capture
 started while driving, with Galileo E5a alone beside GPS, has 104 epochs fixed forward,
-177 backward and 54 agreed where it now has 193, 188 and 126: an E5a pilot slips a cycle
+177 backward and 54 agreed where with the bits it has 193, 188 and 126: an E5a pilot slips a cycle
 at 188 s and its ambiguity keeps the wrong one to the end. That one bit makes the whole
 difference (`test_rtk_reference.py` takes it off again and finds 70 agreed epochs or
 fewer); the other bits change no count by more than one. With both Galileo bands the
@@ -1118,7 +1122,7 @@ tables above, whose counts are the engine's), and they take one stale
 integer out: the forward fix at the first observation after the GPS L5 pilot's slip, where
 the satellite's L1 had no phase to show the step, held that pilot's old integer and lay
 5.9 cm from the solution its other phases give with their integers, the largest such
-distance of the capture; now the largest is 2.9 cm.
+distance of the capture; with the flag set the largest is 2.9 cm.
 
 What the integers say. A double-differenced ambiguity belongs to the two phases it is
 formed from, so two fixes must give two phases the same difference of integers as long as neither
@@ -1248,12 +1252,12 @@ reference tests.
 The reference tests check the broadcast satellite positions and clocks against the
 IGS final orbit over a day (within 6 m and 20 ns at every 15 min epoch of every
 satellite, at least 1300 of them), and our fix against RTKLIB's with the same
-models: on our two recordings within 5 mm at every epoch with the same satellites
-used (measured 1.7 and 2.4 mm: RTKLIB reads a file written to the millimeter), and
+models: on our two recordings within 5 mm at every epoch with the same number of
+satellites used (measured 1.7 and 2.4 mm: RTKLIB reads a file written to the millimeter), and
 the velocity within 2 mm/s at every epoch of both once our range rate takes
 RTKLIB's sign of the Earth-rotation term (measured 0.6 mm/s; as shipped the two
 are the 23 and 10 mm/s above apart); on a day of the IGS station USUD, 29 km from
-the recording site, within 1 mm at every common epoch with the same satellites
+the recording site, within 1 mm at every common epoch with the same number of satellites
 (measured 0.08 mm at worst and 0.05 mm in the mean: the two solvers apply the same
 models number for number and take the same records), where at most two epochs may
 differ in satellite count (a satellite at the mask) and are then allowed 5 m; the same
@@ -1732,7 +1736,7 @@ The data component (I5, E5a-I) is correlated every epoch with its own code at th
 pilot's carrier and code timing. After the sync its secondary chips are removed and
 each symbol's epochs are summed along the axis the interface specifications give the
 data relative to the pilot (Q5 lags I5 by a quarter cycle; E5a is I plus jQ), giving a
-stream of soft symbols in the track result. Nothing is decoded from it yet and it
+stream of soft symbols in the track result. Nothing is decoded from it and it
 steers no loop. On a recording both components read the same power within 0.2 dB,
 and on Galileo the uncoded 12-symbol sync pattern of the F/NAV pages appears every
 500 symbols with the sign it is sent with, which checks the axis and the sample
