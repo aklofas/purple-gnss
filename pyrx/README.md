@@ -277,8 +277,11 @@ Acquires, tracks and decodes as `pyrx-nav` does, forms observations at every
 whole multiple of `--interval` seconds of GPS time, and writes them as a RINEX 3.05
 observation file with `C1C L1C D1C S1C` for every channel that has a decoded
 subframe. With `--nav`, the decoded ephemerides (and the ionosphere parameters when
-seen) are written as a RINEX navigation file. The GPS week comes from subframe 1;
-when the recording holds none, give it with `--week`. `--marker-type` writes the
+seen) are written as a RINEX navigation file: every data set a satellite sent during the
+recording, so that an epoch before a change of data set finds the one in force then. The
+GPS week comes from subframe 1; when the recording holds none, give it with `--week`,
+which dates the observations alone (a navigation record carries the week of its own
+subframe 1). `--marker-type` writes the
 `MARKER TYPE` header record, which RINEX 3.05 requires for markers other than geodetic
 and non-geodetic ones (`GROUND_CRAFT` for a receiver on a vehicle); without it the
 record is omitted. The header carries no GLONASS record (`GLONASS COD/PHS/BIS`,

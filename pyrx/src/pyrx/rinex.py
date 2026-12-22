@@ -745,17 +745,32 @@ def write_rinex_observations(
     _write_observations(path, epochs, signals, marker, program, marker_type, strip=True)
 
 
+def _fit_hours(eph: Ephemeris) -> float:
+    """The curve fit interval of a GPS data set in hours, from its fit interval flag and
+    its issue of data, clock (IS-GPS-200N, table 20-XII)."""
+    if eph.fit == 0:
+        return 4.0
+    if 240 <= eph.iodc <= 247:
+        return 8.0
+    if 248 <= eph.iodc <= 255 or eph.iodc == 496:
+        return 14.0
+    if 497 <= eph.iodc <= 503 or 1021 <= eph.iodc <= 1023:
+        return 26.0
+    return 6.0
+
+
 def write_rinex_nav(
     path,
     ephemerides: list[Ephemeris],
-    transmit_tow: dict[int, float],
+    transmit_tow: dict[int, float] | list[float],
     iono: Ionosphere | None = None,
     program: str = "pyrx",
 ) -> None:
     """Write decoded GPS ephemerides (and Klobuchar parameters) as a RINEX 3.05 navigation file.
 
-    `transmit_tow[prn]` is the seconds of week of the subframe 1 each ephemeris came
-    from. The record's epoch (toc) and week field are those of the data set's own
+    `transmit_tow` gives the seconds of week of the subframe 1 each ephemeris came from:
+    a list with one time per ephemeris, or, with one ephemeris per satellite, a dict by
+    PRN. The record's epoch (toc) and week field are those of the data set's own
     week: an ephemeris broadcast in the last hours of a week has its toe and toc in
     the next one (the subframe's week number is the transmission week), and a reader
     that dates toe by the record's week would otherwise place it a week early. The
@@ -769,11 +784,13 @@ def write_rinex_nav(
     ]
     if iono is not None:
         for name, coeffs in (("GPSA", iono.alpha), ("GPSB", iono.beta)):
-            values = "".join(f"{c:12.4E}".replace("E", "D") for c in coeffs)
+            values = "".join(f"{c:12.4E}" for c in coeffs)  # E as in the records (6.8)
             out.append(_line(f"{name} {values}", "IONOSPHERIC CORR"))
     out.append(_line("", "END OF HEADER"))
-    for eph in ephemerides:
-        ttr = transmit_tow[eph.prn]
+    if isinstance(transmit_tow, dict):
+        transmit_tow = [transmit_tow[eph.prn] for eph in ephemerides]
+    for eph, sent in zip(ephemerides, transmit_tow, strict=True):
+        ttr = sent
         w = full_week(eph.wn)
         if eph.toe < ttr - WEEK_S / 2:  # the transmission time is then negative in that week
             w, ttr = w + 1, ttr - WEEK_S
@@ -791,7 +808,7 @@ def write_rinex_nav(
             (eph.i0, eph.crc, eph.omega, eph.omega_dot),
             (eph.idot, eph.code_l2, w, eph.l2p),
             (ura_metres(eph.ura), eph.health, eph.tgd, eph.iodc),
-            (ttr, 4.0 if eph.fit == 0 else 6.0, 0.0, 0.0),
+            (ttr, _fit_hours(eph), 0.0, 0.0),
         ]
         for row in rows:
             out.append("    " + "".join(_e19(float(v)) for v in row) + "\n")

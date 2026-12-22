@@ -1,3 +1,4 @@
+import re
 from dataclasses import replace
 from datetime import datetime
 from math import isfinite, isnan, nan
@@ -11,7 +12,7 @@ from pyrx.ephemeris import URA_BOUNDS, Ionosphere, ura_index, ura_metres
 from pyrx.gpstime import gps_datetime
 from pyrx.lnav import assemble_ephemeris, decode_subframe, encode_subframe
 from pyrx.observations import Epoch, Observation
-from pyrx.orbits import sat_id, usable
+from pyrx.orbits import sat_id, select_ephemeris, usable
 from pyrx.rinex import (
     read_rinex_header,
     read_rinex_nav,
@@ -29,6 +30,7 @@ from pyrx.synth import (
     USUD,
     as_galileo,
     constellation,
+    ephemeris,
     synthetic_pair,
     truth_epoch,
 )
@@ -95,7 +97,7 @@ def test_nav_round_trip(tmp_path):
     assert text.startswith(
         "     3.05           N: GNSS NAV DATA    G: GPS              RINEX VERSION / TYPE"
     )
-    assert "GPSA   1.1176D-08 -7.4506D-09 -5.9605D-08  1.1921D-07       IONOSPHERIC CORR" in text
+    assert "GPSA   1.1176E-08 -7.4506E-09 -5.9605E-08  1.1921E-07       IONOSPHERIC CORR" in text
     [rec], iono_read = read_rinex_nav(tmp_path / "t.nav")
     for name in (
         "af0", "af1", "af2", "crs", "delta_n", "m0", "cuc", "e", "cus", "sqrt_a", "toe",
@@ -728,3 +730,68 @@ def test_read_rinex_nav_takes_the_largest_klobuchar_values_a_satellite_sends(tmp
     first, rest = GAL_NAV.split("\n", 1)
     (tmp_path / "k.nav").write_text(first + "\n" + records + rest)
     assert read_rinex_nav(tmp_path / "k.nav")[1] == Ionosphere(alpha, beta)
+
+
+@pytest.mark.parametrize(
+    "fit, iodc, hours",
+    [
+        (0, 917, 4), (1, 100, 6), (1, 239, 6), (1, 240, 8), (1, 247, 8), (1, 248, 14),
+        (1, 255, 14), (1, 496, 14), (1, 497, 26), (1, 503, 26), (1, 504, 6), (1, 1021, 26),
+        (1, 1023, 26),
+    ],
+)  # fmt: skip
+def test_write_rinex_nav_gives_the_fit_interval_of_the_issue(tmp_path, fit, iodc, hours):
+    # IS-GPS-200N, table 20-XII: with the flag set the issue of data, clock tells 6, 8, 14
+    # and 26 hours apart
+    eph = ephemeris(fit=fit, iodc=iodc, iode=iodc & 0xFF)
+    write_rinex_nav(tmp_path / "f.nav", [eph], {eph.prn: TOW})
+    last = (tmp_path / "f.nav").read_text().splitlines()[-1]
+    assert float(last[23:42]) == hours
+    assert read_rinex_nav(tmp_path / "f.nav")[0][0].fit == fit
+
+
+def test_write_rinex_nav_lays_a_record_out_as_table_a6_has_it(tmp_path):
+    # eight lines of 80 columns: the satellite and its epoch in 23, then fields of 19
+    eph = replace(constellation()[0], fit=1, iodc=497, iode=497 & 0xFF)
+    write_rinex_nav(tmp_path / "r.nav", [eph], [TOW])
+    lines = (tmp_path / "r.nav").read_text().split("END OF HEADER\n")[1].splitlines()
+    rows = [
+        (eph.af0, eph.af1, eph.af2),
+        (eph.iode, eph.crs, eph.delta_n, eph.m0),
+        (eph.cuc, eph.e, eph.cus, eph.sqrt_a),
+        (eph.toe, eph.cic, eph.omega0, eph.cis),
+        (eph.i0, eph.crc, eph.omega, eph.omega_dot),
+        (eph.idot, eph.code_l2, 2190, eph.l2p),
+        (ura_metres(eph.ura), eph.health, eph.tgd, eph.iodc),
+        (TOW, 26.0, 0.0, 0.0),
+    ]
+    assert len(lines) == 8 and lines[0][:23] == f"G{eph.prn:02d} 2021 12 26 08 00 00"
+    assert all(line[:4] == "    " for line in lines[1:])
+    for line, start, row in zip(lines, [23] + [4] * 7, rows, strict=True):
+        assert len(line) == start + 19 * len(row) == 80
+        fields = [line[start + 19 * k : start + 19 * (k + 1)] for k in range(len(row))]
+        assert all(re.fullmatch(r"[ -]\d\.\d{12}E[+-]\d\d", f) for f in fields), line
+        assert [float(f) for f in fields] == [pytest.approx(v, rel=1e-12) for v in row]
+
+
+def test_write_rinex_nav_writes_one_exponent_letter(tmp_path):
+    # RINEX 3.05, 6.8: a file uses one
+    ephs = constellation()
+    write_rinex_nav(tmp_path / "n.nav", ephs, {e.prn: TOW for e in ephs}, IONO)
+    text = (tmp_path / "n.nav").read_text()
+    assert "E-0" in text and not re.search(r"\dD[+-]\d", text)
+    assert read_rinex_nav(tmp_path / "n.nav")[1] == IONO
+
+
+def test_a_navigation_file_with_two_data_sets_serves_both_sides_of_the_change(tmp_path):
+    # the later set alone is out of reach of an epoch before it took over
+    old = replace(ephemeris(), iodc=10, iode=10, toe=28800.0, toc=28800.0)
+    new = replace(old, iodc=11, iode=11, toe=36000.0, toc=36000.0)
+    write_rinex_nav(tmp_path / "one.nav", [new], [28800.0])
+    write_rinex_nav(tmp_path / "two.nav", [old, new], [28740.0, 28800.0])
+    one, two = (read_rinex_nav(tmp_path / name)[0] for name in ("one.nav", "two.nav"))
+    assert select_ephemeris(one, old.prn, 28770.0) is None
+    assert select_ephemeris(two, old.prn, 28770.0).iode == 10
+    assert select_ephemeris(two, old.prn, 36000.0 - 3000.0).iode == 11
+    with pytest.raises(ValueError):
+        write_rinex_nav(tmp_path / "bad.nav", [old, new], [28740.0])
