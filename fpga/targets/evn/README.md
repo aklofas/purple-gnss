@@ -197,13 +197,17 @@ wires and no supply wire between the boards.
 2. Put the six pins on OCTOSPI1 (alternate function 9 on PB2, PD11, PD12, PE2 and PD13, 10 on
    PG6; the OCTOSPI I/O manager's port 1) and configure it for indirect mode (IMODE and
    ADMODE = 1 line, DMODE = 1 line or 4):
-   instruction 8 bits, address 32 bits (AR = the word address << 16 | the word count << 8 |
-   the header's check byte, sent high byte first), 8 dummy cycles on reads and none on
+   instruction 8 bits, address 32 bits (AR = address << 16 | count byte << 8 | check byte,
+   sent high byte first: the word address, the header's count byte, which is the word count
+   and 0 for 256 words, and the header's check byte), 8 dummy cycles on reads and none on
    writes, DLR = 4n + 2 for a read of n words and 4n + 1 for a write (the CRC-16 and a
    read's closing byte are clocked as data), CKMODE 0 (clock idle low), SSHIFT 0 (1 above about 20 MHz: the read
    data is 14 to 18 ns behind the falling edge of CLK), DLYBYP 1 (no delay block), DEVSIZE
-   31 (the address is a word index, so the OCTOSPI's byte-based size check must never bind),
-   and a prescaler for a CLK of up to 25 MHz (kernel clock / (PRESCALER + 1)). Every other
+   31 (the address is a word index, and with 31 the OCTOSPI's byte-based size check binds
+   only at word address 0xFFFF, where the map has nothing),
+   and a prescaler for a CLK of up to 25 MHz (kernel clock / (PRESCALER + 1)). FMODE is 00
+   for a write frame and 01 for a read (indirect write and indirect read), and EN is set
+   once the rest is written. Every other
    OCTOSPI field stays at its reset value of 0 (DQSE, CSBOUND, REFRESH, MAXTRAN, DMM: do not
    start from a flash memory's configuration). Do not go
    much below 1 MHz: a dump's service in step 4 is a burst of eight words and a write,
@@ -213,7 +217,9 @@ wires and no supply wire between the boards.
    least a CLK cycle between commands; the slave wants five fabric clocks, 143 ns at the
    slowest, so from 7 MHz up set CSHT for it
    ([Frame spacing](../../README.md#frame-spacing)). Words go out high byte first, so
-   byte-swap each 32-bit word of a little-endian buffer. The command bytes are 0x01 read and
+   byte-swap each 32-bit word of a little-endian buffer, and feed the FIFO four bytes per
+   write to the data register while four are left
+   ([Master timing and settings](../../README.md#master-timing-and-settings)). The command bytes are 0x01 read and
    0x81 write, plus 0x40 to auto-increment the address and 0x20 for data on four lanes.
    Every frame carries its word count and check byte; append the CRC-16 to every write, and
    take a read's words only when its CRC-16 and closing byte are right

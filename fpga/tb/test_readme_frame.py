@@ -9,6 +9,7 @@ from fpgamodel.channel import code_step, nco_step
 from tb.conftest import FPGA
 
 SECTION = (FPGA / "README.md").read_text().split("\n## SPI transaction\n")[1].split("\n## ")[0]
+EVN_GUIDE = (FPGA / "targets" / "evn" / "README.md").read_text()
 
 
 def _example(label: str) -> bytes:
@@ -47,6 +48,22 @@ def test_example_read():
     reply = _example("the slave's reply  ")
     assert reply == R.ID_VALUE.to_bytes(4, "big") + frame.read_tail(head, [R.ID_VALUE])
     assert frame.check_read(head, reply) == [R.ID_VALUE]
+
+
+def test_the_octospi_address_word_packs_the_header_at_every_count():
+    # the master profile sends the header's last four bytes as one 32-bit address, high byte
+    # first: the word address, the count byte and the check byte. 256 words go as a count
+    # byte of 0; packed as the number 256 they would add one to the word address
+    for text in (SECTION, EVN_GUIDE):
+        assert "AR = address << 16 | count byte << 8 | check byte" in " ".join(text.split())
+        assert "0 for 256 words" in " ".join(text.split())
+    addr = R.ch(0, R.CODE_WR_DATA)
+    for n in (1, 255, 256):
+        head = frame.header(R.CMD_WRITE, addr, n)
+        ar = addr << 16 | head[3] << 8 | head[4]
+        assert head[3] == n % 256
+        assert bytes([head[0]]) + ar.to_bytes(4, "big") == head
+    assert (addr << 16 | 256 << 8) >> 16 == addr + 1
 
 
 def test_command_bytes():
