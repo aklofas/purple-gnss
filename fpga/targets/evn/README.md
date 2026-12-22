@@ -287,14 +287,10 @@ channel with `CH_CTRL` = 5 (input 1); one `PLAYBACK_CTRL` write starts both stre
 `recording_l1_on_input_0_l5_and_e5a_on_input_1` in `fpga/tb/cocotb_core.py` is that in
 simulation.
 
-What has run on a board: with the builds of register map 0x0400, whose channels were of one
-kind per build, these steps returned the model's sums in every dump, six from the L1 C/A
-builds and eight from the one-channel build with a GPS L5 signal of the recording and from
-the first and last channel of the eight-channel build with a GPS L5 and a Galileo E5a
-signal. Those builds spoke the frame before this one, without a count or a CRC. With the
-builds of register map 0x0500 and the checked frame, the L1 C/A steps returned the model's
-sums from a one-channel build and from the first and last channel of a ten-channel build,
-and the two bands at once (an L1 C/A channel on input 0 and a pilot channel with a GPS L5
-signal of the recording on input 1, on the first and last slot of the ten-channel build and
-with the slots swapped) the model's sums from both channels. A Galileo E5a signal has run
-with these builds in simulation only.
+What has run on a board with this map and frame: the L1 C/A steps, on a one-channel build
+and on the first and last channel of a ten-channel build, and the two bands at once with a
+GPS L5 signal of the recording on input 1; every dump's sums were the model's. A Galileo
+E5a signal has not: it ran on a board only with the builds before the checked frame, and
+in simulation it runs on the core's register bus (the case named above), not through the
+SPI slave. The record, with the rates, lanes and builds, is in
+[Master timing and settings](../../README.md#master-timing-and-settings).

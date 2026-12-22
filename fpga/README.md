@@ -3,6 +3,13 @@
 The hardware receiver's FPGA side: shared Verilog cores, a bit-true Python model of them, a
 cocotb bench that holds the two to exact agreement, and one top level per board.
 
+The FPGA does what has to happen at the sample rate: the correlator channels with their
+NCOs, the latches that time measurements and outside events, and the link to the MCU. What
+is slower is the firmware's: acquisition, the tracking loops that steer the NCOs from the
+channels' sums, bit and frame sync, the navigation data and the position. The loops are
+here as well, in the model, as the benches close them around the RTL
+([Closed-loop tracking](#closed-loop-tracking)).
+
 ```
 fpga/
   rtl/        shared Verilog modules
@@ -21,6 +28,21 @@ to build for a board, at its target's README.
 |---|---|---|
 | [`targets/evn`](targets/evn/README.md) | Lattice LIFCL-40-EVN | SPI (one or four data lanes) and the event input on the Raspberry Pi header, sample pins on a PMOD header, fabric clock from the internal oscillator, GPLL as a lock check |
 
+Ten channels are what the device takes with this toolchain. The count stated is the
+largest that places and routes from three placement seeds (`SEED=1`, `2`, `3`) with the
+fabric clock at least 20 % above its 40.1 MHz constraint and the SCK domain at least 20 %
+above its 25 MHz. Ten channels fill 62 % of the logic cells and route from all three
+in six to seven minutes, at 85.9 to 93.5 MHz and 170.4 to 175.3 MHz. Eleven
+(21,569 cells, 67 %) were tried from six seeds and route from two, seeds 1 and 6, in 12
+and 19 minutes, at 59.5 and 61.3 MHz and 175.7 and 124.6 MHz. From seeds 2 to 5 the
+router was stopped after 45 minutes with 757 to 2,231 overused wires, more than at its
+best in each run (216 to 1,522). Twelve (23,018 cells, 71 %) route from one seed of six,
+seed 6, at 59.9 MHz, and thirteen (25,083 cells, 78 %) from none of seeds 1 to 3. A
+build that routes from one seed is a valid image, so an eleven-channel one can be had by
+trying seeds. Which seeds route is chance at this fill: a version of the design that
+differed by one term in the SPI slave routed eleven from five of the same six seeds and
+twelve from none. A count that fails one seed of the first three is not the count stated.
+
 Synthesis of the `evn` target with Yosys, nextpnr-nexus and prjoxide (LIFCL-40: 32,256 logic
 cells as nextpnr counts them, each a LUT4 site, and 84 EBR):
 
@@ -38,21 +60,6 @@ at the master. LUT4 counts move by a few percent from one version of the tools t
 and with an unrelated small change (each build's `report.txt` names the versions); the
 flip-flop and EBR counts do not.
 
-Ten channels are what the device takes with this toolchain. The count stated is the
-largest that places and routes from three placement seeds (`SEED=1`, `2`, `3`) with the
-fabric clock at least 20 % above its 40.1 MHz constraint and the SCK domain at least 20 %
-above its 25 MHz. Ten channels fill 62 % of the logic cells and route from all three
-in six to seven minutes, at 85.9 to 93.5 MHz and 170.4 to 175.3 MHz. Eleven
-(21,569 cells, 67 %) were tried from six seeds and route from two, seeds 1 and 6, in 12
-and 19 minutes, at 59.5 and 61.3 MHz and 175.7 and 124.6 MHz. From seeds 2 to 5 the
-router was stopped after 45 minutes with 757 to 2,231 overused wires, more than at its
-best in each run (216 to 1,522). Twelve (23,018 cells, 71 %) route from one seed of six,
-seed 6, at 59.9 MHz, and thirteen (25,083 cells, 78 %) from none of seeds 1 to 3. A
-build that routes from one seed is a valid image, so an eleven-channel one can be had by
-trying seeds. Which seeds route is chance at this fill: a version of the design that
-differed by one term in the SPI slave routed eleven from five of the same six seeds and
-twelve from none. A count that fails one seed of the first three is not the count stated.
-
 Each of the two playback RAMs takes 18 EBR: a 32-bit word only fits the block's 512 × 36 geometry,
 so 9,216 words need 18 blocks (packing 18 samples into 36-bit words would hold 165,888 samples
 in the same 18 blocks; 16 blocks hold 131,072 samples as 32-bit words). A channel adds about
@@ -63,7 +70,8 @@ flip-flops are the correlator (`rtl/channel.v`: the NCOs, the code lookup, the e
 accumulators, their holding registers and the measurement latch), and two fifths and 281
 flip-flops the channel's slot of the register map (`rtl/ch_slot.v`: the step, phase, length
 and first-sample words, the pending and missed logic and the slot's share of the readback
-mux). The stored copies of the three phase words are 80 of the slot's flip-flops. They serve the three-way reload: a write to one phase word loads all
+mux). The stored copies of the three phase words are 80 of the slot's flip-flops in the
+default build (32, 32 and 16 bits; 76 with 1,023-chip code memories). They serve the three-way reload: a write to one phase word loads all
 three into the NCOs, the other two as they were last written. Without the copies a phase
 write would load its own word only, so a master that rewrites one phase word after a run
 would find the other two where the run left them; one that writes all three, as
@@ -71,12 +79,14 @@ would find the other two where the run left them; one that writes all three, as
 when the channel count matters. With 1,023-chip code memories and no data code
 (`build.sh 12 ca`) a channel has one EBR and six sums, and twelve route from seed 1, the
 only one tried, with the fabric clock at 68.5 MHz.
-The fabric clock on the EVN is 37.5 MHz; the target design's is 38.4 MHz. The SPI slave's frame
+The fabric clock on the EVN is 37.5 MHz nominal, from the internal oscillator, whose
+tolerance puts it between 34.9 and 40.1 MHz; the target design's is 38.4 MHz. The SPI slave's frame
 logic is a second clock domain, clocked by SCK and constrained at its rated 25 MHz.
 
 ## Running the bench
 
-From the repository root, in the virtual environment that holds `pyrx`, with Icarus Verilog on
+From the repository root, in the virtual environment that holds `pyrx` (Python 3.12 or
+later), with Icarus Verilog on
 the path (Verilator too for lint and the closed-loop run, and Yosys for the check of the
 core's parameter limits in the synthesis tool, which is skipped without it, as the lint test
 is without ruff):
@@ -93,9 +103,9 @@ an unrelated package.
 Tests on the two recordings (`L1_20211226_082401_24MHz_I.bin` and
 `L5_20211226_082401_24MHz_IQ.bin`) need `PYRX_CAPTURES` set to the directory holding them, exactly as the
 `pyrx` suite does; without it they skip (the SPI board sequence still runs on synthetic
-samples). With `PYRX_REQUIRE_CAPTURES=1` as well, the tests on the recording fail without
-it, so a gate run, `PYRX_CAPTURES=… PYRX_REQUIRE_CAPTURES=1 .venv/bin/pytest fpga`, cannot
-pass by skipping them. That check comes first: with it set and a recording missing, the
+samples). With `PYRX_REQUIRE_CAPTURES=1` as well, the tests on a recording fail when it
+is missing, so a gate run, `PYRX_CAPTURES=… PYRX_REQUIRE_CAPTURES=1 .venv/bin/pytest fpga`,
+needs both files and cannot pass by skipping them. That check comes first: with it set and a recording missing, the
 closed-loop runs fail too, whether or not `FPGA_SLOW` asks for them. The same switch fails
 the tests that need Yosys or ruff when the tool is missing. A switch (`PYRX_REQUIRE_CAPTURES`,
 `FPGA_SLOW`, `WAVES`) is off when it is unset, empty or 0.
@@ -111,12 +121,14 @@ The cocotb benches build the RTL with Icarus by default (`SIM=verilator` selects
 stream their samples from a hex file through a small Verilog wrapper, so simulation time is
 spent in the simulator, not in Python; the core and SPI benches load the playback RAM through
 register writes. Run the benches serially: the cases of a bench share its build directory,
-and the workers of a `pytest -n` run would all build it at once, so a worker that finds a
-build missing or older than its sources fails its cases and says so. A case that draws random
+and the workers of a `pytest -n` run would all build it at once, so a worker never builds:
+it fails its cases, and says so, unless the build directory holds an image and a
+`built-from` marker with the digest of the sources as they are now (a serial run writes
+it; the files' times decide nothing). A case that draws random
 numbers logs its seed, and `COCOTB_RANDOM_SEED=N` with the same case repeats the run (cocotb
 derives each case's numbers from the seed and the case's name, so another case, or a copy of
 the bench under another module name, draws other numbers).
-The whole `fpga` run takes about twenty-five minutes; the two channel cases on
+The whole `fpga` run takes about twenty-eight minutes; the two channel cases on
 200 ms of the L1 recording are 90 s each, the two on 100 ms of the L5 band recording 45 s each.
 
 ## Sample encoding and channel arithmetic
@@ -263,8 +275,7 @@ them at once.
 
 Not built: anything for secondary codes in the FPGA and the search for them; tracking of
 Galileo E1, which wants dumps at the 1 ms epochs inside its 4 ms code (`CODE_EPOCHS` is in
-the map for that and reads 1) and a check against the side peaks of its correlation; a
-check on the link's frames (a word corrupted on the wires is taken as it arrives); and
+the map for that and reads 1) and a check against the side peaks of its correlation; and
 sixteen channels, eight satellites on two bands, which this device does not hold with this
 toolchain ([Boards](#boards)).
 
@@ -278,29 +289,37 @@ not the master goes on to clock them out, and a master repeats a read whose chec
 no register snapshots, latches or clears on a read; anything that needs a snapshot takes it on
 a write.
 
+The words used below. A *channel* is one correlator with its registers. The map has 32
+channel *slots*, a build fills the first `N_CHANNELS` of them, and channel k is the one in
+slot k. An *input* is one of the two sample streams, and each channel takes one (`CH_CTRL`
+bits 3:2); the *source* is where both inputs' samples come from, the pins or the playback
+RAMs (`CTRL` bit 2). A code *period* is `CH_CODE_LEN` chips. An *epoch* is the unit dumps
+are counted in, one code period in every build so far (`CODE_EPOCHS`). A *dump* is the set
+of sums over `CH_INTEG` epochs, handed to the master together.
+
 Global block at `0x0000`:
 
 | Offset | Name | Access | Notes |
 |---|---|---|---|
 | 0x00 | `ID` | R | `0x50474E53` |
-| 0x01 | `VERSION` | R | `0x001F0500`: bits 15:0 = `0x0500`, the register map's version (`0x0400` had one code length for all channels of a build, read at 0x10 as `CODE_LEN`, and one sample input with its format in `CTRL` bit 3 and its playback RAM at 0x100, closed a dump burst with the dump count alone (called `EPOCH` then) and acknowledged dumps with a bit mask at 0x07, `DUMP_CLEAR`; `0x0300` had six sums in every build, the dump burst's closing word fixed at 0x16, the measurement latch at 0x18, real samples only and a code write address that wrapped at the code's length; `0x0200` an oversampled single-lane SPI slave whose command bytes carried no signature, a code NCO limited to a quarter chip per sample, one code period per dump and no `CH_START_SAMPLE`); bit 16 = measurement latch, bit 17 = `CH_START_SAMPLE`, bit 18 = SCK-clocked slave with a four-lane data phase, bit 19 = event stamp, bit 20 = SPI frames with a word count and a check byte in the header (without it, `0x000F0500`, a frame was a command byte ending in the signature `10110`, the address, and words for as long as chip select stayed low) |
-| 0x02 | `CTRL` | RW | bit0 global enable, bit1 soft reset (self-clearing, resets everything but the RAM contents: playback samples and code chips; the other bits of the write that sets it are cleared with the rest, as is a write on the bus clock right after it, so write the mode again afterwards), bit2 source of both inputs (0 pins, 1 playback); bit 3 reads 0 and is ignored (the sample format is `INPUT_FMT`) |
-| 0x03 | `STATUS` | R | bit0 pll_lock, bit1 playback running, bit2 playback done |
-| 0x04 | `SAMPLE_CNT_LO` | R | valid samples since reset, counted while `CTRL` bit 0 is set; live |
+| 0x01 | `VERSION` | R | `0x001F0500`: bits 15:0 = `0x0500`, the register map's version; bit 16 = measurement latch, bit 17 = `CH_START_SAMPLE`, bit 18 = SCK-clocked slave with a four-lane data phase, bit 19 = event stamp, bit 20 = SPI frames with a word count and a check byte in the header. A master compares the whole word: an image with another map version or without bit 20 lays out its registers or its frames differently, and this page describes neither |
+| 0x02 | `CTRL` | RW | bit0 global enable, bit1 soft reset (self-clearing, resets everything but the RAM contents: playback samples and code chips; the other bits of the write that sets it are cleared with the rest, as is a write on the bus clock right after it, so write the mode again afterwards; a second soft reset on that clock is taken, and the clock after it is then lost as well), bit2 source of both inputs (0 pins, 1 playback); bit 3 reads 0 and is ignored (the sample format is `INPUT_FMT`) |
+| 0x03 | `STATUS` | R | bit0 pll_lock, bit1 playback running, bit2 playback done. On the register bus a read on the clock right after a `PLAYBACK_CTRL` start still returns the last run's done; the clock after that shows the new run. A read over the SPI is always later |
+| 0x04 | `SAMPLE_CNT_LO` | R | valid samples since reset, counted while `CTRL` bit 0 is set; live. The count is 48 bits and wraps to 0 (after 85 days at 38.4 MHz) |
 | 0x05 | `SAMPLE_CNT_HI` | R | bits 47:32 of the same count, live: for a coherent 48-bit value use `MEAS_SAMPLE_LO/HI` after a `MEAS_TRIG`, or read `LO`, `HI`, `LO` and retry when `LO` wrapped |
 | 0x06 | `DUMP_PENDING` | R | bit k = channel k holds a dump that has not been acknowledged (`DUMP_ACK[k]`) |
 | 0x08 | `MEAS_TRIG` | W | write 1: measurement strobe on the next valid sample after the write; a write on the clock of a periodic strobe gets its own strobe one valid sample later |
 | 0x09 | `MEAS_PERIOD` | RW | valid samples between periodic strobes, counted from the write: `MEAS_PERIOD` valid samples pass after it without a periodic strobe and the next one is latched (its `MEAS_SAMPLE` is the sample count after the write plus `MEAS_PERIOD`); 0 = off |
-| 0x0A | `N_CHANNELS` | R | |
+| 0x0A | `N_CHANNELS` | R | channels in this build, 1 to 32 (the core's `N_CHANNELS` parameter): 1 and 10 in the EVN images of [Boards](#boards) |
 | 0x0B | `PLAYBACK_CTRL` | W | bit0 start, one-shot from sample 0 of both playback RAMs |
 | 0x0C | `PLAYBACK_LEN` | RW | samples to play; a run plays at most `PB_DEPTH` of them, and the register reads back what was written, not the clamped length. 0 is done at once, and 0 is its reset value |
 | 0x0D | `PB_DEPTH` | R | size of each playback RAM in samples |
-| 0x0E | `MEAS_SEQ` | R | measurement strobes since reset; read it before and after a channel's `MEAS_*` words and read again if it changed |
+| 0x0E | `MEAS_SEQ` | R | measurement strobes since reset (32 bits; wraps to 0); read it before and after a channel's `MEAS_*` words and read again if it changed |
 | 0x0F | `LINK_STATUS` | R | the SPI slave's error counters; each counts frames modulo its width (65,536, 256 and 256), so compare two reads. Bits 15:0: frames rejected by their header, for a command byte without the signature or a check byte that does not match; nothing of such a frame reaches the bus. Bits 23:16: frames in which a request found no room on its way to the fabric side, a write word or a frame's header, a read's included (only a stalled fabric clock does this; from the first request refused, the rest of the frame is dropped too). Bits 31:24: read frames in which a word was due and had not arrived (the frame returns zeros from that word on and the complement of its CRC-16); the slave takes a word of the frame at the last bit of the one before it, so a read cut short can count here for a word the master did not go on to clock out. A read that finds a word of an earlier frame still waiting when its header ends counts here too, and is answered the same way ([Frame spacing](#frame-spacing)). A soft reset zeroes all three, on the fabric side: an event still on its way across from the SCK side when the reset is written counts after it |
-| 0x10 | `CODE_LEN_MAX` | R | chips of code memory per code, the largest `CH_CODE_LEN` a channel takes: 1023 or 10230 |
+| 0x10 | `CODE_LEN_MAX` | R | chips of code memory per code, the largest `CH_CODE_LEN` a channel takes (the core's `CODE_LEN` parameter): 10230 in the default build and 1023 in the one with C/A-length memories; a build can set any length up to 16,352 |
 | 0x11 | `N_SUMS` | R | correlator sums per dump: 6, or 8 in a build with the data code |
 | 0x12 | `CODE_EPOCHS` | R | epochs per code period: 1 in every build so far. An epoch is `CH_CODE_LEN` / `CODE_EPOCHS` chips, `CH_INTEG` counts epochs per dump and `DUMP_CNT` counts dumps. The number is one for the whole core, while the code length is each channel's: it can describe a build in which every channel is dumped the same number of times per code period, not Galileo E1 with four epochs in its code beside channels with one, which needs the number per channel |
-| 0x13 | `BUILD_ID` | R | which image this is: bits 31:4 the first seven hexadecimal digits of the commit it was built from, bit 0 set when the tree had uncommitted changes, bits 3:1 zero (`targets/evn/build.sh` sets it and writes it into `report.txt`); 0 in simulation and in a build made outside a checkout |
+| 0x13 | `BUILD_ID` | R | which image this is: the core's `BUILD_ID` parameter, 0 unless a build sets it. `targets/evn/build.sh` sets bits 31:4 to the first seven hexadecimal digits of the commit the image was built from, bit 0 when the tree had uncommitted changes and bits 3:1 to zero, and writes the word into `report.txt`; it reads 0 from a build made outside a checkout and in the benches, but for the case that sets one |
 | 0x14 | `N_INPUTS` | R | sample inputs: 2 |
 | 0x15 | `INPUT_FMT` | RW | bit i: the format of input i's samples (0 real, 1 complex, see above; reset 0; write it while the channels on that input are disabled: a change while one runs corrupts that dump, and since a disabled channel keeps its partial sums, enable each of them with the integration restart (`CH_CTRL` bit 1) or discard its first dump after a change) |
 | 0x16 | `LINK_STATUS2` | R | bits 15:0: write frames whose last word did not land, counted modulo 65,536: a CRC-16 that did not match, a frame that ended after its header and before its CRC-16 was complete, a word that found no room on its way to the fabric side (such a frame counts in `LINK_STATUS` bits 23:16 as well). A write frame whose header found no room is an overrun in `LINK_STATUS` and is not counted here, and neither is one rejected by its header (`LINK_STATUS` bits 15:0): [Writes](#writes) says what a master does with the three counts. A soft reset zeroes it. Bits 31:16 read zero |
@@ -310,7 +329,7 @@ Global block at `0x0000`:
 | 0x110 | `PB_ADDR1` | RW | the same for input 1's playback RAM, with its own index |
 | 0x111 | `PB_DATA1` | W | 16 samples of input 1, as `PB_DATA0`; auto-increments `PB_ADDR1` |
 | 0x200 | `EVT_CTRL` | RW | event stamp: bit0 enable, bit1 edge (0 rising, 1 falling) |
-| 0x201 | `EVT_SEQ` | R | events stamped since reset |
+| 0x201 | `EVT_SEQ` | R | events stamped since reset (32 bits; wraps to 0) |
 | 0x202, 0x203 | `EVT_SAMPLE_LO/HI` | R | the 48-bit sample count at the latest event, the count `MEAS_SAMPLE` uses |
 | 0x204 | `EVT_MISSED` | R | events dropped because they came before 16 samples had passed since the last stamp (32 bits; wraps to 0) |
 
@@ -326,14 +345,14 @@ Channel k at `0x1000 + k·0x100` (up to 32 channels):
 | 0x06 | `CODE_PHASE_FRAC` | W | bits 31:0 of the code phase's 34-bit chip fraction; written only while disabled |
 | 0x07 | `CODE_CHIP` | W | the code phase in quarter chips, 0 to 4·`CH_CODE_LEN` − 1 (4091 for L1 C/A): the chip index of the prompt tap times four, plus the top two bits of the chip fraction; written only while disabled; a value past the end is ignored |
 | 0x08 | `SPACING_Q` | RW | early/late offset in quarter chips, 1 or 2 (reset 1; 0 and 3 act as 1 and read back as written). A write acts from the next sample, so the dump under way when it lands holds early and late sums of both spacings |
-| 0x09 | `CODE_WR_ADDR` | RW | code word address, 10 bits: bits 8:0 the word index in a code (0..31 for 1023 chips, 0..319 for 10,230), bit 9 (0x200, `fpgamodel.regmap.CODE_WR_DATA_CODE`) selects the data code's memory. Each `CODE_WR_DATA` write that is taken adds 1, so after a memory's last word the index stands one past it (32 for 1023 chips, 320 for 10,230, whatever `CH_CODE_LEN` is) and stays there: it does not carry into bit 9 and does not wrap, and further writes are dropped until the address is written again. Write it before each code |
+| 0x09 | `CODE_WR_ADDR` | RW | code word address, 10 bits: bits 8:0 the word index in a code (0..31 for 1023 chips, 0..319 for 10,230), bit 9 (0x200, `fpgamodel.regmap.CODE_WR_DATA_CODE`) selects the data code's memory. Each `CODE_WR_DATA` write that is taken adds 1, so after a memory's last word the index stands one past it (32 for 1023 chips, 320 for 10,230, whatever `CH_CODE_LEN` is) and stays there: it does not carry into bit 9 and does not wrap, and further writes are dropped until the address is written again. Write it before each code. A write to the address itself is taken on an enabled channel too, where `CODE_WR_DATA` is not |
 | 0x0A | `CODE_WR_DATA` | W | 32 chips, bit i = chip 32·index+i, set = chip value −1 (chip 0 is the first chip of the code's period, the first one a signal definition lists: Galileo E5a-I code 1, listed as 3CEA9D… in hexadecimal, has 0xB9573C in bits 23:0 of word 0); auto-increments `CODE_WR_ADDR`; burst it with a fixed address (command bit 6 = 0). Taken only while the channel is disabled: a write to an enabled channel changes nothing, the address included. A write to a word the build does not have (an index past the memory's last word, or the data code in a build without one) is dropped and leaves the address where it is |
-| 0x0B | `DUMP_CNT` | R | dumps since the reset, counted when the dump lands two clocks after its last sample: the first dump is 1 |
+| 0x0B | `DUMP_CNT` | R | dumps since the reset, counted when the dump lands two clocks after its last sample: the first dump is 1. 32 bits; it wraps to 0 after 2^32 dumps (49.7 days of 1 ms dumps), and 0 is then a dump's count like any other |
 | 0x0C | `DUMP_MISSED` | R | dumps that landed while the pending bit was still set (16 bits; wraps to 0, so compare two reads modulo 2^16) |
 | 0x0D | `CH_INTEG` | RW | epochs (code periods, with `CODE_EPOCHS` = 1) per dump, 1 to 20 (reset 1; a write of 0 stores 1, of more than 20 stores 20); takes effect at the next dump, or at once while disabled and in the seven clocks after the enable is written |
 | 0x0E | `CODE_STEP_HI` | W | bits 33:32 of the code NCO step (reset 0): 0 for any code below a quarter chip per sample, L1 C/A included; 1 for a 10.23 Mchip/s code at 38.4 MHz. Staged like `CARR_STEP` until `CODE_STEP` is written |
 | 0x0F | `DUMP_HEAD` | R | the same word as 0x0B, the first word of a dump burst |
-| 0x10..0x15 | `IE, QE, IP, QP, IL, QL` | R | the last dump, sign-extended 25-bit sums |
+| 0x10..0x15 | `IE, QE, IP, QP, IL, QL` | R | the last dump: the in-phase and quadrature sums of the early, prompt and late taps, each a two's-complement number of 25 bits, sign-extended to the 32-bit word. Like every word it crosses the link high byte first |
 | 0x16, 0x17 | `IPD, QPD` | R | the data code's prompt sums of the last dump, in a build with `N_SUMS` = 8 |
 | the rest of 0x10..0x2F | `DUMP_TAIL` | R | bits 31:24 the channel's number k, bits 23:16 zero, bits 15:0 the low half of `DUMP_CNT`. Every offset of the dump block that holds no sum in this build reads this word (from 0x18 on with eight sums, from 0x16 on with six): an auto-increment read of `N_SUMS` + 2 words from 0x0F is `DUMP_HEAD`, the build's sums, `DUMP_TAIL` |
 | 0x30..0x35 | `MEAS_CODE_PHASE_FRAC, MEAS_CODE_CHIP, MEAS_CARR_PHASE, MEAS_DUMP_CNT, MEAS_SAMPLE_LO, MEAS_SAMPLE_HI` | R | the measurement latch: the channel's code phase (low 32 fraction bits, and the quarter-chip index as in `CODE_CHIP`), carrier NCO phase and dump count as they stood before the strobed sample (the count includes a dump completed the sample before, which `DUMP_CNT` shows two clocks later), and that sample's count (48 bits, the same in every channel) |
@@ -830,20 +849,13 @@ checks, whichever level lane 0 holds after the header.
 
 ### Master timing and settings
 
-On the EVN, wired to a NUCLEO-H723ZG's OCTOSPI with 20 cm jumper wires, the board sequence
-returned the model's dumps on one lane and on four at 4.27, 16 and 21.3 MHz and at 32 MHz
-with the master sampling half a clock late, and on the first and last channel of a
-twelve-channel build at the same rates on four lanes. The builds with 10,230-chip codes
-returned the model's eight sums from recorded GPS L5 samples, one bit per part: one channel
-on four lanes at the same rates and on one lane at 4.27 and 21.3 MHz, the first and last
-channel of an eight-channel build on four lanes at 21.3 MHz and at 32 MHz sampled late, and
-those two channels at 21.3 MHz with a Galileo E5a signal as well. Those runs were of the
-builds with register map 0x0400, which had one kind of channel per build, and of the frame
-before this one, without a count or a CRC. The builds of map 0x0500 with the checked frame
-ran the sequence as well: one channel returned the model's dumps on one lane and on four at
-the same four rates, and the first and last channel of a ten-channel build on four lanes at
-those rates and on one lane at 21.3 MHz. With an L1 C/A channel on one sample input and a
-pilot channel on the other in one playback, on the first and last slot of that build, both
+On the EVN, wired to a NUCLEO-H723ZG's OCTOSPI with 20 cm jumper wires, the builds of this
+map and frame ran the board sequence of the target's README: one channel returned the
+model's dumps on one lane and on four at 4.27, 16 and 21.3 MHz and at 32 MHz with the
+master sampling half a clock late, and the first and last channel of a ten-channel build
+on four lanes at those rates and on one lane at 21.3 MHz. With an L1 C/A channel on one sample input and a
+pilot channel on the other in one playback, on the first and last slot of that build and
+with the two swapped, both
 returned the model's sums from the L1 and the GPS L5 samples on four lanes at the four rates
 and on one lane at 4.27 and 21.3 MHz (the Galileo E5a signal was not run). Both link counter
 words stayed zero and no read failed its check. Frames a healthy master never sends were
@@ -853,8 +865,20 @@ this one in `LINK_STATUS` bits 15:0, a wrong CRC-16 on a write and a write that 
 its CRC-16 in `LINK_STATUS2`. That run had the MCU's data pins at medium speed; at their
 fastest setting, on one ground wire, some 256-word write frames on four lanes at 16 and
 21.3 MHz reached the slave with one clock edge too many and were counted in `LINK_STATUS2`
-([Wiring to the Nucleo](targets/evn/README.md#wiring-to-the-nucleo)). The pin timing that
-follows was measured on the slave of map 0x0300. Read data changed 14 to 18 ns after the falling edge of SCK, measured at the master's
+([Wiring to the Nucleo](targets/evn/README.md#wiring-to-the-nucleo)).
+
+Earlier builds ran the same sequence, and what they showed is no evidence for this frame:
+they had register map 0x0400, with one kind of channel per build, and the frame before
+this one, without a count or a CRC. Their L1 C/A builds returned the model's dumps on one
+lane and on four at the same four rates, and from the first and last channel of a
+twelve-channel build at those rates on four lanes. Their builds with 10,230-chip codes
+returned the model's eight sums from recorded GPS L5 samples, one bit per part: one channel
+on four lanes at the same rates and on one lane at 4.27 and 21.3 MHz, the first and last
+channel of an eight-channel build on four lanes at 21.3 MHz and at 32 MHz sampled late, and
+those two channels at 21.3 MHz with a Galileo E5a signal as well, the only board run of
+that signal.
+
+The pin timing that follows was measured on the slave of map 0x0300. Read data changed 14 to 18 ns after the falling edge of SCK, measured at the master's
 end of the wires, so a master that samples on the next rising edge needs SCK low for that long
 plus its own setup time: above about 20 MHz, sample half a clock late (the OCTOSPI's SSHIFT).
 
@@ -1082,17 +1106,21 @@ model's two loops give on the same samples.
 
 ## Quantization loss
 
-The channel works on 2-bit real or 1-bit complex samples with a 3-level local oscillator. Its
-cost against `pyrx`'s float correlator, measured by `fpgamodel.compare` as the ratio of post-correlation
-SNRs on the same samples (prompt power on the tracked PRN less the noise power, over the noise
-power: the mean prompt power on eight PRNs absent from the signal; 100 windows of one code
-period on L1 and 50 on the pilots, fixed NCO; pyrx's windows are sample-aligned 1 ms blocks and the model's are its dumps,
-the first of them partial for a nonzero code offset: with pyrx's windows started on the code
-periods instead, the two L1 rows below move by 0.01 dB or less, and on three more PRNs of the
-recording the figure moves by 0.06 to 0.25 dB, the scatter of an estimate from 100 windows
-and no cost of the misalignment;
-for a pilot, whose secondary code can change sign at every code period, pyrx's windows start
-with the code periods as the dumps do):
+The channel works on 2-bit real or 1-bit complex samples with a 3-level local oscillator.
+`fpgamodel.compare` measures what that costs against `pyrx`'s float correlator as the
+ratio of the two post-correlation SNRs on the same samples, and the loss column is that
+ratio in dB: how far the channel's SNR is below `pyrx`'s. An SNR is the prompt power on
+the tracked PRN less the noise power, over the noise power, the noise power being the mean
+prompt power on eight PRNs absent from the signal. Each is taken over 100 windows of one
+code period on L1 and 50 on the pilots, with a fixed NCO.
+
+On L1 the two sides' windows differ: `pyrx`'s are sample-aligned 1 ms blocks, and the
+model's are its dumps, the first of them partial for a nonzero code offset and counted with
+the rest. That is not a loss to add to the column. With `pyrx`'s windows started on the
+code periods instead, the two L1 rows below move by 0.01 dB or less, and on three more PRNs
+of the recording the figure moves by 0.06 to 0.25 dB, the scatter of an estimate from 100
+windows. For a pilot, whose secondary code can change sign at every code period, `pyrx`'s
+windows start with the code periods as the dumps do.
 
 | Signal | What the number measures | Loss |
 |---|---|---|
