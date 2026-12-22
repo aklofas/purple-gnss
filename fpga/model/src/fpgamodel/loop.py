@@ -434,6 +434,11 @@ def track_model(
         raise ValueError("strobes with no list to take the latched states")
     if list(strobes) != sorted(strobes) or (strobes and strobes[0] < 0):
         raise ValueError("the strobes are not sample indexes in ascending order")
+    if ch._periods:
+        raise ValueError(
+            f"the channel carries {ch._periods} code periods of an earlier integration: "
+            "its first dump would sum more than one, restart() it first"
+        )
     history: list[Epoch] = []
     waiting = list(strobes)
     pos = 0
@@ -470,10 +475,13 @@ def compare_with_pyrx(
     """(Doppler RMS difference in Hz, largest code-start difference in chips) against a pyrx
     TrackResult of the signal `spec`, over the epochs at or after `t_from` seconds. Every one
     of those epochs is compared, each with a pyrx window of its own: a reference that ends
-    before the run does, or starts after `t_from`, is an error."""
+    before the run does, or starts after `t_from`, is an error, and so is a history whose
+    compared epochs do not follow each other window by window (a dump missing or out of
+    its place)."""
     ref_start = ref.t + ((ref.code_offset - ref.t + 0.5 * CA_PERIOD) % CA_PERIOD) - 0.5 * CA_PERIOD
     dopp, code = [], []
     paired: set[int] = set()
+    previous = None
     for e in history:
         t_dump = e.sample / fs
         if t_dump < t_from:
@@ -484,7 +492,13 @@ def compare_with_pyrx(
                 f"the dump at {t_dump:.4f} s has no pyrx window of its own: the reference's "
                 f"windows start at {ref.t[1]:.4f} to {ref.t[-1]:.4f} s"
             )
+        if previous is not None and j != previous + 1:
+            raise ValueError(
+                f"the dump at {t_dump:.4f} s is in pyrx window {j} and does not follow the "
+                f"one before it, in window {previous}: a dump is missing or out of its place"
+            )
         paired.add(j)
+        previous = j
         # ref.doppler[j] is set after window j; the Doppler in force during it, like the one
         # this dump's update set for the channel's next period, is ref.doppler[j - 1]
         chip_rate = spec.chip_rate * (1.0 + ref.doppler[j - 1] / spec.carrier)

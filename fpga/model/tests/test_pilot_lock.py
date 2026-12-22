@@ -1,6 +1,7 @@
 """The pilot loop's loss rule and coast flag on directed dumps, without a recording: a seed
 made by hand at the start of a 1 s window and prompts of a chosen pattern."""
 
+import cmath
 import math
 
 import pytest
@@ -51,6 +52,19 @@ def feed(tr: PilotTracker, pattern: str, n: int = WINDOW) -> None:
         k = tr.epoch
         p = PROMPTS[pattern](k)
         tr.update(Dump(k + 1, 100, 0, int(p.real), int(p.imag), 100, 0, 0))
+
+
+def test_an_update_returns_the_steps_of_the_doppler_it_just_set():
+    # prompts 0.3 rad off the carrier: each 20 ms sum moves the Doppler at its last dump,
+    # and the words that dump's update returns hold the move
+    tr = tracker()
+    returned = [tr.steps()]
+    for _ in range(40):
+        k = tr.epoch
+        p = 1000 * chip(k) * cmath.exp(0.3j)
+        returned.append(tr.update(Dump(k + 1, 100, 0, p.real, p.imag, 100, 0, 0)))
+        assert returned[-1] == tr.steps()
+    assert [n for n in range(1, 41) if returned[n] != returned[n - 1]] == [20, 40]
 
 
 def test_two_windows_out_of_phase_lock_end_the_track_at_the_second():
