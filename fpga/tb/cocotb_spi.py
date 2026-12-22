@@ -2128,8 +2128,8 @@ async def pilot_dump_read_on_four_lanes_and_on_one(dut):
         assert await spi.read(R.ch(0, R.CODE_WR_ADDR)) == addr + 320
     await spi.write(R.PB_ADDR0, 0)
     await spi.write_words(R.PB_DATA0, pack_words(codes), increment=False)
+    await spi.write(R.INPUT_FMT, 1)  # before the enable, as the README has it
     await program_channel(spi, 0, None, steps)
-    await spi.write(R.INPUT_FMT, 1)
     await spi.write(R.CTRL, R.CTRL_ENABLE | R.CTRL_SOURCE_PLAYBACK)
     await start_playback(spi, len(codes))
     await ClockCycles(dut.clk, len(codes) + 50)

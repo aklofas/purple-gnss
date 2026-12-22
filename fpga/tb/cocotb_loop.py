@@ -203,10 +203,10 @@ async def closed_loop_rtl_pilot(dut):
     first_steps = tracker.steps()
     step_hi = first_steps[1] >> 32  # staged once: the loop moves the code step's low word only
     pilot, data = code_bits(spec.code(prn)), code_bits(spec.data_code(prn))
+    await spi.write(R.INPUT_FMT, 0b10)  # input 1 complex; input 0, without a stream, reads 0
     await program_channel(
         spi, 0, pilot, first_steps, data_words=data, phase=(carr_phase, frac, chip_q), input=1
     )
-    await spi.write(R.INPUT_FMT, 0b10)  # input 1 complex; input 0, without a stream, reads 0
     await spi.write(R.CTRL, R.CTRL_ENABLE)
     dut.stream_en.value = 1
 
@@ -353,10 +353,10 @@ async def common_latch_rtl(dut):
     chip_q1, frac1 = start_phase(acq1.code_offset, CA_CHIP_RATE * (1 + acq1.doppler / L1_FREQ))
     ca, ca_data = code_bits(gps_ca(prn)), ca_data_words(prn)
     pilot, data = code_bits(L5.code(prn)), code_bits(L5.data_code(prn))
+    await spi.write(R.INPUT_FMT, 0b10)  # input 0 real, input 1 complex
     await program_channel(
         spi, 0, ca, first_steps[0], data_words=ca_data, phase=(0, frac1, chip_q1), code_len=CA_LEN
     )
-    await spi.write(R.INPUT_FMT, 0b10)  # input 0 real, input 1 complex
     await spi.write(R.CTRL, R.CTRL_ENABLE)
     dut.stream_en.value = 1
 

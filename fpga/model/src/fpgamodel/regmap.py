@@ -118,6 +118,25 @@ CH_CTRL_ENABLE = 1 << 0
 CH_CTRL_INTEG_RESTART = 1 << 1
 CH_CTRL_INPUT_SHIFT = 2
 
+# How a register is accessed: a read-only word takes no write, a write-only word reads 0,
+# and every other register reads back what it holds. Addresses of the global block (DUMP_ACK
+# standing for the word of every slot), then offsets in a channel's block (DUMP_BLOCK_END
+# for every offset that reads DUMP_TAIL)
+READ_ONLY = (
+    ID, VERSION, STATUS, SAMPLE_CNT_LO, SAMPLE_CNT_HI, DUMP_PENDING, N_CHANNELS, PB_DEPTH,
+    MEAS_SEQ, LINK_STATUS, CODE_LEN_MAX, N_SUMS, CODE_EPOCHS, BUILD_ID, N_INPUTS,
+    LINK_STATUS2, EVT_SEQ, EVT_SAMPLE_LO, EVT_SAMPLE_HI, EVT_MISSED,
+)  # fmt: skip
+WRITE_ONLY = (MEAS_TRIG, PLAYBACK_CTRL, DUMP_ACK, PB_DATA0, PB_DATA1)
+CH_READ_ONLY = (
+    CH_START_SAMPLE_LO, CH_START_SAMPLE_HI, DUMP_CNT, DUMP_MISSED, DUMP_HEAD, IE, QE, IP, QP,
+    IL, QL, IPD, QPD, DUMP_BLOCK_END, MEAS_CODE_PHASE_FRAC, MEAS_CODE_CHIP, MEAS_CARR_PHASE,
+    MEAS_DUMP_CNT, MEAS_SAMPLE_LO, MEAS_SAMPLE_HI,
+)  # fmt: skip
+CH_WRITE_ONLY = (
+    CARR_STEP, CODE_STEP, CARR_PHASE, CODE_PHASE_FRAC, CODE_CHIP, CODE_WR_DATA, CODE_STEP_HI,
+)  # fmt: skip
+
 
 def ch_ctrl(enable: bool = True, input: int = 0, restart: bool = False) -> int:
     """The CH_CTRL word for an enable bit, a sample input and the integration restart."""
