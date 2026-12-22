@@ -78,7 +78,8 @@ logic is a second clock domain, clocked by SCK and constrained at its rated 25 M
 
 From the repository root, in the virtual environment that holds `pyrx`, with Icarus Verilog on
 the path (Verilator too for lint and the closed-loop run, and Yosys for the check of the
-core's parameter limits in the synthesis tool, which is skipped without it):
+core's parameter limits in the synthesis tool, which is skipped without it, as the lint test
+is without ruff):
 
 ```
 uv pip install --python .venv/bin/python -e 'fpga/model[dev]'
@@ -95,7 +96,9 @@ Tests on the two recordings (`L1_20211226_082401_24MHz_I.bin` and
 samples). With `PYRX_REQUIRE_CAPTURES=1` as well, the tests on the recording fail without
 it, so a gate run, `PYRX_CAPTURES=… PYRX_REQUIRE_CAPTURES=1 .venv/bin/pytest fpga`, cannot
 pass by skipping them. That check comes first: with it set and a recording missing, the
-closed-loop runs fail too, whether or not `FPGA_SLOW` asks for them.
+closed-loop runs fail too, whether or not `FPGA_SLOW` asks for them. The same switch fails
+the tests that need Yosys or ruff when the tool is missing. A switch (`PYRX_REQUIRE_CAPTURES`,
+`FPGA_SLOW`, `WAVES`) is off when it is unset, empty or 0.
 The closed-loop RTL runs are skipped unless `FPGA_SLOW=1` is set as well; run them with
 `PYRX_CAPTURES=… FPGA_SLOW=1 SIM=verilator .venv/bin/pytest fpga/tb/test_loop.py` (about three
 minutes for L1 C/A, one for the L5 pilot and five for the two bands at common latches). Lint: `verilator --lint-only -Wall fpga/rtl/*.v --top-module rx_spi` is clean,

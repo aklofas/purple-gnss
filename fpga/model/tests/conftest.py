@@ -4,10 +4,15 @@ from pathlib import Path
 import pytest
 
 
+def env_switch(name: str) -> bool:
+    """Whether the environment switch `name` is on: unset, empty and 0 are off."""
+    return os.environ.get(name, "") not in ("", "0")
+
+
 def skip_or_fail(reason: str) -> None:
-    """Skip a test that lacks the recording, or fail it when PYRX_REQUIRE_CAPTURES is set: a
-    gate run must not pass by skipping the tests that need the recording."""
-    if os.environ.get("PYRX_REQUIRE_CAPTURES"):
+    """Skip a test that lacks a recording or a tool, or fail it when PYRX_REQUIRE_CAPTURES is
+    set: a gate run must not pass by skipping the tests that need them."""
+    if env_switch("PYRX_REQUIRE_CAPTURES"):
         pytest.fail(f"{reason} (PYRX_REQUIRE_CAPTURES is set)")
     pytest.skip(reason)
 

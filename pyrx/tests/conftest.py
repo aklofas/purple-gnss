@@ -10,10 +10,15 @@ def pytest_collection_modifyitems(items):
     items.sort(key=lambda item: not item.path.stem.endswith("_reference"))
 
 
+def env_switch(name: str) -> bool:
+    """Whether the environment switch `name` is on: unset, empty and 0 are off."""
+    return os.environ.get(name, "") not in ("", "0")
+
+
 def skip_or_fail(reason: str) -> None:
     """Skip a test that lacks a recording or a tool, or fail it when PYRX_REQUIRE_CAPTURES is
     set: a gate run must not pass by skipping the tests that need the recordings."""
-    if os.environ.get("PYRX_REQUIRE_CAPTURES"):
+    if env_switch("PYRX_REQUIRE_CAPTURES"):
         pytest.fail(f"{reason} (PYRX_REQUIRE_CAPTURES is set)")
     pytest.skip(reason)
 

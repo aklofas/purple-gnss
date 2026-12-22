@@ -29,6 +29,9 @@ def test_waves_setting_selects_its_own_build(monkeypatch):
     plain = build_dir_for("tb_channel", SRC, {})
     monkeypatch.setenv("WAVES", "1")
     assert build_dir_for("tb_channel", SRC, {}) != plain
+    for off in ("", "0"):
+        monkeypatch.setenv("WAVES", off)
+        assert build_dir_for("tb_channel", SRC, {}) == plain
 
 
 def test_parameters_and_sources_select_their_own_builds():

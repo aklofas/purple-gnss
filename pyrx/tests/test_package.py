@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from conftest import skip_or_fail
 
 import pyrx
 
@@ -32,12 +33,26 @@ def test_version():
 def test_ruff_is_clean():
     ruff = shutil.which("ruff", path=str(Path(sys.executable).parent))
     if ruff is None:
-        pytest.skip("ruff not installed")
+        skip_or_fail("ruff not installed")
     root = Path(__file__).resolve().parents[1]
     run = subprocess.run(
         [ruff, "check", "--no-cache", str(root)], capture_output=True, text=True, check=False
     )
     assert run.returncode == 0, run.stdout
+
+
+def test_a_missing_ruff_skips_and_fails_under_the_gate(monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda *args, **kwargs: None)
+    for off in (None, "", "0"):
+        if off is None:
+            monkeypatch.delenv("PYRX_REQUIRE_CAPTURES", raising=False)
+        else:
+            monkeypatch.setenv("PYRX_REQUIRE_CAPTURES", off)
+        with pytest.raises(pytest.skip.Exception):
+            test_ruff_is_clean()
+    monkeypatch.setenv("PYRX_REQUIRE_CAPTURES", "1")
+    with pytest.raises(pytest.fail.Exception, match="ruff"):
+        test_ruff_is_clean()
 
 
 @pytest.mark.parametrize("module", ["pyrx.orbits", "pyrx.pvt", "pyrx.rtk", "pyrx.rinex", "pyrx.models"])

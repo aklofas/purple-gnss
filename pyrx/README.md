@@ -62,8 +62,10 @@ the broadcast orbits, E1 against E5a, the agreed fixes) (`test_rtk_reference.py`
 environment variable `PYRX_CAPTURES` pointing at a directory holding these files,
 and skip when it is unset; the observables, joint-observables, positioning and RTK
 tests also skip when `rnx2rtkp` is not on the path, and the RTK tests take a few
-minutes. With `PYRX_REQUIRE_CAPTURES=1` those skips become failures, so a gate run
-cannot pass by skipping them (the `fpga` tests on the recording fail the same way):
+minutes. With `PYRX_REQUIRE_CAPTURES=1` those skips become failures, and so does the
+skip of the lint test without ruff, so a gate run cannot pass by skipping them (the `fpga`
+tests on the recording fail the same way). This switch and `PYRX_UPDATE_GOLDENS` are off
+when unset, empty or 0:
 
 | File | Source | SHA-256 |
 |---|---|---|

@@ -3,11 +3,11 @@ normalizers of dated or timed output."""
 
 import dataclasses
 import difflib
-import os
 import re
 from pathlib import Path
 
 import numpy as np
+from conftest import env_switch
 
 from pyrx.codes import CA_CHIP_RATE, CA_PERIOD, gps_ca
 from pyrx.ephemeris import Ionosphere
@@ -36,10 +36,10 @@ GOLDEN_DIR = Path(__file__).parent / "golden"
 def check_golden(name: str, text: str) -> None:
     """Compare `text` with the golden file `tests/golden/<name>` byte for byte.
 
-    Set `PYRX_UPDATE_GOLDENS` to rewrite the file after a deliberate output change.
+    Set `PYRX_UPDATE_GOLDENS=1` to rewrite the file after a deliberate output change.
     """
     path = GOLDEN_DIR / name
-    if os.environ.get("PYRX_UPDATE_GOLDENS"):
+    if env_switch("PYRX_UPDATE_GOLDENS"):
         path.parent.mkdir(exist_ok=True)
         path.write_text(text)
     expected = path.read_text()
