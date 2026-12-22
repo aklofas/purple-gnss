@@ -281,7 +281,7 @@ Global block at `0x0000`:
 | 0x0C | `PLAYBACK_LEN` | RW | samples to play; a run plays at most `PB_DEPTH` of them, and the register reads back what was written, not the clamped length. 0 is done at once, and 0 is its reset value |
 | 0x0D | `PB_DEPTH` | R | size of each playback RAM in samples |
 | 0x0E | `MEAS_SEQ` | R | measurement strobes since reset; read it before and after a channel's `MEAS_*` words and read again if it changed |
-| 0x0F | `LINK_STATUS` | R | the SPI slave's error counters; each counts frames modulo its width (65,536, 256 and 256), so compare two reads. Bits 15:0: frames rejected by their header, for a command byte without the signature or a check byte that does not match; nothing of such a frame reaches the bus. Bits 23:16: frames in which a request found no room on its way to the fabric side, a write word or a frame's header, a read's included (only a stalled fabric clock does this; from the first request refused, the rest of the frame is dropped too). Bits 31:24: read frames in which a word was due and had not arrived (the frame returns zeros from that word on and the complement of its CRC-16); the slave takes a word of the frame at the last bit of the one before it, so a read cut short can count here for a word the master did not go on to clock out. A soft reset zeroes all three, on the fabric side: an event still on its way across from the SCK side when the reset is written counts after it |
+| 0x0F | `LINK_STATUS` | R | the SPI slave's error counters; each counts frames modulo its width (65,536, 256 and 256), so compare two reads. Bits 15:0: frames rejected by their header, for a command byte without the signature or a check byte that does not match; nothing of such a frame reaches the bus. Bits 23:16: frames in which a request found no room on its way to the fabric side, a write word or a frame's header, a read's included (only a stalled fabric clock does this; from the first request refused, the rest of the frame is dropped too). Bits 31:24: read frames in which a word was due and had not arrived (the frame returns zeros from that word on and the complement of its CRC-16); the slave takes a word of the frame at the last bit of the one before it, so a read cut short can count here for a word the master did not go on to clock out. A read that finds a word of an earlier frame still waiting when its header ends counts here too, and is answered the same way ([Frame spacing](#frame-spacing)). A soft reset zeroes all three, on the fabric side: an event still on its way across from the SCK side when the reset is written counts after it |
 | 0x10 | `CODE_LEN_MAX` | R | chips of code memory per code, the largest `CH_CODE_LEN` a channel takes: 1023 or 10230 |
 | 0x11 | `N_SUMS` | R | correlator sums per dump: 6, or 8 in a build with the data code |
 | 0x12 | `CODE_EPOCHS` | R | epochs per code period: 1 in every build so far. An epoch is `CH_CODE_LEN` / `CODE_EPOCHS` chips, `CH_INTEG` counts epochs per dump and `DUMP_CNT` counts dumps, so a build for a code that is dumped several times per period needs no other map |
@@ -593,12 +593,15 @@ After the dummy clocks the slave sends the N words, the CRC-16 and the closing b
 releases the lanes. The master computes the CRC-16 over the header it sent and the words it
 received, and takes the words only if that CRC and the closing byte are both right
 (`fpgamodel.frame.check_read`). A read that fails is repeated, which is always safe: no
-register reacts to a read.
+register reacts to a read. Bound the repeats, during service as at first contact: a link on
+which every read fails is down, and only a master that leaves the loop finds that out.
 
 If a word was not there in time (an underrun, counted in `LINK_STATUS` bits 31:24), the
 slave sends zeros from that word on and then a CRC-16 with every bit inverted, so the master
 discards the frame without having to read a counter. The closing byte, the complement of
-the low byte sent, is then the low byte of the right CRC.
+the low byte sent, is then the low byte of the right CRC. The mark is as strong as the
+checks it turns around: no single wrong bit lets a marked reply pass the master's two
+checks, two in the right places do.
 
 The closing byte is there for the read that nobody answers. After a header the slave
 rejected, in a frame it ignores, or from an FPGA that is not configured or is held in
@@ -632,16 +635,23 @@ that fails has written its earlier words as the wire carried them. For a master:
   before the pair if the link's counts moved over its frame.
 - After a burst into a playback RAM or a code memory that failed, write the index
   (`PB_ADDR0`, `PB_ADDR1`, `CODE_WR_ADDR`) again and repeat the frame: its earlier words
-  were written, and the index moved with them.
+  were written, and the index moved with them. The index is a write like any other, in a
+  frame of its own, and a burst behind an index that did not land goes over another block:
+  read the index back before the data, and after a failure go back to the last index that
+  was read back.
 - A write has no reply, so read the link's counters around the writes that matter.
   `LINK_STATUS2` counts the write frames whose last word did not land: a CRC-16 that did
   not match, a frame that ended after its header and before its CRC-16 was complete, a word
   that found no room on its way to the fabric side. Bits 15:0 and 23:16 of `LINK_STATUS` count the frames,
   writes among them, that were rejected by their header or lost a request; a write whose
   header was rejected or found no room is counted there only. When any of the three counts
-  has changed over a round of writes, repeat the round's writes. The counts do not say which
-  frame it was, and they do not need to: every write of a service round can be repeated, a
-  step update as its one frame and an acknowledgment by its count.
+  has changed over a round of writes, the round has to be made good, and the table below
+  says with which writes. The counts do not say which frame it was, and for the two writes
+  of a service round they do not need to: a step update is sent again as its one frame, with
+  the newest values, and an acknowledgment by its count. An update that lands only as a
+  repeat takes effect a code period later than the one it was computed for, and no register
+  says which period took it. If the read of the counts fails, read them again before
+  sending anything again: a repeat made on a guess sends the one-shot writes twice.
 - A `CH_CTRL` write with the restart bit is not repeated as it stood. If the first one
   landed, the repeat finds the channel running and ends the code period under way: with
   `CH_INTEG` = 3, a repeat during the second period puts the dumps at the ends of periods
@@ -650,10 +660,45 @@ that fails has written its earlier words as the wire carried them. For a master:
   it did not land; after a restart on a running channel, the time of the next dump says the
   same.
 
-Three kinds of write are lost without a count: one whose frame ends inside its header,
-one that follows another frame without a frame end between them
-([Frame spacing](#frame-spacing)), and one sent during a hard reset
-([Readiness](#readiness)).
+What the same write does when it is sent again, for every register a master writes:
+
+| Register | The same write again |
+|---|---|
+| `CTRL` | bits 0 and 2 are levels: no effect. Bit 1 resets again, and what was written since the first reset is gone. Write it as a one-word frame: as a word inside a burst it acts before the frame's check, and it zeroes the counts that would report the frame |
+| `INPUT_FMT`, `EVT_CTRL`, `PLAYBACK_LEN`, `SPACING_Q`, `CH_INTEG` | levels: no effect |
+| `MEAS_TRIG` | a second strobe, on a later sample |
+| `MEAS_PERIOD` | starts the count to the next strobe again, also with the value it already holds: every later strobe moves |
+| `PLAYBACK_CTRL` | starts the run again from sample 0 |
+| `PB_ADDR0`, `PB_ADDR1`, `CODE_WR_ADDR` | no effect until data is written |
+| `PB_DATA0`, `PB_DATA1`, `CODE_WR_DATA` | writes the word again, at the next index: write the index first |
+| `DUMP_ACK[k]` | no effect: the count is that of no later dump |
+| `CH_CTRL` | without the restart bit, no effect on the enable; the input is taken by a write that finds the channel disabled, so a disable sent twice with another input field changes the input the second time. With the restart bit: not as it stood (above) |
+| `CARR_STEP`, `CODE_STEP_HI` | no effect: they are staged |
+| `CODE_STEP` | commits what is staged at that moment: send it again only as the last word of its pair |
+| `CARR_PHASE`, `CODE_PHASE_FRAC`, `CODE_CHIP` | on a disabled channel each loads the three stored words again: no effect if nothing else was written in between. Ignored by an enabled channel |
+| `CH_CODE_LEN` | sets the code phase to 0 again: the phase words come after it |
+
+A write can also be lost, or land where it was not sent, without any count moving:
+
+- A frame that ends inside its header, one that follows another frame without a frame end
+  between them ([Frame spacing](#frame-spacing)), and one sent during a hard reset
+  ([Readiness](#readiness)) are lost.
+- A header can be damaged into another header that passes both checks
+  ([Header checks](#header-checks)), and the bit that tells a write from a read is one of
+  those the damage can change. A write taken for a read (`81 10 0E 01` arriving as
+  `01 10 0E 0A`: both have the check byte 0x85) writes nothing, and on four lanes the slave
+  drives its reply onto lanes the master is still driving. A read taken for a write puts
+  what the lanes hold into registers: the words before the last land, and only the last is
+  stopped by the CRC-16 and counted.
+- A clock gained or lost after the command byte is out of the signature's reach. Of the
+  headers shifted that way about one in 500 passes the check byte (134 of the 72,192 single
+  slips of the one-word writes of a ten-channel core), with an address or a count that was
+  not sent, and a count above one puts words on the bus ahead of the CRC-16. A slip among
+  the words leaves the CRC-16 alone, which one slipped frame in 65,536 passes.
+
+So "whole or not at all" holds for the frame as the slave decoded it. A master that must
+know a setting holds reads it back where it can be read, and takes the first dumps and
+latches of a channel as the check of the words that cannot.
 
 ### The two CRCs
 
@@ -737,7 +782,10 @@ input, see the target README) it ignores frames without counting them, and a fra
 when the reset ends is parsed from wherever it stands, so a hard reset must not come while a
 frame is in flight. A master that may be running when the FPGA is configured or reset reads
 `ID` and `VERSION` until both are right, giving up after a timeout, and then writes a soft
-reset, which zeroes `LINK_STATUS` and `LINK_STATUS2`, before its first other write. Those
+reset, which zeroes `LINK_STATUS` and `LINK_STATUS2`, before its first other write. No
+count reports a reset frame cut inside its header, so the master makes sure of it: it writes
+a nonzero `PLAYBACK_LEN` and reads it back, writes the reset, and reads `PLAYBACK_LEN` and
+`CTRL` as 0 before it goes on. After a soft reset every setting is written again. Those
 reads are safe to repeat blindly as one-word reads on one lane (`01 00 00 01 C0` and
 `01 00 01 01 D5`): a read the slave does not answer fails the master's check, and no part
 of either that a slave coming out of reset could take for a header passes the slave's two
