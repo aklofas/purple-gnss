@@ -33,8 +33,9 @@ ldc_set_location -site {G14} [get_ports btn_rst_n]
 # [get_ports {a b}], and build.sh counts the pulls that reach the FASM against these lines.
 # SCK and the data lanes are pulled down: SCK idles at mode 0's level while the Nucleo is not
 # driving it, and a lane nobody drives (every lane between frames, the read lanes during the
-# dummy cycles) reads as 0. Nothing drives the sample pins or the event input on the EVN, so
-# they are held at a defined level too.
+# dummy cycles) is pulled toward 0. The pull is weak: a lane the master drove high just
+# before can still read 1 (the README has a measured case). Nothing drives the sample pins
+# or the event input on the EVN, so they are held at a defined level too.
 ldc_set_port -iobuf {IO_TYPE=LVCMOS33 PULLMODE=DOWN} [get_ports spi_sck]
 ldc_set_port -iobuf {IO_TYPE=LVCMOS33 PULLMODE=DOWN} [get_ports {spi_io[0]}]
 ldc_set_port -iobuf {IO_TYPE=LVCMOS33 PULLMODE=DOWN} [get_ports {spi_io[1]}]
