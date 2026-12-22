@@ -64,6 +64,35 @@ def test_klobuchar_night_and_day():
     assert klobuchar(iono, 0.0, 0.0, 0.0, -0.1, 50400.0) == 0.0
 
 
+@pytest.mark.parametrize(
+    "lat, lon, az, el, tow, delay",
+    [
+        (0.63, 2.41, 1.1, 0.35, 21600.0, 9.312784),  # a low satellite to the east by day
+        (-0.4, -1.2, 4.0, 1.2, 70000.0, 4.793246),
+        (1.3, 0.2, 0.3, 0.2, 3000.0, 3.931240),  # by night: the constant term alone
+    ],
+)
+def test_klobuchar_is_rtklibs(lat, lon, az, el, tow, delay):
+    # RTKLIB's ionmodel on the same coefficients, all eight of them in play (meters on L1,
+    # printed to a micrometer): the pierce point, the geomagnetic latitude, the local time
+    # and the series, none of which the zenith cases at the equator reach
+    iono = Ionosphere(
+        (1.1176e-8, 7.4506e-9, -5.9605e-8, -5.9605e-8), (88064.0, 0.0, -196608.0, -65536.0)
+    )
+    assert klobuchar(iono, lat, lon, az, el, tow) == pytest.approx(delay, abs=2e-6)
+
+
+@pytest.mark.parametrize(
+    "lat, lon, az, el, tow, delay",
+    [(1.4, 0.2, 0.1, 0.2, 47650.0, 24.617366), (-1.38, 2.0, 3.3, 0.15, 44000.0, 5.094234)],
+)
+def test_klobuchar_limits_the_pierce_points_latitude(lat, lon, az, el, tow, delay):
+    # by day near either pole, where the pierce point's latitude is held at 0.416 semicircle
+    # (RTKLIB's value again; with those coefficients the night cases above do not show it)
+    iono = Ionosphere((2.0e-8, 1.5e-8, 0.0, 0.0), (1.1e5, 6.0e4, 0.0, 0.0))
+    assert klobuchar(iono, lat, lon, az, el, tow) == pytest.approx(delay, abs=2e-6)
+
+
 def test_saastamoinen_zenith_and_mapping():
     dry = saastamoinen(pi / 4, 0.0, pi / 2, humidity=0.0)
     assert dry == pytest.approx(2.30697, abs=1e-3)

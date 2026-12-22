@@ -196,6 +196,13 @@ def test_track_carrier_phase_integrates_doppler_over_epoch_spacing():
     r = track_l1ca(_src(doppler=4000.0, data_bits=False), 0.0, 7, 1000 / FS, 4000.0, 45.0)
     expected = np.cumsum(r.doppler[:-1] * np.diff(r.t))
     assert abs(r.carrier_phase[-2] - expected[-1]) < 0.01  # cycles, over 3 s
+    # step by step: epoch k runs at doppler[k - 1], the Doppler set at the end of the epoch
+    # before, and lasts 1 ms of code at the Doppler it ends with. Paired with doppler[k] the
+    # sum above is the same to a millicycle, and the steps are not
+    spacing = CA_PERIOD * (1.0 - r.doppler[1:] / 1575.42e6)
+    steps = np.diff(r.carrier_phase)
+    np.testing.assert_allclose(steps, r.doppler[:-1] * spacing, rtol=0, atol=1e-9)
+    assert np.abs(steps - r.doppler[1:] * spacing).max() > 1e-4  # the pull-in moves the Doppler
 
 
 def test_track_code_offset_is_this_epochs_code_start():
@@ -443,10 +450,10 @@ def _rebuild_third_order(track):
                 fade_sum if fade_ref == 0.0 else fade_ref + FADE_REF_GAIN * (fade_sum - fade_ref)
             )
             fade_sum = 0.0
+        held[k] = fading  # reported on every Costas epoch, with an update or without
         if np.isfinite(e):  # the discriminator is undefined on a zero in-phase prompt
             if not fading:
                 acc += w * w * w * e * CA_PERIOD
-            held[k] = fading
             fd += 2.4 * w * (e - prev) + 1.1 * w * w * e * CA_PERIOD + acc * CA_PERIOD
             prev = e
         out[k] = fd
@@ -467,7 +474,11 @@ def test_zero_prompts_skip_the_costas_update_but_not_the_fade_window():
     fd, held = _rebuild_third_order(track)
     k0 = round(T_FLL_PULLIN / CA_PERIOD)
     np.testing.assert_array_equal(track.doppler[k0:], fd[k0:])
-    assert held[np.flatnonzero(zero)[-1] + 1]  # the hold set in the stretch outlasts it
+    # the tracker's own mask, epoch for epoch: held inside the stretch, where there is no
+    # error to update on, and on the first epoch after it
+    np.testing.assert_array_equal(track.held, held)
+    assert (track.held & zero).sum() >= 40 and np.isnan(track.carrier_error[track.held & zero]).all()
+    assert track.held[np.flatnonzero(zero)[-1] + 1]
 
 
 def test_pll_hold_rule_is_rebuilt_from_the_prompts():

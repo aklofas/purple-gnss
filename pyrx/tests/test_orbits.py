@@ -103,6 +103,25 @@ def test_the_relativistic_clock_term_has_its_sign_and_size():
     assert perigee.clock_drift < -3e-11
 
 
+@pytest.mark.parametrize(
+    "dt, xyz, clock",
+    [
+        (1234.5, (-1013429.2248, -15189756.1661, -21738615.0190), -1.976427957088e-04),
+        (-2345.5, (-10493826.8102, -15309339.7221, -18998984.8267), -1.976384362278e-04),
+        (0.0, (-4409205.5330, -15012841.9715, -21444512.0590), -1.976413450403e-04),
+    ],
+)
+def test_state_off_the_reference_time_is_rtklibs(dt, xyz, clock):
+    # RTKLIB's eph2pos on the same parameters (0.1 mm and 1e-16 s as printed): the position
+    # and the clock with its relativistic term, after and before toe. A check that shares
+    # no code with this package: an error common to the state and its own inverse passes
+    # every round trip
+    eph = ephemeris()
+    s = satellite_state(eph, eph.toe + dt)
+    np.testing.assert_allclose(s.position, xyz, rtol=0, atol=2e-4)
+    assert s.clock == pytest.approx(clock, abs=2e-16)
+
+
 def test_satellite_state_wraps_week():
     eph = ephemeris(toe=604000.0, toc=604000.0)
     a = satellite_state(eph, 604100.0)

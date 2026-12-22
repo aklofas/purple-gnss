@@ -50,6 +50,10 @@ def test_a_symbol_spans_the_data_secondary_code():
         assert len(spec.secondary(1)) % spec.symbol_epochs == 0
         assert abs(spec.data_axis) == pytest.approx(1.0) and spec.data_axis.real == 0.0
     assert L1CA.data_axis == 0j
+    # the sign of the quarter cycle: I5 leads Q5 on GPS L5 and E5a-I lags E5a-Q, as the
+    # samples are read (I - jQ). The recordings fix both: the CNAV preamble and the F/NAV
+    # sync pattern come out upright
+    assert L5.data_axis == 1j and E5A.data_axis == -1j and E1.data_axis == -1
 
 
 @pytest.mark.parametrize("spec", [L5, E5A])

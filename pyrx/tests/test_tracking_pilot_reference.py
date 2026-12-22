@@ -26,6 +26,19 @@ REFERENCE_SIGNALS = {"L5": ("L5Q", "L5I"), "E5A": ("E5AQ", "E5AI")}  # pilot, da
 COLUMNS = ("time", "lock", "cn0", "coff_ms", "dop")
 FNAV_SYNC = np.array([1, 0, 1, 1, 0, 1, 1, 1, 0, 0, 0, 0])  # Galileo OS SIS ICD 4.2.2.1
 FNAV_PAGE = 500  # symbols
+DATA_AXIS = {"L5": 1j, "E5A": -1j}  # written out: not the tracker's own table
+# The 588 symbols that bits 7 to 300 of one CNAV message make (IS-GPS-705: rate 1/2, K = 7,
+# G1 = 171 and G2 = 133 octal, the G1 symbol first), of the message of type 30 (clock,
+# ionosphere and group delays) each satellite sent at 30,282 s of the week. Found with a
+# Viterbi decoder on the recording's symbols: preamble 10001011 upright, the satellite's
+# PRN after it, CRC-24Q good; then encoded again. A symbol 1 is a negative soft value.
+# PRN 8 is the one whose secondary code was found inverted.
+CNAV_EXCERPT = {
+    4: "e520f165a2c77f5ceac35032191fa6a126f7fd64d640279ac00d401c5dc0365d03a694ff2841f5d9054c99"
+    "a53f2664e34d23fffff26beca0a941d7703bc7e1e062ac000d942669a0edd",
+    8: "e5f42a65a2c77f5c33bac7f6905966a1262ebfdb35362c793ff289b05dc0000e251694c78a7edd418a8897"
+    "3f61437a3f4d23fffff26beca0a941d7703bc7e1e0b85c3e15264862ffe86",
+}
 
 
 def _tracks(path, spec):
@@ -44,6 +57,8 @@ def _at_log_times(r, rows):
     time, and the time from the row to our next code start."""
     starts = code_starts(r)
     rows = rows[(rows[:, 1] >= 4.0) & (rows[:, 0] >= starts[0] + 4.0) & (rows[:, 0] < starts[-1])]
+    # a line a second, each time once: a log of one row repeated would agree as well
+    assert np.all(np.diff(rows[:, 0]) > 0.5) and rows[-1, 0] - rows[0, 0] >= 9.0
     k = np.searchsorted(starts, rows[:, 0], side="right") - 1
     return rows, k, starts[k + 1] - rows[:, 0]
 
@@ -59,6 +74,14 @@ def _sync_pattern_offsets(symbols, inverted):
     return out
 
 
+def _places(symbols, excerpt):
+    """Where the hard decisions of `symbols` hold `excerpt`, as sent and inverted."""
+    bits = (symbols < 0).astype(np.uint8)
+    want = np.array([int(b) for b in f"{int(excerpt, 16):0{4 * len(excerpt)}b}"], np.uint8)
+    same = np.lib.stride_tricks.sliding_window_view(bits, len(want)) == want
+    return np.flatnonzero(same.all(axis=1)), np.flatnonzero(~same.any(axis=1))
+
+
 def test_pilots_match_the_reference(captures):
     path = capture_file(captures, RECORDING)
     log = capture_file(captures, REFERENCE)
@@ -66,7 +89,9 @@ def test_pilots_match_the_reference(captures):
         pilot_sig, data_sig = REFERENCE_SIGNALS[spec.name]
         pilot_ref = load_ctrk_ch(log, pilot_sig, COLUMNS)
         data_ref = load_ctrk_ch(log, data_sig, COLUMNS)
-        for r in _tracks(path, spec):
+        tracks = _tracks(path, spec)
+        assert [r.prn for r in tracks] == MUST_PASS[spec]  # one track per satellite, each checked
+        for r in tracks:
             who = (spec.name, r.prn)
             # held from the sync to the end of the 30 s file
             assert r.locked and r.t[-1] > 30.0, who
@@ -113,6 +138,17 @@ def test_pilots_match_the_reference(captures):
             sums = data[: count * spec.symbol_epochs].reshape(count, spec.symbol_epochs).sum(axis=1)
             gain = np.mean(np.abs(sums)) / np.mean(np.abs(data))
             assert gain >= 0.9 * spec.symbol_epochs, (who, gain)
+            # and the soft symbols are those sums along the data component's axis, with its sign
+            expected = (sums * np.conj(DATA_AXIS[spec.name])).real
+            np.testing.assert_allclose(r.symbols, expected, rtol=1e-5, atol=1e-3 * np.abs(sums).mean())
+            assert np.abs(r.symbols).mean() > 0.9 * np.abs(sums).mean(), who
+
+            # GPS: a message found as sent, once, and nowhere inverted: the sign of the symbols,
+            # for a secondary code found upright and for one found inverted
+            if spec is L5 and r.prn in CNAV_EXCERPT:
+                assert r.sec_polarity == (-1 if r.prn == 8 else 1), who
+                as_sent, inverted = _places(r.symbols, CNAV_EXCERPT[r.prn])
+                assert len(as_sent) == 1 and len(inverted) == 0, (who, as_sent, inverted)
 
             # Galileo: the F/NAV pages start with an uncoded sync pattern every 500 symbols.
             # Found as sent, not inverted, it confirms the data axis and the sample convention.
