@@ -941,6 +941,34 @@ def test_the_change_fit_takes_no_phase_under_the_mask_at_the_rover(monkeypatch):
     assert handed == [12, 12, 10, 10, 10]
 
 
+@pytest.mark.parametrize("low", [("E12", "E13"), ("E12",), ()])
+def test_a_system_that_only_the_second_pass_admits_is_searched(low):
+    # four GPS satellites and two Galileo ones: with both Galileo satellites below the
+    # rover's mask at the seed, the update has rows of GPS alone, and the pass after it
+    # counts the two (the satellite count says six). Their ambiguities are then used ones,
+    # and the search takes their pair as it does when the first pass had them
+    gps = constellation()
+    ephs = gps[:4] + [e for e in as_galileo(gps) if e.prn in (12, 13)]
+    rtk = _rtk(ephs)
+    residuals, calls = rtk._residuals, []
+
+    def spy(obs, xyz, delta, sats, receiver, doy, mask):
+        out = residuals(obs, xyz, delta, sats, receiver, doy, mask)
+        if receiver == 1:
+            calls.append(None)
+            if len(calls) == 1:  # the pass before the update
+                for sat in low:
+                    out[sat] = (*out[sat][:3], 0.01, out[sat][4])
+        return out
+
+    rtk._residuals = spy
+    fix = rtk.step(*_pair(np.random.default_rng(5), ephs, TOW, signals=("G1C", "E1C")))
+    assert fix.ns == 6 and len(calls) == 2
+    assert [rtk.biases[k].lock for k in rtk.biases if k[0][0] == "E"] == [1, 1]
+    pairs = [(a.ref, a.sat) for a in fix.ambiguities]
+    assert fix.nb == 4 and ("E12", "E13") in pairs, pairs
+
+
 def _without_code(obs, sat):
     code = obs.pseudorange.copy()
     code[obs.sats.index(sat), :] = np.nan
