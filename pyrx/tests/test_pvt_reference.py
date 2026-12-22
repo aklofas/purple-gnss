@@ -64,8 +64,8 @@ def test_fix_matches_rtklib_and_the_marker_on_usud(captures, tmp_path):
     mismatched = [s.tow for s, r in common if r["ns"] != len(s.prns)]
     assert len(mismatched) <= 2, mismatched
     for s, r in common:
-        bound = 1.0 if r["ns"] == len(s.prns) else 5.0
-        assert np.linalg.norm(s.position - r["xyz"]) < bound, (s.tow, s.position - r["xyz"])
+        if r["ns"] != len(s.prns):
+            assert np.linalg.norm(s.position - r["xyz"]) < 5.0, (s.tow, s.position - r["xyz"])
     # same models number for number: the two solvers differ by 0.05 mm in the mean, 0.07 mm
     # at the 99th percentile and 0.08 mm at worst (a model applied differently shifts every
     # epoch by more, and another record at an epoch midway between two moves that epoch by
@@ -73,8 +73,7 @@ def test_fix_matches_rtklib_and_the_marker_on_usud(captures, tmp_path):
     d = np.array(
         [np.linalg.norm(s.position - r["xyz"]) for s, r in common if r["ns"] == len(s.prns)]
     )
-    assert d.mean() < 2e-3 and np.percentile(d, 99) < 1e-3, (d.mean(), np.percentile(d, 99))
-    assert d.max() < 1e-3, d.max()
+    assert d.max() < 1e-3, (d.max(), d.mean(), np.percentile(d, 99))
     assert all(s.velocity is None for s in ours)
     mean = np.mean([s.position for s in ours], axis=0)
     assert np.linalg.norm(mean - USUD_XYZ) < 5.0, mean - USUD_XYZ
@@ -97,8 +96,4 @@ def test_fix_without_ionosphere_coefficients_matches_rtklib_on_usud(captures, tm
     common = [(s, ref[_key(s)]) for s in ours if _key(s) in ref]
     assert len(common) == 121 and all(r["ns"] == len(s.prns) for s, r in common)
     d = np.array([np.linalg.norm(s.position - r["xyz"]) for s, r in common])
-    assert d.mean() < 2e-3 and np.percentile(d, 99) < 1e-3 and d.max() < 1e-3, (
-        d.mean(),
-        np.percentile(d, 99),
-        d.max(),
-    )
+    assert d.max() < 1e-3, (d.max(), d.mean(), np.percentile(d, 99))

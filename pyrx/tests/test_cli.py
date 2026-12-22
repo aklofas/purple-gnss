@@ -410,9 +410,14 @@ def test_trk_main_prints_a_line_per_segment(gap_file, tmp_path, capsys):
     out = capsys.readouterr().out
     assert rc == 0
     rows = log.read_text().splitlines()[1:]
-    times = [float(r.split(",")[0]) for r in rows]
-    assert len(set(times)) == len(times)  # one row per 0.1 s per segment, none repeated
-    assert sum(t >= 30.0 for t in times) <= 100 and sum(t < 30.0 for t in times) <= 170
+    times = np.array([float(r.split(",")[0]) for r in rows])
+    # a row per 0.1 s of each segment and none between them: from the start to the loss
+    # at 17 s, and from 30 s to the end of the file
+    first, second = times[times < 30.0], times[times >= 30.0]
+    assert (first[0], first[-1], len(first)) == (0.0, 16.9, 170)
+    assert second[0] == 30.0 and second[-1] >= 39.5 and len(second) >= 96
+    for run in (first, second):
+        np.testing.assert_allclose(np.diff(run), 0.1, atol=1e-9, rtol=0)
     lines = [line for line in out.splitlines() if line.startswith("PRN  4")]
     assert len(lines) == 2
     assert lines[0].startswith("PRN  4  C/N0") and "LOST at" in lines[0]

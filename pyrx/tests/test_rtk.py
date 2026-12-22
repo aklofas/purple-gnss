@@ -31,6 +31,11 @@ def _rtk(ephs, **options):
     return Rtk(ephs, Station(USUD, np.zeros(3)), np.zeros(3), RtkOptions(**options))
 
 
+def _sats(ephs, signal):
+    """The satellite names of the records of the signal's system."""
+    return [f"{signal[0]}{e.prn:02d}" for e in ephs if e.system == signal[0]]
+
+
 def test_pair_epochs_takes_the_latest_base_within_age():
     def mk(tow):
         z = np.zeros((0, 0))
@@ -146,6 +151,8 @@ def test_rtk_static_mode_carries_the_position():
     fixes = [rtk.step(*_pair(rng, ephs, TOW + 30.0 * k, signals=("G1C",))) for k in range(6)]
     assert fixes[-1].status == "fix"
     np.testing.assert_allclose(fixes[-1].position, ROVER, atol=0.01, rtol=0)
+    # the reported position in three dimensions, not each axis by itself
+    assert np.linalg.norm(fixes[-1].position - ROVER) < 0.01
     # the float position improves from epoch to epoch (as it does in kinematic mode, where
     # the ambiguities carry what the epochs before learned)
     errors = [np.linalg.norm(f.float_position - ROVER) for f in fixes]
@@ -252,13 +259,15 @@ def test_solve_rtk_reports_the_marker_and_skips_unpaired_epochs():
     delta = np.array([0.0, 0.0, 1.5])
     pairs = [
         synthetic_pair(ephs, USUD, ROVER, TOW + 30.0 * k, SIGNALS, AMB_R, AMB_B, rng)
-        for k in range(4)
+        for k in range(5)
     ]
     rover = [p[0] for p in pairs]
-    base = [p[1] for p in pairs[:2]] + [pairs[3][1]]
+    # no base epoch at 60 and 90 s: the one of 30 s serves at 60 s, at the age limit of
+    # 30 s, and not at 90 s, which has no solution
+    base = [p[1] for p in pairs[:2]] + [pairs[4][1]]
     fixes = solve_rtk(rover, base, ephs, Station(USUD, np.zeros(3)), delta)
-    assert [f.tow for f in fixes] == [TOW, TOW + 30.0, TOW + 60.0, TOW + 90.0]
-    assert fixes[2].age == 30.0 and fixes[-1].status == "fix"
+    assert [f.tow for f in fixes] == [TOW, TOW + 30.0, TOW + 60.0, TOW + 120.0]
+    assert [f.age for f in fixes] == [0.0, 0.0, 30.0, 0.0] and fixes[-1].status == "fix"
     np.testing.assert_allclose(fixes[-1].position, marker_from_arp(ROVER, delta), atol=0.01, rtol=0)
 
 
@@ -327,23 +336,37 @@ def test_rtk_seeds_from_l1_ca_and_needs_a_gps_signal(monkeypatch):
         _rtk(galileo).step(*_pair(rng, galileo, TOW, signals=("E1C", "E5Q")))
 
 
-def test_a_reused_base_epoch_applies_its_slip_flag_once():
-    # a 1 Hz rover against a 30 s base reuses one base epoch for 30 rover epochs; a slip the
-    # base flagged resets the ambiguity at the first rover epoch that sees it, not at all 30
+@pytest.mark.parametrize("flagged", [True, False])
+def test_a_reused_base_epoch_applies_its_slip_flag_once(flagged):
+    # a 1 Hz rover against a slower base reuses one base epoch for several rover epochs. Four
+    # epochs warm the states; the base epoch of 4 s, used through 7 s, flags G03 and has its
+    # phase three cycles on. The ambiguity restarts at the first rover epoch that sees the
+    # flag, not at each of the four (its count would stay at 1) and not never (the count
+    # would run on to 8 on an ambiguity three cycles off)
     rng = np.random.default_rng(24)
     ephs = constellation()
     rtk = _rtk(ephs)
     key = ("G03", "G1C")
-    rover0, base = _pair(rng, ephs, TOW, signals=("G1C",))
-    flags = base.lli.copy()
-    flags[base.sats.index("G03"), 0] = 1
-    base = replace(base, lli=flags)
-    rtk.step(rover0, base)
-    assert rtk.biases[key].lock == 1  # flagged at the base: a fresh state
-    for k in range(1, 4):
-        rover, _ = _pair(rng, ephs, TOW + 1.0 * k, signals=("G1C",))
-        rtk.step(rover, base)
-    assert rtk.biases[key].lock == 4
+    base = None
+    for k in range(8):
+        rover, new = _pair(rng, ephs, TOW + 1.0 * k, signals=("G1C",))
+        if k in (0, 4):
+            base = new
+            if k == 4 and flagged:
+                flags, phase = base.lli.copy(), base.carrier_phase.copy()
+                flags[base.sats.index("G03"), 0] = 1
+                phase[base.sats.index("G03"), 0] += 3.0
+                base = replace(base, lli=flags, carrier_phase=phase)
+        fix = rtk.step(rover, base)
+        assert fix.age == k % 4
+        if k == 3:
+            assert rtk.biases[key].lock == 4
+        if k == 4:
+            assert rtk.biases[key].lock == (1 if flagged else 5)
+    assert rtk.biases[key].lock == (4 if flagged else 8)
+    assert all(rtk.biases[k].lock == 8 for k in rtk.biases if k != key)
+    assert fix.status == "fix"
+    np.testing.assert_allclose(fix.position, ROVER, atol=0.02, rtol=0)
 
 
 def _one_hz_run(rng, ephs, rtk, base_every, seconds, amb_r=AMB_R, amb_b=AMB_B, edit=None):
@@ -710,6 +733,63 @@ def test_an_epoch_with_fewer_than_four_satellites_still_updates_the_filter():
         ("G01", "G1C"): 3, ("G02", "G1C"): 3, ("G03", "G1C"): 3,
         ("G04", "G1C"): 2, ("G05", "G1C"): 2, ("G06", "G1C"): 2,
     }  # fmt: skip
+    assert {b.outc for k, b in rtk.biases.items()} == {0, 1}
+    # the next epoch goes on from there: every count one up, the outage of the three over
+    fix = rtk.step(*_pair(rng, ephs, TOW + 90.0, signals=("G1C",)))
+    assert (fix.ns, fix.nb) == (6, 5) and np.linalg.norm(fix.float_position - ROVER) < 1.0
+    assert sorted(b.lock for b in rtk.biases.values()) == [3, 3, 3, 4, 4, 4]
+    assert all(b.outc == 0 for b in rtk.biases.values())
+
+
+@pytest.mark.parametrize("backward", [False, True])
+@pytest.mark.parametrize("slipped", [False, True])
+def test_an_epoch_without_a_difference_loses_no_flag_and_credits_no_lock(backward, slipped):
+    # six GPS and six Galileo satellites; at one epoch the base has one of each, so both
+    # receivers contribute G03 and E12, their flags are read and the ambiguities aged,
+    # and then no double difference can be formed: no solution. G03 slipped by seven
+    # cycles at the epoch after it in the order of processing, where the rover flags it
+    # (backward the flag sits on the epoch before in time and is read from the other
+    # side). No count is credited at the empty epoch, the flag is not lost with it, and
+    # the epochs after it solve at the true position
+    ephs = _two_systems()
+    signals = ("G1C", "E1C")
+    keep = {"G03", "E12"}
+    empty, n = 6, 12
+    flag_at = empty if not backward else empty + 1  # read at the empty epoch either way
+    late = (lambda k: k >= flag_at) if slipped else (lambda k: False)
+    amb = {True: {**AMB_R, G03: AMB_R[G03] + 7.0}, False: AMB_R}
+    pairs = []
+    rng = np.random.default_rng(31)
+    for k in range(n):
+        drop = {(e_sat, sig) for sig in signals for e_sat in _sats(ephs, sig) if e_sat not in keep}
+        pairs.append(
+            _pair(
+                rng, ephs, TOW + 1.0 * k, signals=signals, amb_r=amb[late(k)],
+                lli={G03: 1} if slipped and k == flag_at else None,
+                drop=drop if k == empty else (),
+            )
+        )  # fmt: skip
+    rtk = _rtk(ephs, slips="check", backward=backward)
+    order = range(n - 1, -1, -1) if backward else range(n)
+    before = None
+    for k in order:
+        fix = rtk.step(*pairs[k])
+        locks = {key: b.lock for key, b in rtk.biases.items()}
+        if k == empty:
+            assert fix is None
+            others = {key: lock for key, lock in locks.items() if key != G03}
+            assert others == {key: lock for key, lock in before.items() if key != G03}
+            assert locks[G03] == (0 if slipped else before[G03])
+            assert all(b.outc == 1 for b in rtk.biases.values())
+        else:
+            assert (fix.ns, fix.nb) == (12, 10)
+            if fix.status == "fix":
+                np.testing.assert_allclose(fix.position, ROVER, atol=0.01, rtol=0)
+        before = locks
+    done = n - 1 - list(order).index(empty)  # epochs solved after the empty one
+    assert fix.status == "fix"
+    assert rtk.biases[G03].lock == (done if slipped else n - 1)
+    assert all(b.lock == n - 1 for key, b in rtk.biases.items() if key != G03)
 
 
 def test_ratio_is_reported_as_zero_when_the_best_candidate_has_no_residual(monkeypatch):
@@ -1648,12 +1728,21 @@ def test_an_update_that_cannot_be_formed_keeps_nothing(monkeypatch, failing):
     monkeypatch.setattr(rtk_module, "_kalman", fails)
     fix = rtk.step(*pairs[6])
     assert calls == [9, 10]  # the trial without G03's phase row, then the update with it
+    others = [b.lock for key, b in rtk.biases.items() if key != G03]
     if failing == "trial":
-        assert fix is not None and rtk.biases[G03].lock == 1
+        assert fix is not None and rtk.biases[G03].lock == 1 and others == [7] * 5
     else:
-        assert fix is None and rtk.biases[G03].lock == 0
+        # no count is credited for an update that did not happen
+        assert fix is None and rtk.biases[G03].lock == 0 and others == [6] * 5
         i = rtk._index(G03)
         assert rtk.P[i, i] == 900.0 and fixes[5] is not None
+    # and the next epoch goes on from there
+    monkeypatch.setattr(rtk_module, "_kalman", kalman)
+    fix = rtk.step(*pairs[7])
+    assert (fix.ns, fix.nb) == (6, 5) and np.linalg.norm(fix.float_position - ROVER) < 1.0
+    late = 0 if failing == "trial" else 1
+    assert rtk.biases[G03].lock == 2 - late
+    assert [b.lock for key, b in rtk.biases.items() if key != G03] == [8 - late] * 5
 
 
 @pytest.mark.parametrize("sat", ["G03", "G05", "G06"])
@@ -2051,7 +2140,7 @@ def test_a_slip_held_from_an_unsolved_epoch_leaves_no_reference_to_vouch_with():
 
 def test_check_mode_keeps_the_rules_that_need_no_flag():
     ephs = constellation()
-    second, third = ("G03", "G2W"), ("G03", "G5Q")
+    second = ("G03", "G2W")
     # an unflagged geometry-free step restarts both signals
     pairs = _l1_run(np.random.default_rng(70), ephs, 10, amb_at=_offset(G03, 1.0, 6), signals=SIGNALS)
     rtk = _six(ephs, slips="check")
@@ -2077,7 +2166,6 @@ def test_check_mode_keeps_the_rules_that_need_no_flag():
     rtk = _six(ephs, slips="check", min_lock=3)
     fixes = _stepped(rtk, pairs)
     assert [_searched(fixes[k], "G03") for k in range(12)] == [True] * 6 + [False] * 3 + [True] * 3
-    assert third not in rtk.biases
 
 
 def test_a_vouched_first_signal_vouches_for_a_third(monkeypatch):
@@ -2205,7 +2293,9 @@ def test_a_pair_that_moved_together_stands_out():
     for seed in range(40):
         change, los, band, sat, clean = _changes(np.random.default_rng(seed), 12)
         change[[6, 7]] += 0.06
-        verdict = _which(_moved(change, los, band, sat, clean, 0.03))
+        verdict = _moved(change, los, band, sat, clean, 0.03)
+        assert verdict is not None  # twenty-four unflagged phases: there is a verdict
+        verdict = _which(verdict)
         # where the satellite stands alone in its part of the sky the position takes the
         # move up and nothing shows; no other phase is blamed for it
         assert verdict in ([6, 7], [])
@@ -2267,6 +2357,9 @@ def test_a_frequency_is_judged_on_three_explained_phases_or_more(unflagged, judg
         clean[second[unflagged:]] = False
         change[second[0]] += 0.06
         verdict = _moved(change, los, band, sat, clean, 0.03)
+        # the first frequency has its sixteen unflagged phases: a verdict either way, and
+        # on the second frequency it says moved only where the phase is judged
+        assert verdict is not None and verdict.shape == change.shape
         assert _which(verdict) == ([second[0]] if judged else [])
 
 
@@ -2389,14 +2482,15 @@ def test_the_verdict_holds_from_strong_to_weak_phases(noise, found_least, blamed
     # satellite whose two phases move together by 6 cm; the changes carry the noise of a
     # strong pair of phases (2 mm) and of a weak one (5 mm: 4 mm is what the phases of a
     # parked car at 30 to 34 dB-Hz show). Of 100 epochs: how often both are found, how often
-    # another phase is blamed, and that nothing is called moved when nothing moved. Measured
-    # on these seeds 100 and 0 at both; on the next hundred 95 and 1, 96 and 2
+    # another phase is blamed, and that nothing is called moved when nothing moved, flagged
+    # or not. Measured on these seeds 100 and 0 at both; on the next hundred 96 and 0, 98
+    # and 0; without a move one epoch in 800 has a phase blamed (seeds 0 to 399, both)
     found = blamed = 0
     for seed in range(100):
         rng = np.random.default_rng(seed)
         change, los, band, sat, clean = _changes(rng, 12, noise=noise)
         clean[[0, *rng.permutation(np.arange(2, 24))[:7]]] = False
-        assert not _moved(change, los, band, sat, clean, 0.03)[clean].any()
+        assert not _moved(change, los, band, sat, clean, 0.03).any()
         change[:2] += 0.06
         verdict = _moved(change, los, band, sat, clean, 0.03)
         found += verdict[:2].all()
@@ -2846,6 +2940,7 @@ def test_a_change_of_the_half_cycle_bit_keeps_a_phase_out_of_the_solution(monkey
     clean = {}
     for k, pair in enumerate(pairs):
         rtk.step(*pair)
+        assert len(calls) == k  # one verdict per epoch after the first, none skipped
         if k:
             clean[k] = dict(zip(rtk.residuals, calls[-1][4], strict=True))
     assert [k for k in clean if not clean[k][key]] == [3, 6]
@@ -2857,8 +2952,11 @@ def test_a_change_of_the_half_cycle_bit_keeps_a_phase_out_of_the_solution(monkey
     lli[b.sats.index(other[0]), b.signals.index(other[1])] = 2
     pairs[3] = (r, replace(b, lli=lli))
     rtk = _rtk(ephs, slips="check", change_limit=0.03)
-    seen = []
-    for pair in pairs[:6]:
+    calls.clear()  # the first engine's verdicts are not this one's
+    seen = {}
+    for k, pair in enumerate(pairs[:6]):
         rtk.step(*pair)
-        seen.append(dict(zip(rtk.residuals, calls[-1][4], strict=True))[other])
-    assert seen[2:] == [True, False, False, True]
+        assert len(calls) == k
+        if k:
+            seen[k] = dict(zip(rtk.residuals, calls[-1][4], strict=True))[other]
+    assert seen == {1: True, 2: True, 3: False, 4: False, 5: True}
