@@ -47,9 +47,9 @@ def gap_file(tmp_path_factory) -> Path:
     Two frames of subframes 1 to 3 (TOW counts 5044.. and 5047..) after a 2 s lead-in,
     then the TLM and HOW words of a third frame (frame sync verifies a subframe start by
     the next subframe's HOW): subframes at 2-8, 8-14, 14-20, 20-26, 26-32 and 32-38 s. The
-    gap covers the end of the first frame's subframe 2 and all of subframe 3 and the second
-    frame's subframe 1, so a track from the start decodes subframes 1 and 2 only and a
-    track from 25 s on decodes subframe 3 only.
+    gap takes the first frame's subframe 3 from half a second in and the first four seconds
+    of the second frame's subframe 1, so a track from the start decodes subframes 1 and 2
+    only and a track from 25 s on decodes subframe 3 only.
     """
     import numpy as np
 

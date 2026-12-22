@@ -120,7 +120,8 @@ def gps_l5q(prn: int) -> np.ndarray:
     return _gps_l5("L5Q", _L5Q_XB_ADVANCE, prn)
 
 
-# Base register 2 start values (octal) per code number 1..36, Galileo OS SIS ICD Tables 16, 17
+# Base register 2 start values (octal) per code number 1..36, Galileo OS SIS ICD issue 2.2,
+# Tables 17 (E5a-I) and 18 (E5a-Q)
 _E5AI_START = (
     0o30305, 0o14234, 0o27213, 0o20577, 0o23312, 0o33463, 0o15614, 0o12537, 0o01527, 0o30236,
     0o27344, 0o07272, 0o36377, 0o17046, 0o06434, 0o15405, 0o24252, 0o11631, 0o24776, 0o00630,
@@ -133,7 +134,7 @@ _E5AQ_START = (
     0o04262, 0o11230, 0o00037, 0o06137, 0o04312, 0o20606, 0o11162, 0o22252, 0o30533, 0o24614,
     0o07767, 0o32705, 0o05052, 0o27553, 0o03711, 0o02041,
 )  # fmt: skip
-_E5A_TAPS_1 = 0o40503  # feedback taps of base register 1, ICD Table 15
+_E5A_TAPS_1 = 0o40503  # feedback taps of base register 1, ICD Table 16
 _E5A_TAPS_2 = 0o50661
 _E5_STAGES = 14
 
@@ -172,9 +173,9 @@ def _hex_signs(digits: str, length: int) -> np.ndarray:
     return _signs(f"{int(digits, 16):0{4 * len(digits)}b}"[:length])
 
 
-GAL_CS20 = _hex_signs("842E9", 20)  # the secondary code of every E5a-I, ICD Table 20
+GAL_CS20 = _hex_signs("842E9", 20)  # the secondary code of every E5a-I, ICD Table 22
 
-# CS100_1..36, the secondary codes of E5a-Q by code number, ICD Table 20
+# CS100_1..36, the secondary codes of E5a-Q by code number, ICD Tables 22 and 23
 _CS100 = (
     "83F6F69D8F6E15411FB8C9B1C", "66558BD3CE0C7792E83350525", "59A025A9C1AF0651B779A8381",
     "D3A32640782F7B18E4DF754B7", "B91FCAD7760C218FA59348A93", "BAC77E933A779140F094FBF98",

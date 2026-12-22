@@ -20,7 +20,8 @@ PRN: a cross-correlation that carries another satellite's bit edges would pass. 
 accepted seed is tracked again from
 the same seed, so the segment does not depend on the trial. A pilot signal has no data
 bits; its trial is passed when the secondary code was found and the last whole
-window of the trial is phase-locked.
+window of the trial is phase-locked, unless the tracker ended the trial beside a
+side peak of the replica's correlation (a signal with a subcarrier: E1).
 
 PRNs run in parallel processes; within a PRN everything is sequential, so the
 segments do not depend on the worker count.
