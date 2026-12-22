@@ -188,6 +188,19 @@ pyrx-acq FILE --fs 4e6 [--iq] [--f-if 0] [--signal L1CA] [--prn 1-32] [--t-start
 By default the first 20 ms of the file are integrated (`--duration 0` for the whole
 file), and a PRN counts as detected when its peak reads 36 dB-Hz or more.
 
+A longer window helps only a satellite whose code stands still. The sums are taken at
+fixed code offsets, and the code of a satellite with a Doppler moves through them by
+the Doppler times the chip rate over the carrier frequency: 2.6 chips a second for
+GPS L1 at 4 kHz, 17 chips a second for L5 or E5a at 2 kHz. Once the peak has moved by
+about a chip its power is spread over several offsets, the reading falls and the
+offset printed is no longer where the code started. A synthetic 45 dB-Hz C/A signal
+at 4 kHz read 44.7 dB-Hz over 20 ms, 43.8 over 0.2 s, 42.0 over 0.5 s, 36.3 over 2 s
+and 30.4 over 8 s (not detected), where the same signal without Doppler read 44.8 to
+44.9 throughout; a 45 dB-Hz L5 pilot at 2 kHz read 43.5 over 20 ms, 40.8 over 0.1 s
+and 34.1 over 0.5 s (not detected). The window is not shifted with the Doppler being
+searched: use a long one on signals near zero Doppler, and a few tenths of a second at
+most on L1, a few hundredths on L5 and E5a, otherwise.
+
 `--signal` is `L1CA` (GPS L1 C/A, the default), `L5` (the GPS L5 pilot, Q5), `E5A`
 (the Galileo E5a pilot, E5a-Q) or `E1` (the Galileo E1 pilot, E1-C); without `--prn` every PRN of the signal is searched
 (1 to 32, or 1 to 36 for Galileo). A pilot carries one chip of a secondary code on
@@ -196,7 +209,7 @@ sign change cancels part of itself in a circular correlation over one period. Th
 pilots are therefore searched with two periods of samples against the code padded with
 zeros to two periods, as Pocket SDR does: one whole period always correlates. On a
 recording the plain search read 2 to 3 dB low wherever the code period started in
-mid-block, and the code phase hardly moves within a file.
+mid-block.
 
 The E1 code lasts 4 ms and is searched with its subcarrier on it (see "Pilot signals"),
 two periods, 8 ms, at a time: 20 ms hold four such sums where a 1 ms pilot has nineteen.

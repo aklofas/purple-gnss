@@ -202,7 +202,9 @@ def acq_main(argv: list[str] | None = None) -> int:
         "--duration",
         type=float,
         default=DEFAULT_WINDOW,
-        help=f"length to integrate (s), 0 for the whole file (default {DEFAULT_WINDOW})",
+        help=f"length to integrate (s), 0 for the whole file (default {DEFAULT_WINDOW}); the "
+        "sums do not follow the code of a satellite with Doppler, whose peak fades in a "
+        "window of more than a few tenths of a second on L1 and a few hundredths on L5",
     )
     p.add_argument("--plot", default=None, help="directory for cn0.png and acq_prnNN.png")
     args = p.parse_args(argv)
