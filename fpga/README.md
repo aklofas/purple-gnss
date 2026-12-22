@@ -501,12 +501,21 @@ Three things to know when driving the bus. A channel's enable takes effect eight
 it is written (the channel spends them re-reading the chips around its code phase, so a phase
 or code write followed at once by enable is still exact). The sample rate must exceed the
 chip rate, because the chip index advances at most once per sample. And playback runs from the clock `PLAYBACK_CTRL` is written, whatever the global enable, the
-source and the channels are doing, so write it last: code and samples, steps and phases,
+source and the channels are doing, so write it last: `INPUT_FMT` and each channel's
+`CH_CODE_LEN`, code and samples, steps and phases,
 `CH_CTRL`, `CTRL` (enable and the playback source), `PLAYBACK_LEN` (0 after a reset, which
 ends a run at once), then `PLAYBACK_CTRL`, at least eight clocks
-after the last `CH_CTRL` write on the direct bus (any SPI transaction is far longer). A channel
+after the last `CH_CTRL` write on the direct bus (any SPI transaction is far longer). The
+first two have reset values that suit only some signals: real samples on both inputs, and
+the build's longest code, so an L1 C/A channel in a build for 10,230 chips that is left at
+its reset length ends its first code period after 10 ms instead of 1. `CH_CODE_LEN` comes
+before the phase words because it zeroes the code phase. A channel
 enabled or a source selected after the start misses samples and nothing flags it, and
-`PLAYBACK_CTRL` written while a run is in progress is unsupported.
+`PLAYBACK_CTRL` written while a run is in progress is unsupported. So is a write to
+`PB_DATA0` or `PB_DATA1` during a run: the RAM is read as it is played, and a word written
+ahead of the playback's index is played in place of the one loaded. The last dump of a run
+lands a few clocks after `STATUS` shows it done, so read `DUMP_PENDING` once more after
+that.
 
 ## SPI transaction
 
