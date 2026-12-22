@@ -502,8 +502,9 @@ def _navigation_lines(path) -> tuple[list[str], int]:
 
     A header record is known by its label in columns 61 to 80, the END OF HEADER record
     like any other: free text in a comment is no label. Refused are a file that does not
-    begin with a RINEX VERSION / TYPE record of version 3 and one without an END OF HEADER
-    record.
+    begin with a RINEX VERSION / TYPE record of version 3 (the records of version 2 and of
+    version 4 are laid out otherwise), a file of another kind, such as an observation file,
+    and one without an END OF HEADER record.
     """
     with _open_text(path) as f:
         lines = f.read().split("\n")
@@ -513,25 +514,40 @@ def _navigation_lines(path) -> tuple[list[str], int]:
         version = nan
     if not 3 <= version < 4:  # nan fails the comparison too
         raise ValueError("a RINEX 3 navigation file is required")
+    if lines[0][20:21] != "N":
+        raise ValueError("not a RINEX navigation file")
     for i, line in enumerate(lines):
         if line[60:].strip() == "END OF HEADER":
             return lines, i + 1
     raise ValueError("no END OF HEADER record")
 
 
+_NUMBER = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)([EeDd][+-]?\d+)?")
+# the largest magnitudes subframe 4 can carry: eight bits, two's complement, at the scale
+# factors of IS-GPS-200 table 20-X; a file gives them rounded to five digits
+_KLOBUCHAR_MAX = {
+    "GPSA": tuple(128 * s for s in (2**-30, 2**-27, 2**-24, 2**-24)),
+    "GPSB": tuple(128 * s for s in (2**11, 2**14, 2**16, 2**16)),
+}
+
+
 def _read_iono(header: list[str]) -> Ionosphere | None:
     """The GPS Klobuchar coefficients of a navigation file's header, None without a GPSA
     or GPSB record. Read as RTKLIB reads them: a record is known by its label in columns
     61 to 80, its four coefficients are fields of twelve columns, a blank field is zero,
-    the last record of a kind counts, and a kind the header lacks is four zeros."""
+    the last record of a kind counts, and a kind the header lacks is four zeros. Unlike
+    RTKLIB, a field that is no plain number, or a value that no satellite can send, is
+    refused: the model would otherwise carry it into every pseudorange."""
     coeffs = {}
     for n, line in enumerate(header, 1):
         if line[60:].strip() == "IONOSPHERIC CORR" and line[:4] in ("GPSA", "GPSB"):
             fields = [line[5 + 12 * i : 17 + 12 * i].strip() for i in range(4)]
-            try:
-                values = [float(v.upper().replace("D", "E")) if v else 0.0 for v in fields]
-            except ValueError:
-                raise ValueError(f"line {n}: malformed IONOSPHERIC CORR record") from None
+            if not all(_NUMBER.fullmatch(v) for v in fields if v):
+                raise ValueError(f"line {n}: malformed IONOSPHERIC CORR record")
+            values = [float(v.upper().replace("D", "E")) if v else 0.0 for v in fields]
+            limits = _KLOBUCHAR_MAX[line[:4]]
+            if any(abs(v) > 1.001 * top for v, top in zip(values, limits, strict=True)):
+                raise ValueError(f"line {n}: IONOSPHERIC CORR value beyond what GPS sends")
             coeffs[line[:4]] = tuple(values)
     if not coeffs:
         return None
@@ -549,10 +565,10 @@ def _transmitted(r) -> float | None:
 def _gps_record(r, prn, toc) -> Ephemeris:
     f = {ours: float(r[theirs].values) for theirs, ours in _NAV_NAMES.items()}
     for k in ("iode", "iodc", "health", "code_l2", "l2p"):
-        f[k] = int(f[k])
+        f[k] = round(f[k])  # RINEX 3.05, 6.9: a bit field is the nearest integer
     return Ephemeris(
         prn=prn,
-        wn=int(r["GPSWeek"].values) % 1024,
+        wn=round(float(r["GPSWeek"].values)) % 1024,
         ura=ura_index(float(r["SVacc"].values)),
         toc=toc,
         fit=1 if float(r["FitIntvl"].values) > 4 else 0,
@@ -564,18 +580,18 @@ def _gps_record(r, prn, toc) -> Ephemeris:
 
 def _galileo_record(r, prn, toc) -> Ephemeris | None:
     """A Galileo record, or None for an F/NAV record (RTKLIB keeps I/NAV, data-source bit 9)."""
-    if not int(r["DataSrc"].values) & 512:
+    if not round(float(r["DataSrc"].values)) & 512:
         return None
     f = {ours: float(r[theirs].values) for theirs, ours in _GAL_NAMES.items()}
-    iodnav = int(r["IODnav"].values)
+    iodnav = round(float(r["IODnav"].values))
     sisa = float(r["SISA"].values)  # m; negative for no accuracy prediction available
     return Ephemeris(
         prn=prn,
-        wn=int(r["GALWeek"].values) % 1024,
+        wn=round(float(r["GALWeek"].values)) % 1024,
         code_l2=0,
         # RTKLIB reads no prediction and an SISA over 6 m alike, as an accuracy it excludes
         ura=ura_index(sisa) if 0.0 <= sisa <= 6.0 else 15,
-        health=int(r["health"].values),
+        health=round(float(r["health"].values)),
         iodc=iodnav,
         iode=iodnav,
         l2p=0,

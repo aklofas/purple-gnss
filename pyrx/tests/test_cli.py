@@ -1057,3 +1057,39 @@ def test_rtk_main_takes_each_system_from_the_first_navigation_file_that_has_it(
     assert "no Galileo ephemeris" in capsys.readouterr().err
     assert rtk_main([*asked, "--nav-add", "public.nav"]) == 0
     assert capsys.readouterr().err == ""
+
+
+def test_navigation_passes_over_a_model_of_zeros_when_another_file_has_one(monkeypatch):
+    # a first file that states zeros only kept a later file's coefficients out, and the
+    # solver then took its defaults
+    zeros = Ionosphere((0.0,) * 4, (0.0,) * 4)
+    real = Ionosphere((1e-8, 0.0, 0.0, 0.0), (1e5, 0.0, 0.0, 0.0))
+    later = Ionosphere((2e-8, 0.0, 0.0, 0.0), (1e5, 0.0, 0.0, 0.0))
+    files = {"z.nav": ([], zeros), "n.nav": ([], None), "r.nav": ([], real), "l.nav": ([], later)}
+    monkeypatch.setattr(cli, "read_rinex_nav", lambda path: files[path])
+    assert cli._navigation(["z.nav", "n.nav", "r.nav", "l.nav"])[1] is real
+    assert cli._navigation(["z.nav"])[1] is zeros
+    assert cli._navigation(["n.nav", "z.nav"])[1] is zeros
+    assert cli._navigation(["n.nav"])[1] is None
+
+
+@pytest.mark.parametrize("version", ["2.11", "4.00"])
+def test_pvt_and_rtk_refuse_a_navigation_file_of_another_version_or_kind(
+    tmp_path, capsys, version
+):
+    ephs = constellation()
+    epochs = [truth_epoch(ephs, USUD, 1e-3, tow=28800.0 + k) for k in range(3)]
+    obs, nav, other = tmp_path / "s.obs", tmp_path / "s.nav", tmp_path / "o.nav"
+    write_rinex_obs(obs, epochs)
+    write_rinex_nav(nav, ephs, {e.prn: 28800.0 for e in ephs})
+    text = nav.read_text()
+    other.write_text(f"{version:>9s}" + text[9:])
+    rtk = [str(obs), str(obs), str(nav), "--base-xyz", *map(str, USUD), "--signals", "G1C"]
+    for run, message in (
+        (lambda: pvt_main([str(obs), str(other)]), "a RINEX 3 navigation file is required"),
+        (lambda: pvt_main([str(obs), str(obs)]), "not a RINEX navigation file"),
+        (lambda: rtk_main([*rtk, "--nav-add", str(other)]), "a RINEX 3 navigation file is required"),
+        (lambda: rtk_main([*rtk, "--nav-add", str(obs)]), "not a RINEX navigation file"),
+    ):
+        assert run() == 2
+        assert capsys.readouterr().err.strip() == message

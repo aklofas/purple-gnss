@@ -582,17 +582,21 @@ def pvt_main(argv: list[str] | None = None) -> int:
 
 def _navigation(paths: list[str]):
     """Ephemerides and ionosphere of navigation files in the order given: every system from
-    the first file that has it, the ionosphere from the first that has one. A file that
-    repeats a system therefore changes nothing about it."""
-    ephs, iono, systems = [], None, set()
+    the first file that has it, the ionosphere from the first that has one with a nonzero
+    coefficient (a model of zeros only when no file has another). A file that repeats a
+    system therefore changes nothing about it."""
+    ephs, iono, zeros, systems = [], None, None, set()
     for path in paths:
         more, more_iono = read_rinex_nav(path)
         new = {e.system for e in more} - systems
         ephs += [e for e in more if e.system in new]
         systems |= new
-        if iono is None:
-            iono = more_iono
-    return ephs, iono
+        if iono is None and more_iono is not None:
+            if any((*more_iono.alpha, *more_iono.beta)):
+                iono = more_iono
+            elif zeros is None:
+                zeros = more_iono
+    return ephs, iono if iono is not None else zeros
 
 
 def rtk_main(argv: list[str] | None = None) -> int:
