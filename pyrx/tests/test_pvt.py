@@ -90,6 +90,26 @@ def test_a_doppler_set_without_full_rank_gives_no_velocity():
     np.testing.assert_allclose(pvt._velocity(x, used), [0.0, 0.0, 0.0, 1.0], atol=1e-9)
 
 
+@pytest.mark.parametrize("mask", [20.0, 25.0, 26.0])
+def test_a_cold_start_solves_what_a_seeded_start_solves(mask):
+    # from the Earth's center the second iterate is some 1400 km above the receiver, where
+    # a 25 degree mask leaves three of the six satellites: the mask waits for a position
+    ephs = constellation()
+    solved = 0
+    for k in range(0, 600, 60):
+        ep = truth_epoch(ephs, USUD, 1e-4, tow=TOW + 1.0 + k)
+        seeded = solve_epoch(ep, ephs, None, mask, USUD + 5.0)
+        cold = solve_epoch(ep, ephs, None, mask)
+        if seeded is None:
+            assert cold is None
+            continue
+        solved += 1
+        assert cold is not None and cold.prns == seeded.prns, (mask, k)
+        np.testing.assert_allclose(cold.position, seeded.position, atol=1e-6, rtol=0)
+        assert cold.clock_bias == pytest.approx(seeded.clock_bias, abs=1e-14)
+    assert solved == 10
+
+
 def test_solve_epoch_without_doppler():
     ephs = constellation()
     sol = solve_epoch(truth_epoch(ephs, USUD, 0.0), ephs)
