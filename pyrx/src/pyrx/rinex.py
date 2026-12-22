@@ -16,6 +16,7 @@ import io
 import re
 import sys
 import warnings
+import zlib
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from math import fmod, isnan, nan
@@ -634,10 +635,15 @@ def _navigation_lines(path) -> tuple[list[str], int]:
     like any other: free text in a comment is no label. Refused are a file that does not
     begin with a RINEX VERSION / TYPE record of version 3 (the records of version 2 and of
     version 4 are laid out otherwise), a file of another kind, such as an observation file,
-    and one without an END OF HEADER record.
+    and one without an END OF HEADER record. A file that is there but cannot be expanded,
+    or is no text, raises ValueError with its name, as `observation_lines` does.
     """
-    with _open_text(path) as f:
-        lines = f.read().split("\n")
+    try:
+        with _open_text(path) as f:
+            lines = f.read().split("\n")
+    except (EOFError, UnicodeDecodeError, gzip.BadGzipFile, zlib.error) as e:
+        reason = "not text" if isinstance(e, UnicodeDecodeError) else str(e)
+        raise ValueError(f"{path}: {reason}") from None
     try:
         version = float(lines[0][:9]) if lines[0][60:].strip() == "RINEX VERSION / TYPE" else nan
     except ValueError:

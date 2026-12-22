@@ -1120,6 +1120,29 @@ def test_pvt_and_rtk_refuse_a_navigation_file_of_another_version_or_kind(
         assert capsys.readouterr().err.strip() == message
 
 
+@pytest.mark.parametrize("name", ["cut.nav.gz", "plain.nav.gz", "binary.nav"])
+def test_pvt_and_rtk_refuse_a_navigation_file_they_cannot_expand_or_read(tmp_path, capsys, name):
+    # a gzip file cut short raised EOFError out of both commands; the two others were
+    # refused in a line that did not name the file
+    ephs = constellation()
+    epochs = [truth_epoch(ephs, USUD, 1e-3, tow=28800.0 + k) for k in range(3)]
+    obs, nav, bad = tmp_path / "s.obs", tmp_path / "s.nav", tmp_path / name
+    write_rinex_obs(obs, epochs)
+    write_rinex_nav(nav, ephs, {e.prn: 28800.0 for e in ephs})
+    packed = gzip.compress(nav.read_bytes())
+    bad.write_bytes({"cut": packed[:-40], "plain": nav.read_bytes(), "binary": b"\xff\xfe" * 40}[
+        name.split(".")[0]
+    ])
+    rtk = [str(obs), str(obs), str(nav), "--base-xyz", *map(str, USUD), "--signals", "G1C"]
+    for run in (
+        lambda: pvt_main([str(obs), str(bad)]),
+        lambda: rtk_main([*rtk, "--nav-add", str(bad)]),
+    ):
+        assert run() == 2
+        err = capsys.readouterr().err
+        assert err.startswith(f"{bad}: ") and err.count("\n") == 1
+
+
 def _zipped(data: bytes) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as z:
