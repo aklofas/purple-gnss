@@ -344,10 +344,13 @@ position or antenna offset than the header's, since the commands hold one statio
 file; and no damaged epoch (a count that runs into the next epoch, a record cut short with
 a line after it, a record its epoch does not count). Other event records are skipped, an
 epoch with flag 1 is read as an ordinary one, an epoch the file ends inside is dropped, and
-of a repeated epoch or satellite the first record with a value counts. In the navigation
-file the Klobuchar records are read as RTKLIB reads them (by their label, four fields of
-twelve columns, a blank as zero, the last record of a kind, and `GPSA` without `GPSB` as a
-model with zeros for the other); an exponent may be written with `D`, `d` or `E`.
+of a repeated epoch or satellite the first record with a value counts. The navigation
+file is a RINEX 3 one: version 2, version 4 and a file that is no navigation file are
+refused. In it the Klobuchar records are read as RTKLIB reads them (by their label, four
+fields of twelve columns, a blank as zero, the last record of a kind, and `GPSA` without
+`GPSB` as a model with zeros for the other), except that a coefficient that is no plain
+number, or larger than a satellite can send, is refused; an exponent may be written with
+`D`, `d` or `E`.
 `--ts` and `--te` bound the
 epochs in GPS time, `--mask` is the elevation mask in degrees, and `--weights rtklib`
 turns off the C/N0 term of the pseudorange weights (see Standalone positioning below).
@@ -370,8 +373,8 @@ epoch, from two RINEX observation files (plain, gzip or Hatanaka compressed, our
 or public) and a navigation file. `--nav-add FILE`, which may be repeated, names a
 further navigation file for the systems the files before it lack: every system's
 ephemerides come from the first file that has it, and the ionosphere from the first that
-has one, so a rover that decodes GPS only can add a public file for Galileo and keep its
-own GPS records. `--base-xyz` is the base marker in ECEF meters; the
+has one with a nonzero coefficient, so a rover that decodes GPS only can add a public file
+for Galileo and keep its own GPS records. `--base-xyz` is the base marker in ECEF meters; the
 marker-to-antenna offsets (`--base-delta` and `--rover-delta`, east, north and up in
 meters) are taken from each file's `ANTENNA: DELTA H/E/N` unless given. `--signals` lists the signals to use as system letter plus RINEX attribute
 (GPS `G1C G2W G5Q`, Galileo `E1C E5Q E7Q`); the single-point seed solves on GPS L1

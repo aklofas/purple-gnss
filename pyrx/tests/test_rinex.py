@@ -676,3 +676,55 @@ def test_read_rinex_nav_reads_a_fit_interval_after_a_record_without_one(tmp_path
     (tmp_path / "f.nav").write_text("\n".join(head + first + later) + "\n")
     ephs = read_rinex_nav(tmp_path / "f.nav")[0]
     assert sorted((e.toe, e.fit) for e in ephs) == [(28800.0, 0), (36000.0, 1)]
+
+
+def test_read_rinex_nav_refuses_a_file_that_is_no_navigation_file(tmp_path):
+    write_rinex_obs(tmp_path / "s.obs", [])
+    with pytest.raises(ValueError, match="not a RINEX navigation file"):
+        read_rinex_nav(tmp_path / "s.obs")
+    (tmp_path / "empty.nav").write_text("")
+    with pytest.raises(ValueError, match="a RINEX 3 navigation file is required"):
+        read_rinex_nav(tmp_path / "empty.nav")
+
+
+@pytest.mark.parametrize("health", [" 9.999999999999e-01", " 1.000000000000e+00"])
+def test_read_rinex_nav_takes_a_bit_field_as_the_nearest_integer(tmp_path, health):
+    # RINEX 3.05, 6.9; cut off instead, a health of nearly 1 read as healthy
+    lines = GAL_NAV.split("\n")
+    assert lines[2].startswith("E01") and lines[8][23:42] == " 0.000000000000e+00"
+    lines[8] = lines[8][:23] + health + lines[8][42:]
+    (tmp_path / "h.nav").write_text("\n".join(lines))
+    e = next(e for e in read_rinex_nav(tmp_path / "h.nav")[0] if e.system == "E")
+    assert e.health == 1 and not usable(e)
+
+
+@pytest.mark.parametrize(
+    "field, message",
+    [
+        ("1_0D-09", "malformed IONOSPHERIC CORR record"),
+        ("nan", "malformed IONOSPHERIC CORR record"),
+        ("inf", "malformed IONOSPHERIC CORR record"),
+        ("1.0D+200", "IONOSPHERIC CORR value beyond what GPS sends"),
+        ("1.1946D-07", "IONOSPHERIC CORR value beyond what GPS sends"),
+    ],
+)
+def test_read_rinex_nav_refuses_a_klobuchar_value_no_satellite_sends(tmp_path, field, message):
+    # float() takes 1_0 for 10, and the first of these values overflowed the solver's weights
+    first, rest = GAL_NAV.split("\n", 1)
+    record = GPSA.replace("1.1176D-08", f"{field:>10s}")
+    (tmp_path / "k.nav").write_text(first + "\n" + record + rest)
+    with pytest.raises(ValueError, match=f"line 2: {message}"):
+        read_rinex_nav(tmp_path / "k.nav")
+
+
+def test_read_rinex_nav_takes_the_largest_klobuchar_values_a_satellite_sends(tmp_path):
+    # -128 and 127 at each scale factor, as a file rounds them
+    alpha = (-1.1921e-07, 9.4622e-07, -7.6294e-06, 7.5698e-06)
+    beta = (-2.6214e05, 2.0808e06, -8.3886e06, 8.3231e06)
+    records = "".join(
+        name + "".join(f"{v:12.4E}".replace("E", "D") for v in values).ljust(55) + "IONOSPHERIC CORR\n"
+        for name, values in (("GPSA ", alpha), ("GPSB ", beta))
+    )
+    first, rest = GAL_NAV.split("\n", 1)
+    (tmp_path / "k.nav").write_text(first + "\n" + records + rest)
+    assert read_rinex_nav(tmp_path / "k.nav")[1] == Ionosphere(alpha, beta)
