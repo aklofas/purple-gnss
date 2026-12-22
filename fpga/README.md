@@ -739,9 +739,11 @@ The frame logic is clocked by SCK itself and crosses to the fabric clock through
 FIFOs, so SCK is not tied to the fabric clock by a ratio. What bounds it is the first word of
 a read: it has the eight dummy clocks to arrive, of which the way there and back takes up to
 five fabric clocks and two SCK clocks, so six SCK periods must exceed five fabric clock
-periods plus the routing and setup of the two crossings (about 3 ns in the EVN builds). The
-rated SCK is 25 MHz, well inside that at any fabric clock a board has (34.9 MHz at the slowest
-on the EVN: 240 ns against 143 ns); in simulation the first word was in time at each of 150 random phases for
+periods plus the routing and setup of the two crossings (about 3 ns in the EVN builds):
+f_SCK < 6 / (5 / f_fabric + 3 ns). The rated SCK of 25 MHz is inside that for a fabric clock
+of 21.1 MHz or more, and well inside it on the EVN (34.9 MHz at the slowest: 240 ns against
+143 ns). A board that runs the fabric at 19.2 MHz is bound to 22.7 MHz, and one at 38.4 MHz
+to 45 MHz by this rule; in simulation the first word was in time at each of 150 random phases for
 SCK up to 1.1 times the fabric clock, and at 40 MHz against 34.9 MHz every word of a long burst was
 right. A read that outruns its data returns zeros from the missing word on, then the
 complement of its CRC-16, and is counted in `LINK_STATUS`. Later words have a whole word time
@@ -833,20 +835,34 @@ plus its own setup time: above about 20 MHz, sample half a clock late (the OCTOS
 The shape (command, address, count and check byte, dummy cycles, data) is the STM32
 OCTOSPI's indirect mode: instruction 8 bits on one line, then the word address, the count and
 the check byte as one address of 32 bits on one line (the peripheral sends an address high
-byte first, so AR = address << 16 | count << 8 | check byte; an address of 16 bits and two
+byte first, so AR = address << 16 | count byte << 8 | check byte, the count byte being the
+header's: 0 for 256 words, which packed as the number 256 would add one to the address; an address of 16 bits and two
 alternate bytes are the same frame, since ABR's high byte goes out first: the reference
 manual does not say so, the board run showed it), 8 dummy cycles on reads and 0
 on writes, data on one line or four with the CRC-16 and the closing byte as part of it: DLR =
 4n + 2 for a read of n words (4n + 3 bytes) and 4n + 1 for a write (4n + 2 bytes), CKMODE 0,
 DLYBYP 1, SSHIFT as above, CSHT long enough for the gap between frames (NCS stays high for CSHT + 1 clock cycles:
-CSHT of at least 5 · f_SCK / f_fabric, rounded up, minus 1, which is 3 at 25 MHz against 34.9 MHz), DEVSIZE large enough never to bind, and every other field at its reset value of 0: DQSE,
+CSHT of at least 5 · f_SCK / f_fabric, rounded up, minus 1, which is 3 at 25 MHz against 34.9 MHz), DEVSIZE 31 (the peripheral's size check, made for
+byte addresses, then binds only at word address 0xFFFF, where the map has nothing), FMODE 00
+for a write frame and 01 for a read (indirect write and indirect read), EN set once the rest
+is written, and every other field at its reset value of 0: DQSE,
 CSBOUND, REFRESH, MAXTRAN and DMM among them (a data strobe corrupts the reads, and a
 chip-select boundary or a refresh period lets NCS go in the middle of a burst), which matters
-to a configuration copied from a memory's. The one profile: SCK up to 25 MHz, the kernel clock
+to a configuration copied from a memory's. The one profile: SCK up to 25 MHz where the
+fabric clock allows it ([SCK rate](#sck-rate)), the kernel clock
 over PRESCALER + 1, on one lane or four. Words go high byte first, so a little-endian MCU swaps the bytes of each
-word. The STM32H7's CRC unit computes both CRCs: it takes a polynomial of 8 or 16 bits and a
+word: a 32-bit write to the OCTOSPI's data register sends its low byte first. On a write,
+feed the FIFO four bytes per write to the data register while four are left. In the board
+run named above the extra clock edge also depended on the feed: of the 256-word frames sent
+at 16 MHz it reached the slave in 158 of 234 fed as single bytes and in 117 of 234 fed four
+at a time, at 21.3 MHz in 100 of 250 and in none of 258. What ended it at every rate was
+medium speed on the data pins or the second ground wire.
+The STM32H7's CRC unit computes both CRCs: it takes a polynomial of 8 or 16 bits and a
 start value (POLYSIZE, CRC_POL, CRC_INIT), and both are used without input or output
-reversal.
+reversal. A byte goes in by an 8-bit write to its data register; a 32-bit write takes the
+word's high byte first, which is the wire's order for a register's value, so the CRC unit
+gets each word as it is and the OCTOSPI gets it byte-swapped (the CRC-16 of the `ID` reply
+above is 0x2C1A; over the swapped word it comes to 0xA3AC).
 
 ## Closed-loop tracking
 
