@@ -337,8 +337,10 @@ pyrx-pvt OBS NAV [--weights cn0|rtklib] [--mask 15] [--ts "YYYY-MM-DD HH:MM:SS"]
 
 Solves every epoch of a RINEX observation file with the ephemerides of a RINEX
 navigation file. The inputs can be our own files or public RINEX 3 files (observation
-files of RINEX 4 too), plain,
-gzip or Hatanaka compressed; only GPS L1 C/A is used. The observation reader, which
+files of RINEX 4 too). An observation file can be plain or held in anything the `hatanaka`
+package expands (gzip, bzip2, zip, `.Z`, Hatanaka compression), which is told by the
+file's content, not by its name; a navigation file can be plain or, named `.gz`, gzip. Only
+GPS L1 C/A is used. The observation reader, which
 `pyrx-rtk` uses too, takes a stated profile and refuses a file outside it with the line
 named (exit status 2): the times are GPS or Galileo time; no scale factor other than 1, in
 the header or inside the file; no change of the observation types inside the file (an
@@ -418,7 +420,8 @@ with a line on standard error, so it does not mean an empty result alone: `pyrx-
 span of samples that is not there or too short for the search; `pyrx-trk`, `pyrx-nav` and
 `pyrx-rinex` when no channel is tracked; `pyrx-rinex` also for `--galileo` without `--l5`,
 an `--l5` file that is missing or empty, no observations, and a GPS week it cannot tell (no
-subframe 1 and no `--week`); `pyrx-pvt` and `pyrx-rtk` for a file the readers refuse and
+subframe 1 and no `--week`); `pyrx-pvt` and `pyrx-rtk` for a file the readers refuse, a
+file that is missing or cannot be opened or expanded (the line names it), and
 when no epoch solves. Status 0 does not say everything was found: an acquisition that
 detects nothing returns 0, and so does a `pyrx-rinex` run that tracked no pilot (GPS
 observations alone, with a line on standard error) or decoded no ephemeris for the
