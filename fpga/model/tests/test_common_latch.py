@@ -53,12 +53,15 @@ def against_pyrx(ref, spec, f_if: float, sample: int, m: Measurement) -> tuple[f
 
 
 def test_a_latch_of_pyrx_own_state_reads_zero_and_an_offset_reads_true():
-    # windows of 1 ms that start 0.3 sample after their first sample, a Doppler of 1 kHz and
-    # an NCO phase of 0.2 cycle at each window's start
-    doppler, n_win = 1000.0, 20
+    # windows of 1 ms that start 0.3 sample after their first sample, an NCO phase of 0.2
+    # cycle at each window's start, and a Doppler that the update after each window raises by
+    # 50 Hz: the one in force during window 10 is the row the update after window 9 wrote
+    n_win = 20
     t = np.arange(n_win) * CA_PERIOD
+    dopplers = 1000.0 + 50.0 * np.arange(n_win)
+    doppler = dopplers[9]
     ref = SimpleNamespace(
-        t=t, code_offset=(t + 0.3 / FS) % CA_PERIOD, doppler=np.full(n_win, doppler),
+        t=t, code_offset=(t + 0.3 / FS) % CA_PERIOD, doppler=dopplers,
         phase=np.full(n_win, 0.2),
     )  # fmt: skip
     rate = L5.chip_rate * (1.0 + doppler / L5.carrier)

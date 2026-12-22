@@ -7,6 +7,7 @@ from pyrx.samples import read_samples
 from pyrx.signalspec import E5A, L5
 from pyrx.synth import synth_l1ca, synth_pilot
 
+from fpgamodel.channel import Channel
 from fpgamodel.compare import loss_db, prompt_snr_model, prompt_snr_pyrx, start_phase
 from fpgamodel.quantize import to_iq_sign, to_sign_mag
 
@@ -30,6 +31,16 @@ def test_start_phase_splits_quarter_chips():
     assert (chip_q, frac) == (0, 1 << 31)
     chip_q, frac = start_phase(1e-3 / 1023, 1.023e6)  # one chip early: wraps to 4088
     assert (chip_q, frac) == (4088, 0)
+
+
+@pytest.mark.parametrize("offset", [1e-20, 1e-17, 1e-3 / 1023 / 2**36])
+@pytest.mark.parametrize("code_len", [1023, 10230])
+def test_start_phase_of_a_tiny_offset_is_an_index_within_the_code(offset, code_len):
+    # an offset too small for the fraction's 32 bits rounds up to the code's end, which is
+    # its start: quarter chip 0, not one past the last
+    chip_q, frac = start_phase(offset, 1.023e6, code_len=code_len)
+    assert (chip_q, frac) == (0, 0)
+    Channel(np.zeros(320, dtype=np.uint64), code_len=code_len).set_phase(0, frac, chip_q)
 
 
 def test_start_phase_takes_the_code_length():

@@ -421,6 +421,8 @@ def test_run_matches_step_under_random_schedules(seed, pilot):
         if got and len(got) == max_dumps:
             assert got[-1].sample == a.sample_count  # stopped right after the dump
         consumed = a.sample_count - b.sample_count
+        # and nowhere else: short of the dumps asked for, the whole block was run
+        assert consumed == len(block) or len(got) == max_dumps
         expected = [d for c in block[:consumed] if (d := b.step(int(c))) is not None]
         assert got == expected
         assert _state(a) == _state(b)
@@ -676,6 +678,30 @@ def test_restart_on_a_disabled_channel_zeroes_the_sums_and_the_period_count():
     # without it the two and a half periods before are still counted and summed
     carried = again(restart=False)
     assert carried[0].sample - ran < fresh[0].sample and _sums(carried[:1]) != _sums(fresh[:1])
+
+
+def test_restart_on_a_disabled_channel_zeroes_the_data_code_s_sums_too():
+    words, data = np.random.default_rng(74).integers(0, 2**32, size=(2, 32), dtype=np.uint64)
+    codes = _samples(6 * PERIOD)
+    ran = PERIOD + PERIOD // 2
+
+    def channel():
+        ch = Channel(words, code_len=1023, data_bits=data)
+        ch.set_steps(round(0.3 * 2**32), round(1023 / PERIOD * 2**34))
+        ch.set_integ(2)
+        ch.enabled = True
+        return ch
+
+    fresh = channel().run(codes[ran:])
+    ch = channel()
+    assert ch.run(codes[:ran]) == [] and 0 not in ch._acc[6:]  # the data sums are under way
+    ch.enabled = False
+    ch.restart()
+    ch.set_phase(0, 0, 0)
+    ch.enabled = True
+    dumps = ch.run(codes[ran:])
+    assert len(dumps) == len(fresh) == 2 and all(d.ipd and d.qpd for d in fresh)
+    assert [(d.ipd, d.qpd) for d in dumps] == [(d.ipd, d.qpd) for d in fresh]
 
 
 @pytest.mark.parametrize("integ", [1, 20])
