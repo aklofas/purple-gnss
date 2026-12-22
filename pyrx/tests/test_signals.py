@@ -582,3 +582,104 @@ def test_an_epoch_of_a_hundred_satellites_keeps_its_count_in_three_columns(tmp_p
     assert len(lines) == at + 101 and lines[-1].startswith("G99")
     [back] = read_rinex_observations(path, ("G1C",))
     assert len(back.sats) == 100
+
+
+def test_a_blank_observation_descriptor_keeps_its_column(tmp_path):
+    # a header whose third GPS descriptor is blanked: the five after it stay in their
+    # columns (they moved one to the left, and a pseudorange was read from a C/N0)
+    signals = ("G1C", "G2W")
+    (tmp_path / "w.obs").write_text(RINEX)
+    whole = read_rinex_observations(tmp_path / "w.obs", signals)
+    blanked = RINEX.replace("G    8 C1C L1C D1C S1C", "G    8 C1C L1C     S1C", 1)
+    assert blanked != RINEX
+    (tmp_path / "b.obs").write_text(blanked)
+    got = read_rinex_observations(tmp_path / "b.obs", signals)
+    assert len(got) == len(whole) == 2
+    for a, b in zip(got, whole, strict=True):
+        np.testing.assert_array_equal(a.pseudorange, b.pseudorange)
+        np.testing.assert_array_equal(a.carrier_phase, b.carrier_phase)
+        np.testing.assert_array_equal(a.cn0, b.cn0)
+        assert np.isnan(a.doppler[:, 0]).all()
+        np.testing.assert_array_equal(a.doppler[:, 1], b.doppler[:, 1])
+
+
+def test_the_descriptor_count_bounds_the_descriptors_read(tmp_path):
+    # RTKLIB walks the count: text after the last counted slot is no descriptor
+    (tmp_path / "c.obs").write_text(RINEX.replace("G    8 C1C", "G    4 C1C", 1))
+    epochs = read_rinex_observations(tmp_path / "c.obs", ("G1C", "G2W"))
+    assert np.isfinite(epochs[0].pseudorange[:, 0]).all()
+    assert np.isnan(epochs[0].pseudorange[:, 1]).all()
+    (tmp_path / "x.obs").write_text(RINEX.replace("G    8 C1C", "G    x C1C", 1))
+    with pytest.raises(ValueError, match="line 7: malformed SYS / # / OBS TYPES record"):
+        read_rinex_observations(tmp_path / "x.obs", ("G1C",))
+
+
+def _labeled(text, label):
+    return text.ljust(60) + label + "\n"
+
+
+def _with_event(tmp_path, *records):
+    body = RINEX[len(HEADER) :]
+    second = body.rindex(">")
+    return _with_body(tmp_path, body[:second] + _event(4, *records) + body[second:])
+
+
+def test_an_event_that_repeats_the_observation_types_changes_nothing(tmp_path):
+    same = [x for x in HEADER.splitlines(keepends=True) if "SYS / # / OBS TYPES" in x]
+    epochs = read_rinex_observations(_with_event(tmp_path, *same), ("G1C",))
+    assert [e.tow for e in epochs] == [0.0, 30.0]
+    other = _labeled("G    8 C1C L1C D1C S1C C2L L2L D2L S2L", "SYS / # / OBS TYPES")
+    with pytest.raises(ValueError, match="observation types change inside the file"):
+        read_rinex_observations(_with_event(tmp_path, other), ("G1C",))
+
+
+@pytest.mark.parametrize(
+    "record, message",
+    [
+        (
+            _labeled("  2021    12    26     0     0   30.0000000     GLO", "TIME OF FIRST OBS"),
+            "line 16: the time system changes inside the file",
+        ),
+        (_labeled("S/N", "SIGNAL STRENGTH UNIT"), "line 16: SIGNAL STRENGTH UNIT changes"),
+        (
+            _labeled("     3.04           OBSERVATION DATA    M", "RINEX VERSION / TYPE"),
+            "line 16: a second RINEX VERSION / TYPE record",
+        ),
+    ],
+    ids=["time system", "strength unit", "version"],
+)
+def test_reader_refuses_an_event_that_restates_what_the_caller_took_from_the_header(
+    tmp_path, record, message
+):
+    with pytest.raises(ValueError, match=message):
+        read_rinex_observations(_with_event(tmp_path, record), ("G1C",))
+
+
+def test_an_event_that_repeats_the_header_s_time_system_and_unit_is_skipped(tmp_path):
+    records = (
+        _labeled("  2021    12    26     0     0   30.0000000     GPS", "TIME OF FIRST OBS"),
+        _labeled("  2021    12    26     0     0   30.0000000", "TIME OF FIRST OBS"),
+        _labeled("DBHZ", "SIGNAL STRENGTH UNIT"),
+    )
+    epochs = read_rinex_observations(_with_event(tmp_path, *records), ("G1C",))
+    assert [e.tow for e in epochs] == [0.0, 30.0]
+
+
+def test_reader_refuses_a_second_header_before_the_first_one_ends(tmp_path):
+    # an older file without its END OF HEADER ahead of a whole one read as the second alone
+    old = HEADER.replace("     3.04", "     2.11", 1).replace(END_OF_HEADER, "")
+    (tmp_path / "two.obs").write_text(old + RINEX)
+    with pytest.raises(ValueError, match="line 10: a second RINEX VERSION / TYPE record"):
+        read_rinex_observations(tmp_path / "two.obs", ("G1C",))
+    with pytest.raises(ValueError, match="line 10: a second RINEX VERSION / TYPE record"):
+        read_rinex_obs(tmp_path / "two.obs")
+
+
+def test_a_blank_first_descriptor_leaves_the_phase_a_phase(tmp_path):
+    # the phase of 1.17e8 cycles was read as the pseudorange
+    (tmp_path / "w.obs").write_text(RINEX)
+    whole = read_rinex_observations(tmp_path / "w.obs", ("G1C",))
+    (tmp_path / "b.obs").write_text(RINEX.replace("G    8 C1C L1C", "G    8     L1C", 1))
+    got = read_rinex_observations(tmp_path / "b.obs", ("G1C",))
+    assert np.isnan(got[0].pseudorange).all()
+    np.testing.assert_array_equal(got[0].carrier_phase, whole[0].carrier_phase)

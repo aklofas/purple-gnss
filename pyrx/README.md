@@ -341,11 +341,16 @@ files of RINEX 4 too), plain,
 gzip or Hatanaka compressed; only GPS L1 C/A is used. The observation reader, which
 `pyrx-rtk` uses too, takes a stated profile and refuses a file outside it with the line
 named (exit status 2): the times are GPS or Galileo time; no scale factor other than 1, in
-the header or inside the file; no change of the observation types inside the file; no new
+the header or inside the file; no change of the observation types inside the file (an
+event that states the header's types again changes nothing); no second `RINEX VERSION /
+TYPE` record, which is a second file in the first; no new
 site occupation (epoch flag 3) and no event that states another marker name, approximate
 position or antenna offset than the header's, since the commands hold one station for the
-file; and no damaged epoch (a count that runs into the next epoch, a record cut short with
-a line after it, a record its epoch does not count). Other event records are skipped, an
+file, nor one that states another time system or unit of signal strength; and no damaged
+epoch (a count that runs into the next epoch, a record cut short with
+a line after it, a record its epoch does not count). The observation types are read as the
+header counts them, each from its own columns: a type left blank keeps its place. Other
+event records are skipped, an
 epoch with flag 1 is read as an ordinary one, an epoch the file ends inside is dropped, and
 of a repeated epoch or satellite the first record with a value counts. The navigation
 file is a RINEX 3 one: version 2, version 4 and a file that is no navigation file are
