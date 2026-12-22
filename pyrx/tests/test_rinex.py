@@ -607,3 +607,72 @@ def test_read_rinex_nav_frames_the_records_of_other_systems_by_their_own_lengths
     body += [*[orbit] * 3, *[line for r in records[2:] for line in r]]
     (tmp_path / "m.nav").write_text("\n".join(head + body) + "\n")
     assert [e.prn for e in read_rinex_nav(tmp_path / "m.nav")[0]] == [1, 2, 3, 4, 5, 6]
+
+
+NUMBERS, BLANKS = " 0.000000000000E+00" * 2, " " * 38
+
+
+@pytest.mark.parametrize(
+    "spares", [(NUMBERS, BLANKS), (NUMBERS, ""), (BLANKS, NUMBERS), (BLANKS, BLANKS)]
+)
+def test_read_rinex_nav_reads_a_gps_record_whatever_follows_its_fit_interval(tmp_path, spares):
+    # the two spare fields that end a GPS record come as numbers, as blanks or not at all:
+    # numbers in a satellite's first record and blanks in its second lost the second
+    head, records = _nav_records(tmp_path)
+    first, later = list(records[0]), list(records[0])
+    later[0] = later[0][:15] + f"{int(later[0][15:17]) + 2:02d}" + later[0][17:]
+    later[3] = later[3][:4] + f"{28800.0 + 7200.0:19.12E}" + later[3][23:]
+    first[7], later[7] = first[7][:42] + spares[0], later[7][:42] + spares[1]
+    (tmp_path / "s2.nav").write_text("\n".join(head + first + later) + "\n")
+    ephs = read_rinex_nav(tmp_path / "s2.nav")[0]
+    assert sorted((e.prn, e.toe) for e in ephs) == [(1, 28800.0), (1, 36000.0)]
+
+
+@pytest.mark.parametrize(
+    "comments",
+    [
+        ["END OF HEADER below"],
+        ["END OF HEADER below", "G04 2021 12 26 00 00 00"],
+        ["END OF HEADER", "C01 2021 12 26 00 00 00"],
+    ],
+)
+def test_read_rinex_nav_reads_no_header_end_and_no_record_out_of_comments(tmp_path, comments):
+    # the two together cost the first record after the header
+    head, records = _nav_records(tmp_path)
+    free = [f"{text:<60s}COMMENT" for text in comments]
+    body = [line for r in records for line in r]
+    (tmp_path / "c2.nav").write_text("\n".join([head[0], *free, *head[1:], *body]) + "\n")
+    assert [e.prn for e in read_rinex_nav(tmp_path / "c2.nav")[0]] == [1, 2, 3, 4, 5, 6]
+
+
+@pytest.mark.parametrize("end", [None, "END OF HEADER", " " * 59 + "END OF HEADER"])
+def test_read_rinex_nav_refuses_a_header_without_its_end_record(tmp_path, end):
+    # the label is in columns 61 to 80; without it the file read as no records and a model
+    head, records = _nav_records(tmp_path)
+    lines = head[:-1] + ([] if end is None else [end]) + [line for r in records for line in r]
+    (tmp_path / "t.nav").write_text("\n".join(lines) + "\n")
+    with pytest.raises(ValueError, match="no END OF HEADER record"):
+        read_rinex_nav(tmp_path / "t.nav")
+
+
+@pytest.mark.parametrize("version", ["2.11", "4.00", "4.02", "", "3.x5", "nan"])
+def test_read_rinex_nav_refuses_a_version_other_than_3(tmp_path, version):
+    head, records = _nav_records(tmp_path)
+    head[0] = f"{version:>9s}" + head[0][9:]
+    (tmp_path / "v.nav").write_text("\n".join(head + [x for r in records for x in r]) + "\n")
+    with pytest.raises(ValueError, match="a RINEX 3 navigation file is required"):
+        read_rinex_nav(tmp_path / "v.nav")
+
+
+@pytest.mark.parametrize("first_tail", ["", " " * 19, " " * 57])
+def test_read_rinex_nav_reads_a_fit_interval_after_a_record_without_one(tmp_path, first_tail):
+    # a fit interval that is not known is zero or blank (RINEX 3.05, table A6): a
+    # satellite's first record without the field cost the later ones theirs
+    head, records = _nav_records(tmp_path)
+    first, later = list(records[0]), list(records[0])
+    later[0] = later[0][:15] + f"{int(later[0][15:17]) + 2:02d}" + later[0][17:]
+    later[3] = later[3][:4] + f"{28800.0 + 7200.0:19.12E}" + later[3][23:]
+    first[7], later[7] = first[7][:23] + first_tail, later[7][:23] + f"{6.0:19.12E}"
+    (tmp_path / "f.nav").write_text("\n".join(head + first + later) + "\n")
+    ephs = read_rinex_nav(tmp_path / "f.nav")[0]
+    assert sorted((e.toe, e.fit) for e in ephs) == [(28800.0, 0), (36000.0, 1)]

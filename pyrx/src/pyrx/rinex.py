@@ -497,24 +497,42 @@ def read_rinex_obs(path, tlim: tuple[datetime, datetime] | None = None) -> list[
     return [e for e in epochs if e.obs]
 
 
-def _read_iono(path) -> Ionosphere | None:
+def _navigation_lines(path) -> tuple[list[str], int]:
+    """The lines of a RINEX 3 navigation file and how many of them are its header.
+
+    A header record is known by its label in columns 61 to 80, the END OF HEADER record
+    like any other: free text in a comment is no label. Refused are a file that does not
+    begin with a RINEX VERSION / TYPE record of version 3 and one without an END OF HEADER
+    record.
+    """
+    with _open_text(path) as f:
+        lines = f.read().split("\n")
+    try:
+        version = float(lines[0][:9]) if lines[0][60:].strip() == "RINEX VERSION / TYPE" else nan
+    except ValueError:
+        version = nan
+    if not 3 <= version < 4:  # nan fails the comparison too
+        raise ValueError("a RINEX 3 navigation file is required")
+    for i, line in enumerate(lines):
+        if line[60:].strip() == "END OF HEADER":
+            return lines, i + 1
+    raise ValueError("no END OF HEADER record")
+
+
+def _read_iono(header: list[str]) -> Ionosphere | None:
     """The GPS Klobuchar coefficients of a navigation file's header, None without a GPSA
     or GPSB record. Read as RTKLIB reads them: a record is known by its label in columns
     61 to 80, its four coefficients are fields of twelve columns, a blank field is zero,
     the last record of a kind counts, and a kind the header lacks is four zeros."""
     coeffs = {}
-    with _open_text(path) as f:
-        for n, line in enumerate(f, 1):
-            label = line[60:].strip()
-            if label == "END OF HEADER":
-                break
-            if label == "IONOSPHERIC CORR" and line[:4] in ("GPSA", "GPSB"):
-                fields = [line[5 + 12 * i : 17 + 12 * i].strip() for i in range(4)]
-                try:
-                    values = [float(v.upper().replace("D", "E")) if v else 0.0 for v in fields]
-                except ValueError:
-                    raise ValueError(f"line {n}: malformed IONOSPHERIC CORR record") from None
-                coeffs[line[:4]] = tuple(values)
+    for n, line in enumerate(header, 1):
+        if line[60:].strip() == "IONOSPHERIC CORR" and line[:4] in ("GPSA", "GPSB"):
+            fields = [line[5 + 12 * i : 17 + 12 * i].strip() for i in range(4)]
+            try:
+                values = [float(v.upper().replace("D", "E")) if v else 0.0 for v in fields]
+            except ValueError:
+                raise ValueError(f"line {n}: malformed IONOSPHERIC CORR record") from None
+            coeffs[line[:4]] = tuple(values)
     if not coeffs:
         return None
     zeros = (0.0, 0.0, 0.0, 0.0)
@@ -573,6 +591,7 @@ def _galileo_record(r, prn, toc) -> Ephemeris | None:
 
 
 _GALILEO_RECORD = re.compile(r"E[ \d]\d \d{4} ")
+_GPS_RECORD = re.compile(r"G[ \d]\d \d{4} ")
 _FIELD = 19  # columns of a field of a broadcast-orbit line, after four blanks
 
 
@@ -627,38 +646,42 @@ def _whole_records(lines: list[str], body: int, path) -> list[str]:
     return out
 
 
-def _navigation_text(path) -> io.StringIO:
-    """The navigation file as the parser behind `_load` reads every record of it.
+def _navigation_text(lines: list[str], body: int, path) -> io.StringIO:
+    """The navigation file of `_navigation_lines` as the parser behind `_load` reads every
+    record of it.
 
-    Only whole records are passed on (`_whole_records`). The spare fields of every Galileo
-    record are blanked. A Galileo record ends two of its lines in spare fields: the sixth,
-    after IDOT, the data sources and the week, and the eighth, after the transmission time.
-    A combined file
-    writes them as numbers in some records and leaves them blank in others, and the parser
-    behind `_load` takes one layout per satellite: with both kinds in a file it reads the
-    fields after a spare one off in one of them (the accuracy as the health word, or a
-    group delay as the accuracy), or refuses the file. Blank everywhere, every record reads
-    the same.
+    Of the header only the first line and the END OF HEADER record are passed on. That
+    parser takes the words END OF HEADER anywhere in a line for the header's end and reads
+    on from there, so a comment holding them and a second one that begins like a record
+    cost the record after them; it refuses a blank ionosphere coefficient and a lowercase
+    exponent in a time correction. Nothing of the header is read through it: `_read_iono`
+    reads the ionosphere records.
+
+    Only whole records are passed on (`_whole_records`), without their spare fields. A
+    Galileo record ends two of its lines in spare fields: the sixth, after IDOT, the data
+    sources and the week, and the eighth, after the transmission time. A GPS record ends
+    its eighth in two, after the transmission time and the fit interval. A file writes
+    them as numbers in some records and leaves them blank, or out, in others, and that
+    parser takes one layout per satellite: with both kinds in a file it reads the fields
+    after a spare one off in one of them (the accuracy as the health word, or a group
+    delay as the accuracy), drops a record, or refuses the file. Without them, every
+    record reads the same. For the same reason a GPS fit interval left blank, as one that
+    is not known may be, is given as the zero that says so.
 
     An exponent written with a lowercase d, which RINEX 3.05 (6.8) allows beside E, e and
-    D, becomes a D: that parser reads a record with one as empty and refuses a header with
-    one. The header's IONOSPHERIC CORR records are left out: `_read_iono` reads them, and
-    that parser refuses a blank coefficient.
+    D, becomes a D: that parser reads a record with one as empty.
     """
-    with _open_text(path) as f:
-        lines = f.read().split("\n")
-    # the records begin after the header, whose free text may look like one
-    body = next((i + 1 for i, line in enumerate(lines) if line[60:73] == "END OF HEADER"), 0)
-    for i in range(body):
-        if lines[i][60:].strip() == "TIME SYSTEM CORR":
-            lines[i] = lines[i][:60].replace("d", "D") + lines[i][60:]
     records = [line.replace("d", "D") for line in _whole_records(lines, body, path)]
     for i, line in enumerate(records):
         if _GALILEO_RECORD.match(line):
             records[i + 5] = records[i + 5][: 4 + 3 * _FIELD].rstrip()
             records[i + 7] = records[i + 7][: 4 + _FIELD].rstrip()
-    head = [x for x in lines[:body] if x[60:].strip() != "IONOSPHERIC CORR"]
-    return io.StringIO("\n".join(head + records) + "\n")
+        elif _GPS_RECORD.match(line):
+            last = records[i + 7][: 4 + 2 * _FIELD].rstrip()
+            if len(last) <= 4 + _FIELD:  # no fit interval: zero is "not known" (table A6)
+                last = f"{last:<{4 + _FIELD}s}{0.0:19.12E}"
+            records[i + 7] = last
+    return io.StringIO("\n".join([lines[0], lines[body - 1], *records]) + "\n")
 
 
 def read_rinex_nav(path) -> tuple[list[Ephemeris], Ionosphere | None]:
@@ -669,7 +692,8 @@ def read_rinex_nav(path) -> tuple[list[Ephemeris], Ionosphere | None]:
     reads both kinds and removes repeats before it selects, which can leave it without
     the I/NAV record of an issue (`orbits.select_ephemeris`).
     """
-    ds = _load(_navigation_text(path))
+    lines, body = _navigation_lines(path)
+    ds = _load(_navigation_text(lines, body, path))
     ephs = []
     for sv in ds.sv.values:
         recs = ds.sel(sv=sv).dropna(dim="time", how="all")
@@ -681,7 +705,7 @@ def read_rinex_nav(path) -> tuple[list[Ephemeris], Ionosphere | None]:
             eph = _galileo_record(r, prn, toc) if name[0] == "E" else _gps_record(r, prn, toc)
             if eph is not None:
                 ephs.append(eph)
-    return ephs, _read_iono(path)
+    return ephs, _read_iono(lines[:body])
 
 
 def write_rinex_observations(
