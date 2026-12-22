@@ -297,10 +297,13 @@ def pair_epochs(
     the next paired base epoch that has the phase.
 
     Both lists must be in time order without a repeated time, as the readers return
-    them; ValueError otherwise.
+    them, and every time a finite number; ValueError otherwise.
     """
     for name, epochs in (("rover", rover), ("base", base)):
-        if np.any(np.diff([_time(e) for e in epochs]) <= 0.0):
+        times = np.array([_time(e) for e in epochs])
+        if not np.all(np.isfinite(times)):
+            raise ValueError(f"{name} epochs: a time is not a finite number")
+        if np.any(np.diff(times) <= 0.0):
             raise ValueError(f"{name} epochs are not in time order, or one is repeated")
     out = []
     j = 0
@@ -348,7 +351,8 @@ def pair_epochs(
 
 class Rtk:
     """The filter of one baseline; call `step` once per rover epoch, in time order or, with
-    `backward`, in reverse."""
+    `backward`, in reverse. Each receiver's list of signals is the one of its first epoch
+    for the whole run: `step` refuses another (ValueError) and leaves the run as it was."""
 
     def __init__(
         self,
@@ -382,6 +386,9 @@ class Rtk:
         # every ambiguity there has been a state for, or a slip seen on before it had one
         self.begun: set[tuple[str, str]] = set()
         self.epochs = 0  # epochs that reached the relative solution
+        # epochs without a use of an ambiguity a slip ended, until one begins again
+        self.lapsed: dict[tuple[str, str], int] = {}
+        self.signals: dict[str, tuple[str, ...]] = {}  # each receiver's list, as first seen
         self.asked: set[tuple[str, str]] = set()  # phases in question at this epoch
         self.fresh: dict[tuple[str, str], tuple[float, bool]] = {}  # what a restart begins with
         self.gf_now: dict[tuple[str, str], float] = {}  # geometry-free values of this epoch
@@ -397,11 +404,15 @@ class Rtk:
 
     # --- state bookkeeping ---------------------------------------------------------------
 
-    def _remove(self, key):
+    def _remove(self, key, expired=False):
         i = 3 + self.keys.index(key)
         self.x = np.delete(self.x, i)
         self.P = np.delete(np.delete(self.P, i, 0), i, 1)
         self.keys.remove(key)
+        if not expired:
+            # a restart is not a use: the outage goes on counting through it (RTKLIB's
+            # counter is the satellite's, and a slip leaves it alone)
+            self.lapsed[key] = self.biases[key].outc
         del self.biases[key]
 
     def _add(self, key, value, var):
@@ -413,6 +424,7 @@ class Rtk:
         self.x, self.P = x, P
         self.keys.append(key)
         self.biases[key] = _Bias()
+        self.biases[key].outc = self.lapsed.pop(key, 0)
         # RTKLIB's lock counter: -minlock for an ambiguity begun again, for one whose
         # phase slipped at this epoch or before it had a state (a flag of either receiver,
         # a held one, a geometry-free step), and for one begun after max_outage epochs
@@ -461,7 +473,11 @@ class Rtk:
             b.outc += 1
             b.used_before, b.used = b.used, False
             if b.outc > self.opt.max_outage:
-                self._remove(key)
+                self._remove(key, expired=True)
+        for key in list(self.lapsed):
+            self.lapsed[key] += 1
+            if self.lapsed[key] > self.opt.max_outage:
+                del self.lapsed[key]
 
     # --- geometry ---------------------------------------------------------------------------
 
@@ -519,6 +535,15 @@ class Rtk:
 
     def step(self, rover: Observations, base: Observations | None) -> Fix | None:
         opt = self.opt
+        # the slip references, the held flags and the half-cycle bits are kept by signal,
+        # and a base column that went missing took the rover's flag of that epoch with it
+        for name, obs in (("rover", rover), ("base", base)):
+            if obs is not None and self.signals.setdefault(name, obs.signals) != obs.signals:
+                was = ", ".join(self.signals[name])
+                raise ValueError(
+                    f"the {name}'s signals changed from {was} to {', '.join(obs.signals)}: "
+                    "a run has one list for each receiver"
+                )
         t = _time(rover)
         tt = 0.0 if self.last_time is None else t - self.last_time
         self.last_time = t
@@ -654,6 +679,7 @@ class Rtk:
             ref_sig = first_sigs[sat[0]]
             ref_phase = None
             ref_asked = ref_clear = False  # the first signal: in question, unflagged
+            ref_found_asked = False  # in question as the epoch found it, whoever spoke since
             restarted = []
             waiting = []  # in question beside a first signal that was in question too
             vouched = []  # settled on the first signal's word, which a later signal may refute
@@ -692,12 +718,17 @@ class Rtk:
                     slip = slip and not asked
                     if sig == ref_sig:
                         ref_phase, ref_asked, ref_clear = phase, asked, clear
+                        ref_found_asked = asked
                     elif ref_phase is not None:  # geometry-free against the first signal
                         gf = ref_phase - phase
                         prev = self.gf.get(key)
-                        question = ref_asked or asked
+                        # a signal that spoke for the first one settles that phase, not the
+                        # references of the signals after it: those wait as they would
+                        # have had it come first in the list
+                        question = ref_found_asked or asked
                         if prev is not None and abs(gf - prev) > opt.slip_threshold:
                             slip, asked, ref_asked, question = True, False, False, False
+                            ref_found_asked = False  # a restart moves the references on
                             ref_clear = False  # which of the two stepped is not known
                             self.begun.update({key, (sat, ref_sig)})
                             self.asked.discard((sat, ref_sig))

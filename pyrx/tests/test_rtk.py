@@ -64,11 +64,22 @@ def test_rover_epochs_before_the_first_base_epoch_are_paired_with_it_within_age(
             np.testing.assert_allclose(f.position, ROVER, atol=0.01, rtol=0)
 
 
-@pytest.mark.parametrize("tows", [(30.0, 0.0, 60.0), (0.0, 30.0, 30.0)])
+@pytest.mark.parametrize(
+    "tows",
+    [
+        (30.0, 0.0, 60.0),
+        (0.0, 30.0, 30.0),
+        (0.0, float("nan"), 60.0),
+        (float("nan"), 30.0, 60.0),
+        (float("inf"),),
+    ],
+)
 @pytest.mark.parametrize("which", ["rover", "base"])
 def test_pair_epochs_refuses_epochs_out_of_order_or_repeated(tows, which):
     # the pairing walks both lists once, forward: out of order it would pair with the wrong
-    # base epoch and lose slips without a word
+    # base epoch and lose slips without a word. A time that is not a number compares as
+    # neither earlier nor later: the walk would stop at it and leave the epochs after it
+    # unpaired
     def mk(tow):
         z = np.zeros((0, 0))
         return Observations(2190, tow, (), (), z, z, z, z, np.zeros((0, 0), int))
@@ -1583,6 +1594,79 @@ def test_a_geometry_free_step_restarts_both_signals_whichever_is_flagged():
         rtk = _six(ephs, slips="check")
         _stepped(rtk, pairs)
         assert (rtk.biases[G03].lock, rtk.biases[second].lock) == (6, 6)
+
+
+@pytest.mark.parametrize("misses", [5, 4])
+@pytest.mark.parametrize("flag", [False, True])
+def test_a_restart_does_not_put_off_the_end_of_an_outage(flag, misses):
+    # G02 is unhealthy for some seconds from 1 s on: no row, but its indicators are read.
+    # After five epochs without a use its ambiguity ends and one begins on the code of that
+    # epoch. A flag at 1 s restarts the ambiguity there, on a base code 60 m off, and the
+    # restart is not a use: the count of epochs runs on, the state ends on the same epoch
+    # as without the flag, and the satellite is back in the solution at 6 s, not at 7 s
+    key = ("G02", "G1C")
+    good = constellation()
+    bad = [replace(e, health=1) if e.prn == 2 else e for e in good]
+    flags = lambda k: {key: 1} if flag and k == 1 else None
+    pairs = _l1_run(np.random.default_rng(3), good, 10, lli_at=flags)
+    r, b = pairs[1]
+    code = b.pseudorange.copy()
+    code[b.sats.index("G02"), 0] += 60.0
+    pairs[1] = (r, replace(b, pseudorange=code))
+    rtk = _rtk(good)
+    seen = []
+    for k, pair in enumerate(pairs):
+        rtk.ephs = bad if 1 <= k <= misses else good
+        seen.append((rtk.step(*pair).ns, rtk.biases[key].outc))
+    back = 6 if flag or misses == 5 else 5  # the restarted state is 60 m off until it ends
+    assert [ns for ns, _ in seen] == [6] + [5] * (back - 1) + [6] * (10 - back)
+    assert [outc for _, outc in seen[:6]] == [0, 1, 2, 3, 4, 0 if back == 5 else 5]
+
+
+@pytest.mark.parametrize("change_limit", [0.0, 0.03])
+def test_the_order_of_three_signals_does_not_decide_a_slip(change_limit):
+    # L1 and L2 creep together, 2.8 cm in each of two flagged seconds, and L5 stands: L2
+    # sees no step against L1 and speaks for it, and L5 sees 2.8 cm each time, 5.6 cm in
+    # all. The reference of the L1 - L5 difference stays where L1 was last out of question,
+    # as the epoch found it, wherever L2 stands in the list
+    ephs = constellation()
+    creep = {k: dict(AMB_R) for k in range(12)}
+    for k in range(12):
+        d = 0.028 * min(max(k - 5, 0), 2)
+        creep[k][G03] += d / wavelength("G1C")
+        creep[k][("G03", "G2W")] += d / wavelength("G2W")
+    locks = {}
+    for signals in (("G1C", "G2W", "G5Q"), ("G1C", "G5Q", "G2W")):
+        pairs = _l1_run(
+            np.random.default_rng(59), ephs, 12, amb_at=lambda k: creep[k], signals=signals,
+            lli_at=lambda k: {G03: 1} if k in (6, 7) else None,
+        )  # fmt: skip
+        rtk = _rtk(ephs, slips="check", change_limit=change_limit)
+        for k, pair in enumerate(pairs):
+            rtk.step(*pair)
+            if k in (6, 7, 11):
+                locks[signals, k] = {s: rtk.biases[("G03", s)].lock for s in signals}
+        assert locks[signals, 6] == {"G1C": 7, "G2W": 7, "G5Q": 7}
+        assert locks[signals, 7] == {"G1C": 1, "G2W": 8, "G5Q": 1}, signals
+        assert locks[signals, 11] == {"G1C": 5, "G2W": 12, "G5Q": 5}
+
+
+@pytest.mark.parametrize("which", ["rover", "base"])
+def test_a_run_has_one_list_of_signals_per_receiver(which):
+    # the slip references, the held flags and the half-cycle bits are kept by signal: a
+    # column that goes missing takes the flags of its phases with it (a rover flag at an
+    # epoch whose base had lost the column was never read)
+    ephs = constellation()
+    rng = np.random.default_rng(12)
+    rtk = _rtk(ephs)
+    rtk.step(*_pair(rng, ephs, TOW))
+    r, b = _pair(rng, ephs, TOW + 1.0)
+    fields = ("pseudorange", "carrier_phase", "doppler", "cn0", "lli")
+    short = lambda o: replace(o, signals=("G2W",), **{f: getattr(o, f)[:, [1]] for f in fields})
+    pair = (short(r), b) if which == "rover" else (r, short(b))
+    with pytest.raises(ValueError, match=f"the {which}'s signals changed"):
+        rtk.step(*pair)
+    assert rtk.step(r, b) is not None  # the refused epoch left the run as it was
 
 
 def test_a_slip_spread_over_flagged_epochs_is_measured_whole():
