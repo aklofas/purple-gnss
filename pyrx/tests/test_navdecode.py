@@ -7,6 +7,7 @@ from pyrx.navdecode import (
     LnavResult,
     decode_lnav,
     ephemerides_by_prn,
+    ephemerides_with_tow,
     ionosphere_of,
     tow1_by_prn,
 )
@@ -94,3 +95,25 @@ def test_ionosphere_of_takes_the_first_present_in_list_order():
     assert ionosphere_of([LnavResult(7, None, [], None, iono), LnavResult(4, None, [], None, other)]) is iono
     assert ionosphere_of([LnavResult(4, None, [], None, other), LnavResult(7, None, [], None, iono)]) is other
     assert ionosphere_of([_lnav(4, [])]) is None
+
+
+def _data_set(issue, toe, tow, fit=0, prn=4):
+    """Subframes 1 to 3 of one data set, the first at time of week `tow`."""
+    fields = (
+        {**SF1, "iodc": issue, "toc": toe},
+        {**SF2, "iode": issue & 0xFF, "toe": toe, "fit": fit},
+        {**SF3, "iode": issue & 0xFF},
+    )
+    return [_sf(i + 1, tow // 6 + 1 + i, f, prn=prn) for i, f in enumerate(fields)]
+
+
+def test_ephemerides_with_tow_keeps_every_data_set_of_a_satellite():
+    # the set in force at the start, its repeat 30 s on, then the next one
+    old, new = _data_set(10, 28800, 28740), _data_set(11, 36000, 28800)
+    other = _data_set(20, 28800, 28740, prn=7)
+    lnavs = [_lnav(4, old + _data_set(10, 28800, 28770)), _lnav(7, other), _lnav(4, new)]
+    sets = ephemerides_with_tow(lnavs)
+    assert [(e.prn, e.iodc, e.toe, tow) for e, tow in sets] == [
+        (4, 10, 28800, 28770), (4, 11, 36000, 28800), (7, 20, 28800, 28740),
+    ]  # fmt: skip
+    assert ephemerides_by_prn(lnavs)[4] == sets[1][0] and tow1_by_prn(lnavs)[4] == 28800

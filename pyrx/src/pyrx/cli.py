@@ -16,7 +16,7 @@ from pyrx.acquisition import DEFAULT_WINDOW, DETECT_THRESHOLD, acquire_l1ca, acq
 from pyrx.channels import TRIAL, track_prns
 from pyrx.gpstime import WEEK_S, gps_datetime
 from pyrx.models import Station, geodetic
-from pyrx.navdecode import decode_lnav, ephemerides_by_prn, ionosphere_of, tow1_by_prn
+from pyrx.navdecode import decode_lnav, ephemerides_by_prn, ephemerides_with_tow, ionosphere_of
 from pyrx.observables import joint_observables, l1_observables, prepare
 from pyrx.plots import plot_acquisition, plot_cn0, plot_tracking, write_track_log
 from pyrx.pvt import ELEVATION_MASK, WEIGHTS, solve
@@ -368,7 +368,11 @@ def rinex_main(argv: list[str] | None = None) -> int:
     _add_sample_arguments(p)
     p.add_argument("--duration", type=float, default=0.0, help="length to process (s), 0 = all")
     p.add_argument("--interval", type=_interval, default=1.0, help="observation epoch interval (s)")
-    p.add_argument("--week", type=int, default=None, help="GPS week (needed without subframe 1)")
+    p.add_argument(
+        "--week", type=int, default=None,
+        help="GPS week of the observations (needed without subframe 1; a navigation record "
+        "carries the week of its own subframe 1)",
+    )  # fmt: skip
     p.add_argument("--marker", type=_text(60), default="PYRX", help="RINEX marker name")
     p.add_argument(
         "--marker-type",
@@ -490,9 +494,10 @@ def rinex_main(argv: list[str] | None = None) -> int:
         f"to {gps_datetime(week, epochs[-1].tow)}"
     )
     if args.nav is not None:
-        ephs = list(ephemerides_by_prn(lnavs).values())
-        if ephs:
-            write_rinex_nav(args.nav, ephs, tow1_by_prn(lnavs), ionosphere_of(lnavs))
+        sets = ephemerides_with_tow(lnavs)
+        if sets:
+            ephs, tows = zip(*sets, strict=True)
+            write_rinex_nav(args.nav, list(ephs), list(tows), ionosphere_of(lnavs))
         else:
             print("no ephemeris decoded, navigation file not written")
     print(f"TIME = {elapsed:.3f} s")

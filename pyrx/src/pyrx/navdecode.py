@@ -6,7 +6,12 @@ import numpy as np
 
 from pyrx.bitsync import BitStream, bit_sync, frame_sync
 from pyrx.ephemeris import Ephemeris, Ionosphere
-from pyrx.lnav import IONO_PAGE_SV_ID, Subframe, assemble_ephemeris, assemble_ephemeris_with_tow
+from pyrx.lnav import (
+    IONO_PAGE_SV_ID,
+    Subframe,
+    assemble_ephemerides_with_tow,
+    assemble_ephemeris,
+)
 from pyrx.tracking import T_FLL_PULLIN, TrackResult
 
 T_PLL_SETTLE = 0.5  # s after FLL pull-in before the prompt signs are trusted as data bits
@@ -47,16 +52,21 @@ def decode_lnav(track: TrackResult) -> LnavResult:
     return LnavResult(track.prn, stream, subframes, assemble_ephemeris(subframes), iono)
 
 
-def _ephemerides_with_tow(lnavs: list[LnavResult]) -> dict[int, tuple[Ephemeris, int]]:
+def _data_sets(lnavs: list[LnavResult]) -> dict[int, list[tuple[Ephemeris, int]]]:
+    """The data sets of each PRN that completed one, from the subframes of all its segments."""
     subframes: dict[int, list[Subframe]] = {}
     for ln in lnavs:
         subframes.setdefault(ln.prn, []).extend(ln.subframes)
-    out = {}
-    for prn, sfs in subframes.items():
-        found = assemble_ephemeris_with_tow(sfs)
-        if found is not None:
-            out[prn] = found
-    return out
+    sets = {prn: assemble_ephemerides_with_tow(sfs) for prn, sfs in subframes.items()}
+    return {prn: found for prn, found in sets.items() if found}
+
+
+def ephemerides_with_tow(lnavs: list[LnavResult]) -> list[tuple[Ephemeris, int]]:
+    """Every data set decoded, PRN by PRN in list order and in time order within a PRN,
+    each with the time of week of its subframe 1. A recording that runs over a change of
+    data set holds two for a satellite, and an epoch before the change needs the first:
+    the second can be out of its reach."""
+    return [pair for found in _data_sets(lnavs).values() for pair in found]
 
 
 def ephemerides_by_prn(lnavs: list[LnavResult]) -> dict[int, Ephemeris]:
@@ -66,12 +76,12 @@ def ephemerides_by_prn(lnavs: list[LnavResult]) -> dict[int, Ephemeris]:
     subframes 1, 2 and 3 completed with an agreeing issue of data, whichever
     segments they came from; PRNs that never completed one are absent.
     """
-    return {prn: eph for prn, (eph, _) in _ephemerides_with_tow(lnavs).items()}
+    return {prn: found[-1][0] for prn, found in _data_sets(lnavs).items()}
 
 
 def tow1_by_prn(lnavs: list[LnavResult]) -> dict[int, int]:
     """The time of week of the subframe 1 behind each PRN's ephemeris (`ephemerides_by_prn`)."""
-    return {prn: tow for prn, (_, tow) in _ephemerides_with_tow(lnavs).items()}
+    return {prn: found[-1][1] for prn, found in _data_sets(lnavs).items()}
 
 
 def ionosphere_of(lnavs: list[LnavResult]) -> Ionosphere | None:

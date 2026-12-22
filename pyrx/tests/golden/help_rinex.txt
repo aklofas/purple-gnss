@@ -23,7 +23,9 @@ options:
   --t-start T_START     start offset in the file (s)
   --duration DURATION   length to process (s), 0 = all
   --interval INTERVAL   observation epoch interval (s)
-  --week WEEK           GPS week (needed without subframe 1)
+  --week WEEK           GPS week of the observations (needed without subframe
+                        1; a navigation record carries the week of its own
+                        subframe 1)
   --marker MARKER       RINEX marker name
   --marker-type MARKER_TYPE
                         RINEX marker type, e.g. GROUND_CRAFT for a receiver on

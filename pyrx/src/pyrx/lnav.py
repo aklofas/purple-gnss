@@ -268,8 +268,17 @@ def assemble_ephemeris(subframes: list[Subframe]) -> Ephemeris | None:
 
 def assemble_ephemeris_with_tow(subframes: list[Subframe]) -> tuple[Ephemeris, int] | None:
     """`assemble_ephemeris` together with the time of week of the subframe 1 it used."""
+    found = assemble_ephemerides_with_tow(subframes)
+    return found[-1] if found else None
+
+
+def assemble_ephemerides_with_tow(subframes: list[Subframe]) -> list[tuple[Ephemeris, int]]:
+    """Every data set the subframes completed, in their order, each with the time of week
+    of the subframe 1 it was last made from: a satellite repeats a set every 30 s, and a
+    repeat takes the place of the entry before it; a set that differs from it is a new
+    entry."""
     latest = {}
-    found = None
+    found: list[tuple[Ephemeris, int]] = []
     for sf in subframes:
         if sf.sf_id not in (1, 2, 3):
             continue
@@ -285,5 +294,8 @@ def assemble_ephemeris_with_tow(subframes: list[Subframe]) -> tuple[Ephemeris, i
                 **sf2.fields,
                 **{k: v for k, v in sf3.fields.items() if k != "iode"},
             )
-            found = (eph, sf1.tow_s)
+            if found and found[-1][0] == eph:
+                found[-1] = (eph, sf1.tow_s)
+            else:
+                found.append((eph, sf1.tow_s))
     return found
