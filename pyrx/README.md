@@ -426,7 +426,9 @@ epochs in GPS time, both ends included exactly (RTKLIB also takes an epoch up to
 outside them); a phase a receiver flagged as having lost lock before `--ts` passes the flag
 to its first phase inside the bounds, so its ambiguity waits `--min-lock`
 updates there as well (RTKLIB hands the flag to the satellite's next record inside the
-bounds, with a phase or without; a flag after `--te` marks nothing). The
+bounds, with a phase or without; a flag after `--te` marks nothing). The bounds cut the
+base's file as well: a rover epoch whose base epoch lay before `--ts` is paired with the
+first one inside the bounds when that is within 30 s, and its age is then negative. The
 command prints the numbers of fixed and float epochs, the mean fixed baseline in
 the base's east-north-up frame and the median ratio of the fixed epochs, then the run
 time; `-v` prints one line per solved epoch; `-o` writes those lines with the header
@@ -537,7 +539,10 @@ offset; the rover's single-point fix seeds each epoch, solved by the standalone
 solver on GPS L1 C/A when it is among the signals, else on the first GPS signal
 listed (no GPS signal is an error). The seed is a GPS solution whatever other systems
 the signals hold: an epoch with fewer than four GPS satellites has no solution, where
-RTKLIB seeds on every system with an offset between them. A rover epoch is paired with the latest base epoch
+RTKLIB seeds on every system with an offset between them. It starts at the Earth's center
+at every epoch, in static mode too (`pyrx-pvt` starts an epoch at the fix before it, RTKLIB
+its point solution at the position it put out for the epoch before); `rtk.py` lists this
+and the other conventions that differ without moving a comparison. A rover epoch is paired with the latest base epoch
 not later than it and no older than 30 s, where a base epoch up to 25 ms after the
 rover's counts as not later (`DTTOL`: time tags that close are one epoch, and the age is
 negative by that much); before the first base epoch it is paired with
@@ -569,7 +574,9 @@ phase-center model (the reference pairs have identical antennas). This is what
 RTKLIB's single-baseline mode applies with its default options, so the two solvers
 compare number for number on the same files; the deliberate differences (existing
 ambiguities aligned to the current clock per signal rather than per frequency, the
-geometry-free slip test run past a missing band, a phase without its code kept on the
+geometry-free slip test run past a missing band and on phases whose codes are missing (a
+step over the threshold at an epoch without the satellite's rover codes restarts both
+ambiguities, which RTKLIB carries over such an epoch), a phase without its code kept on the
 ambiguity it has, the tie order of two reference
 candidates at the same elevation, a slip flagged in a base epoch that pairs with no
 rover epoch carried to the next paired one, a slip flagged in a base epoch paired with
@@ -902,9 +909,10 @@ and both its phases move by 6 to 21 cm against the others at three of them.
 of a phase changes by the change of the position error along its line of sight, by a
 receiver clock term that is one number per carrier frequency (it also holds the antenna's
 turn, one cycle a turn on every phase of a frequency), and by what the phase did on its
-own. The engine fits the change of position and the clocks to the phases of the satellites
-the update takes rows from at both epochs (above the rover's mask as well as the base's,
-with a healthy record) that carry no
+own. The engine fits the change of position and the clocks to the phases, present at both
+receivers at both epochs, of the satellites the update may take rows from (above the
+rover's mask as well as the base's, with a healthy record; whether a row was formed, which
+the innovation limit or the lack of a second satellite can prevent, plays no part) that carry no
 lost-lock bit at either epoch, no slip held from an epoch that ended early, and each
 receiver's half-cycle bit the same at both epochs (a half-cycle bit that stays set does
 not keep a phase out), with the least sum of absolute residuals, once without
@@ -1052,7 +1060,9 @@ contradicts another: there each direction holds integers for phases the other do
 
 Satellite position, velocity and clock come from the broadcast ephemeris
 (IS-GPS-200 Table 20-IV with the relativistic clock term; velocity and clock drift
-by central differences over 1 ms). For each satellite the record whose `toe` is
+by central differences over 1 ms, where RTKLIB takes the forward difference over 1 ms,
+the velocity half a millisecond later: 0.3 mm/s along a GPS satellite's acceleration,
+nearly the same in every range rate). For each satellite the record whose `toe` is
 nearest the epoch is used, as RTKLIB selects it: a GPS record within 7201 s of its `toe`
 either way, a Galileo record only after
 its `toe` and for 4 h, the nearest one behind when a nearer one lies ahead; of several at

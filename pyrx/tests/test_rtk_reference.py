@@ -65,7 +65,8 @@ _CACHE: dict = {}
 
 
 def _load(captures, pair, signals):
-    """Rover and base observations of the window, ephemerides and headers, once per session."""
+    """Rover and base observations of the window, ephemerides and headers, read once in a
+    process for each pair and signal list."""
     key = (pair, signals)
     if key not in _CACHE:
         base_name, rover_name = PAIRS[pair][:2]
@@ -152,7 +153,8 @@ def test_time_to_first_fix(captures, tmp_path, pair, signals, freq):
     assert None not in ours and None not in theirs, (ours, theirs)
     ours = [(tow - t0) / 30.0 + 1 for tow, t0 in zip(ours, starts)]
     theirs = [(tow - t0) / 30.0 + 1 for tow, t0 in zip(theirs, starts)]
-    # the design allows twice RTKLIB's; measured, the two agree within 0.8 epoch in the mean
+    # the mean time to the first fix may exceed RTKLIB's by one epoch at most and must
+    # stay within twice it; measured, the two agree within 0.8 epoch
     assert np.mean(ours) <= min(2.0 * np.mean(theirs), np.mean(theirs) + 1.0), (ours, theirs)
 
 
@@ -212,7 +214,8 @@ CAR_BASE = "cors/base_20261103_0300_0330_gps.rnx"
 
 def _car(captures, capture, signals):
     """Rover and base observations of a car-roof capture, ephemerides and ionosphere, the
-    base station, the rover's antenna offset and the three file paths, once per session."""
+    base station, the rover's antenna offset and the three file paths, read once in a
+    process for each capture and signal list."""
     key = (capture, signals)
     if key not in _CACHE:
         files = (
@@ -233,7 +236,7 @@ def _car(captures, capture, signals):
 
 
 def _same_as_rtklib(fixes, ref):
-    """Every epoch solved by both, with the same status, at the same position."""
+    """Every epoch solved by both, fixed by both or by neither, at the same position."""
     ours = {_key(f): f for f in fixes}
     assert set(ours) == set(ref) and len(ours) > 250, (len(ours), len(ref))
     assert all((f.status == "fix") == (ref[k]["q"] == 1) for k, f in ours.items())

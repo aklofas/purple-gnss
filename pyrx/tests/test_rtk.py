@@ -940,7 +940,7 @@ def test_a_dropped_phase_row_is_no_use_of_its_ambiguity(sat):
     assert [f is None for f in fixes] == [False] * 6 + [reference] * 5 + [False] * 3
     assert locks == [1, 2, 3, 4, 5, 6] + [6] * 5 + [1, 2, 3]
     for f in fixes[6:11]:
-        assert reference or (f.ns == 5 and f.nb == 4 and not _searched(f, sat))
+        assert reference or (f.ns == 5 and f.nb == 4 and not _eligible(f, sat))
     for f in fixes:
         if f is not None and f.status == "fix":
             np.testing.assert_allclose(f.position, ROVER, atol=0.01, rtol=0)
@@ -1127,6 +1127,32 @@ def test_a_rover_phase_without_any_code_keeps_the_ambiguity_it_has():
     assert rtk.biases[key].lock == 9 and fixes[1].status == "fix"
 
 
+@pytest.mark.parametrize(("step", "kept"), [(0.10, False), (0.03, True)])
+def test_a_step_at_an_epoch_without_codes_restarts_both_ambiguities(step, kept):
+    # the geometry-free test wants the two phases, not their codes: at an epoch where the
+    # rover has no code of the satellite, a step of the second phase beyond the threshold
+    # (5 cm) ends both ambiguities, with no flag read and no row in the update, and none
+    # begins there. RTKLIB, reading the file, has no geometry-free sample of such an epoch
+    # and carries both over it
+    ephs = constellation()
+    keys = [("G02", signal) for signal in SIGNALS]
+    pairs = _l1_run(np.random.default_rng(9), ephs, 10, signals=SIGNALS)
+    rover, base = pairs[6]
+    phase = rover.carrier_phase.copy()
+    phase[rover.sats.index("G02"), 1] += step / wavelength("G2W")
+    pairs[6] = (_without_code(replace(rover, carrier_phase=phase), "G02"), base)
+    rtk = _rtk(ephs, min_lock=5)
+    locks = []
+    for pair in pairs:
+        assert rtk.step(*pair) is not None
+        locks.append([rtk.biases[key].lock if key in rtk.biases else None for key in keys])
+    assert locks[5] == [6, 6]
+    if kept:  # the epoch gives no row: the counts wait and go on
+        assert locks[6:] == [[6, 6], [7, 7], [8, 8], [9, 9]]
+    else:
+        assert locks[6:] == [[None, None], [-4, -4], [-3, -3], [-2, -2]]
+
+
 @pytest.mark.parametrize("field", ["health", "ura"])
 def test_a_flag_is_read_while_the_satellite_is_unhealthy(field):
     # nor does the record's health or its stated accuracy select: RTKLIB places the
@@ -1177,7 +1203,9 @@ def test_a_satellite_the_base_cannot_place_is_not_selected():
 
 
 def test_a_phase_without_its_code_keeps_the_row_of_its_ambiguity():
-    # RTKLIB asks a phase row for the two phases alone. From the seventh epoch one rover
+    # A phase row needs the two phases alone (so RTKLIB's test of a decoded observation
+    # has it; reading RINEX it forms no residual for a phase whose pseudorange is blank, and
+    # keeping the row is a stated difference). From the seventh epoch one rover
     # code is missing: the ambiguity it has stays in the update and in the search, where it
     # once went unused and was dropped after max_outage epochs for good. Only a new
     # ambiguity needs the code, to begin on phase minus code
@@ -1379,14 +1407,17 @@ def test_backward_the_half_cycle_bit_is_read_from_the_phase_processed_before():
     assert seen[4] == (4, False) and seen[3] == (1, False) and seen[2] == (2, True)
 
 
-def _searched(fix, sat):
+def _eligible(fix, sat):
+    """The satellite is among the epoch's double-differenced ambiguities: admitted to the
+    integer search, whether or not a search ran (one pair, or `min_fix_sats`, has none)."""
     return any(sat in (a.ref, a.sat) for a in fix.ambiguities)
 
 
 def test_a_restarted_ambiguity_waits_min_lock_updates_before_the_search():
     # RTKLIB's pos2-arlockcnt: an ambiguity begun again counts up from -min_lock and is
     # searched once it is above zero; so does one begun on a phase that slipped, or after
-    # the first max_outage solved epochs. One seen for the first time within those epochs,
+    # the first max_outage epochs that reached the ambiguities, solved or not. One seen
+    # for the first time within those epochs,
     # with no slip before it, starts at zero
     rng = np.random.default_rng(43)
     ephs = constellation()
@@ -1401,7 +1432,7 @@ def test_a_restarted_ambiguity_waits_min_lock_updates_before_the_search():
     rtk = _rtk(ephs, min_lock=3)
     fixes = [rtk.step(*p) for p in pairs]
     assert [f.nb for f in fixes] == [5] * 6 + [4] * 3 + [5] * 3
-    assert [_searched(f, "G03") for f in fixes] == [True] * 6 + [False] * 3 + [True] * 3
+    assert [_eligible(f, "G03") for f in fixes] == [True] * 6 + [False] * 3 + [True] * 3
     assert rtk.biases[key].lock == 3 and rtk.biases[("G02", "G1C")].lock == 12
     for f in fixes:
         if f.status == "fix":
@@ -1420,14 +1451,14 @@ def test_an_ambiguity_begun_again_after_an_outage_waits_too():
         for k in range(13)
     ]
     # back at the sixth epoch after its last update, past max_outage: the state was dropped
-    assert [_searched(f, "G03") for f in fixes] == [True] * 3 + [False] * 5 + [False] * 2 + [True] * 3
+    assert [_eligible(f, "G03") for f in fixes] == [True] * 3 + [False] * 5 + [False] * 2 + [True] * 3
     kept = _rtk(ephs, min_lock=2)
     fixes = [
         kept.step(*_pair(rng, ephs, TOW + 1.0 * k, signals=("G1C",), drop=gone if 3 <= k < 7 else ()))
         for k in range(9)
     ]
     # back at the fifth: the ambiguity is the old one and is searched at once
-    assert [_searched(f, "G03") for f in fixes] == [True] * 3 + [False] * 4 + [True] * 2
+    assert [_eligible(f, "G03") for f in fixes] == [True] * 3 + [False] * 4 + [True] * 2
 
 
 def test_no_integer_search_below_the_satellite_floor():
@@ -1541,7 +1572,7 @@ def test_a_flagged_phase_that_fits_the_others_keeps_its_ambiguity():
     fixes = _stepped(check, pairs)
     _stepped(restart, pairs)
     assert check.biases[G03].lock == 12 and restart.biases[G03].lock == 3 - 3
-    assert all(_searched(f, "G03") for f in fixes.values())
+    assert all(_eligible(f, "G03") for f in fixes.values())
     assert fixes[11].status == "fix"
 
 
@@ -1953,8 +1984,8 @@ def test_a_continuing_phase_keeps_an_established_half_cycle():
     pairs = _l1_run(np.random.default_rng(61), ephs, 12, lli_at=flags)
     check, restart = _six(ephs, slips="check"), _six(ephs)
     fixes, stock = _stepped(check, pairs), _stepped(restart, pairs)
-    assert [_searched(fixes[k], "G03") for k in range(12)] == [True] * 12
-    assert [_searched(stock[k], "G03") for k in range(12)] == [True] * 6 + [False] * 3 + [True] * 3
+    assert [_eligible(fixes[k], "G03") for k in range(12)] == [True] * 12
+    assert [_eligible(stock[k], "G03") for k in range(12)] == [True] * 6 + [False] * 3 + [True] * 3
     assert (check.biases[G03].lock, restart.biases[G03].lock) == (12, 3)
 
 
@@ -1966,7 +1997,7 @@ def test_a_restarted_phase_takes_the_half_cycle_bit_of_the_file():
     pairs = _l1_run(np.random.default_rng(62), ephs, 12, amb_at=_offset(G03, 0.5, 6, 9), lli_at=flags)
     rtk = _six(ephs, slips="check")
     fixes = _stepped(rtk, pairs)
-    assert [_searched(fixes[k], "G03") for k in range(12)] == [True] * 6 + [False] * 3 + [True] * 3
+    assert [_eligible(fixes[k], "G03") for k in range(12)] == [True] * 6 + [False] * 3 + [True] * 3
     assert rtk.biases[G03].lock == 3 and not rtk.biases[G03].half
 
 
@@ -1978,7 +2009,7 @@ def test_a_closing_half_cycle_bit_on_a_continuing_phase_establishes_it():
     check, restart = _six(ephs, slips="check"), _six(ephs)
     fixes = _stepped(check, pairs)
     _stepped(restart, pairs)
-    assert [_searched(fixes[k], "G03") for k in range(12)] == [False] * 6 + [True] * 6
+    assert [_eligible(fixes[k], "G03") for k in range(12)] == [False] * 6 + [True] * 6
     assert (check.biases[G03].lock, restart.biases[G03].lock) == (12, 6)
 
 
@@ -2020,41 +2051,42 @@ def test_backward_a_restarted_phase_takes_the_half_cycle_bit_of_its_own_epoch():
     flags = lambda k: {G03: 3} if k == 6 else {G03: 2} if k in (7, 8) else {G03: 1} if k == 9 else None
     pairs = _l1_run(np.random.default_rng(62), ephs, 12, amb_at=_offset(G03, 0.5, 6, 9), lli_at=flags)
     rtk = _six(ephs, slips="check", backward=True)
-    searched = {}
+    eligibility = {}
     for k in range(11, -1, -1):
         fix = rtk.step(*pairs[k])
-        searched[k] = _searched(fix, "G03")
+        eligibility[k] = _eligible(fix, "G03")
         if fix.status == "fix":
             np.testing.assert_allclose(fix.position, ROVER, atol=0.01, rtol=0)
-    assert [searched[k] for k in range(12)] == [True] * 6 + [False] * 3 + [True] * 3
+    assert [eligibility[k] for k in range(12)] == [True] * 6 + [False] * 3 + [True] * 3
     assert rtk.biases[G03].lock == 6 and not rtk.biases[G03].half
 
 
 def test_only_an_early_unflagged_first_ambiguity_skips_the_lock_count():
     # RTKLIB's counter is at -minlock for every ambiguity begun on a flagged phase, and for
     # one that begins after max_outage epochs without it: a first ambiguity enters the
-    # search at once only when it comes unflagged within the first five solved epochs
+    # search at once only when it comes unflagged within the first five epochs that reach
+    # the ambiguities
     ephs = constellation()
 
-    def searched(first, flagged=False):
+    def eligibility(first, flagged=False):
         pairs = _l1_run(
             np.random.default_rng(68), ephs, 12,
             lli_at=lambda k: {G03: 1} if flagged and k == first else None,
             drop_at=lambda k: {G03} if k < first else (),
         )  # fmt: skip
         rtk = _rtk(ephs, min_lock=3)
-        return [_searched(rtk.step(*pair), "G03") for pair in pairs]
+        return [_eligible(rtk.step(*pair), "G03") for pair in pairs]
 
-    assert searched(0) == [True] * 12
-    assert searched(4) == [False] * 4 + [True] * 8
-    assert searched(5) == [False] * 5 + [False] * 3 + [True] * 4
-    assert searched(0, flagged=True) == [False] * 3 + [True] * 9
-    assert searched(2, flagged=True) == [False] * 2 + [False] * 3 + [True] * 7
+    assert eligibility(0) == [True] * 12
+    assert eligibility(4) == [False] * 4 + [True] * 8
+    assert eligibility(5) == [False] * 5 + [False] * 3 + [True] * 4
+    assert eligibility(0, flagged=True) == [False] * 3 + [True] * 9
+    assert eligibility(2, flagged=True) == [False] * 2 + [False] * 3 + [True] * 7
     # and one begun again waits whatever ended the first: here an unflagged step of the
     # geometry-free difference at the third epoch
     pairs = _l1_run(np.random.default_rng(68), ephs, 8, amb_at=_offset(G03, 1.0, 2), signals=SIGNALS)
     rtk = _rtk(ephs, min_lock=3)
-    assert [_searched(rtk.step(*pair), "G03") for pair in pairs] == [True] * 2 + [False] * 3 + [True] * 3
+    assert [_eligible(rtk.step(*pair), "G03") for pair in pairs] == [True] * 2 + [False] * 3 + [True] * 3
 
 
 def test_an_ambiguity_no_update_has_used_is_not_looked_at():
@@ -2165,7 +2197,7 @@ def test_check_mode_keeps_the_rules_that_need_no_flag():
     )  # fmt: skip
     rtk = _six(ephs, slips="check", min_lock=3)
     fixes = _stepped(rtk, pairs)
-    assert [_searched(fixes[k], "G03") for k in range(12)] == [True] * 6 + [False] * 3 + [True] * 3
+    assert [_eligible(fixes[k], "G03") for k in range(12)] == [True] * 6 + [False] * 3 + [True] * 3
 
 
 def test_a_vouched_first_signal_vouches_for_a_third(monkeypatch):
