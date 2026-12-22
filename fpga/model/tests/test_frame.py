@@ -197,3 +197,32 @@ def test_chunks():
     assert frame.chunks(0x40, 257, True) == [(0x40, 256), (0x140, 1)]
     assert frame.chunks(0x40, 1, False) == [(0x40, 1)]
     assert frame.chunks(0x40, 0, True) == []
+
+
+def test_a_burst_past_the_last_address_is_refused_whole():
+    """The slave's address wraps to 0 after 0xFFFF: a burst that would run on into the
+    global registers is refused before its first frame, not at its second header."""
+    assert frame.chunks(0xFF00, 256, True) == [(0xFF00, 256)]
+    assert frame.chunks(0xFFFF, 1, True) == [(0xFFFF, 1)]
+    assert frame.chunks(0xFFFF, 600, False)[-1] == (0xFFFF, 88)
+    for addr, n, increment in ((0xFF00, 257, True), (0xFFFF, 2, True), (0x1_0000, 1, True),
+                               (0x1_0000, 1, False), (-1, 1, False)):  # fmt: skip
+        with pytest.raises(ValueError, match="16 bits"):
+            frame.chunks(addr, n, increment)
+
+
+def test_check_read_takes_only_a_read_header():
+    """The header is the caller's own, the one it sent: a reply is never judged against a
+    write header, a header with another check byte or a piece of one."""
+    good = frame.header(R.CMD_READ | R.CMD_INCR | R.CMD_QUAD, R.ID, 1)
+    reply = R.ID_VALUE.to_bytes(4, "big")
+    reply += frame.read_tail(good, [R.ID_VALUE])
+    assert frame.check_read(good, reply) == [R.ID_VALUE]
+    write = frame.header(R.CMD_WRITE, R.ID, 1)
+    wrong_check = good[:4] + bytes([good[4] ^ 1])
+    no_signature = frame.header(0x00, R.ID, 1)
+    for head in (write, wrong_check, no_signature, good[:4], good + b"\0", b""):
+        data = reply[:4] + frame.read_tail(head, [R.ID_VALUE])  # the tail such a head gives
+        with pytest.raises(ValueError, match="read header") as refused:
+            frame.check_read(head, data)
+        assert not isinstance(refused.value, frame.FrameError)  # nothing a repeat cures

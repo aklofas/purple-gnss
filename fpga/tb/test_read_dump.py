@@ -140,6 +140,14 @@ def test_a_build_with_eight_sums_is_read_as_one_burst_of_ten_words():
     assert offsets == [R.DUMP_HEAD, R.IE, R.QE, R.IP, R.QP, R.IL, R.QL, R.IPD, R.QPD, 0x18]
 
 
+@pytest.mark.parametrize("n_sums", [0, 5, 7, 9])
+def test_a_sum_count_no_build_has_is_refused_before_anything_is_read(n_sums):
+    bus = FakeBus([whole(7)], sums=PILOT_SUMS)
+    with pytest.raises(ValueError, match="6 or 8 sums"):
+        asyncio.run(read_dump(bus, K, n_sums))
+    assert bus.log == []  # no burst, and above all no acknowledgment
+
+
 def test_a_torn_read_of_ten_words_is_discarded_and_not_acknowledged():
     bus = FakeBus([(7, R.dump_tail_word(K, 8))], sums=PILOT_SUMS)
     assert asyncio.run(read_dump(bus, K, n_sums=8)) is None

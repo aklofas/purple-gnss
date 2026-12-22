@@ -405,9 +405,15 @@ async def read_dump(bus: RegAccess, k: int, n_sums: int | None = None) -> Dump |
     registers the moment it does, so head and tail disagree: the sums could mix two dumps,
     nothing is acknowledged and the caller reads again. A whole dump is acknowledged with
     its count. If a newer dump landed after the burst, the acknowledgment matches nothing:
-    the slot stays pending and the next read returns the newer dump."""
+    the slot stays pending and the next read returns the newer dump.
+
+    A sum count no build has is the caller's error and is refused before anything is read:
+    a burst of another length would end on a word that is not the tail, or acknowledge a
+    dump it cannot return."""
     if n_sums is None:
         n_sums = n_sums_of(bus.dut)
+    if n_sums not in (6, 8):
+        raise ValueError(f"a dump has 6 or 8 sums, not {n_sums}")
     words = await bus.read_words(R.ch(k, R.DUMP_BURST), R.dump_burst_words(n_sums))
     count = words[0]
     if words[-1] != R.dump_tail_word(k, count):
