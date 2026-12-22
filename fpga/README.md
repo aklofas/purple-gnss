@@ -811,17 +811,19 @@ and `PilotTracker.coasting` says when), and symbol decoding; those are the firmw
 ### At 38.4 MHz
 
 The same pilot loop at the target design's sample rate, on a synthetic GPS L5 signal (PRN 18
-at 45 dB-Hz, `pyrx.synth.synth_pilot`) in both sample formats. `pyrx.tracking.track` works
-on the quantized samples, the values the channel takes, and the loop is closed on the model
-channel's dumps from 500 epochs after the sync, for 1.05 s
-(`fpga/model/tests/test_pilot_loop_38m4.py`):
+at 45 dB-Hz, `pyrx.synth.synth_pilot`) in both sample formats, the real one at an IF on
+either side of zero: a local oscillator 5.25 MHz below L5, and one 6.75 MHz above it, whose
+real samples hold the spectrum inverted. `pyrx.tracking.track` works on the quantized
+samples, the values the channel takes, and the loop is closed on the model channel's dumps
+from 500 epochs after the sync, for 1.05 s (`fpga/model/tests/test_pilot_loop_38m4.py`):
 
 | Samples | Doppler, RMS difference | Code-period start, largest difference |
 |---|---|---|
 | 1-bit I/Q at zero IF | 0.023 Hz | 0.0009 chips |
-| 2-bit real at an IF of 8.7 MHz | 0.032 Hz | 0.0012 chips |
+| 2-bit real at an IF of 5.25 MHz | 0.028 Hz | 0.0011 chips |
+| 2-bit real at an IF of −6.75 MHz | 0.030 Hz | 0.0010 chips |
 
-In both the loop stayed locked and took every 20 ms sum; the bounds are 1.5 times the rows.
+In all three the loop stayed locked and took every 20 ms sum; the bounds are 1.5 times the rows.
 At 10.23 / 38.4 chips per sample `CODE_STEP_HI` is 1. This is the model alone: nothing in
 the RTL knows the sample rate, and the benches hold it to the model at 24 MHz and 8 MHz.
 

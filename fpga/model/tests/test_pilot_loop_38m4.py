@@ -1,6 +1,8 @@
 """The steady-state pilot loop at 38.4 MHz, the board's sample rate, on synthetic GPS L5 in
-both sample formats: 1-bit I/Q at zero IF and 2-bit real at an IF of 8.7 MHz. pyrx tracks the
-quantized samples, the values the channel takes, as it tracks a 2-bit recording."""
+both sample formats: 1-bit I/Q at zero IF, and 2-bit real at 5.25 MHz, the IF of a local
+oscillator 5.25 MHz below L5, and at -6.75 MHz, an oscillator above the band, whose real
+samples hold the spectrum inverted. pyrx tracks the quantized samples, the values the channel
+takes, as it tracks a 2-bit recording."""
 
 from dataclasses import replace
 
@@ -27,11 +29,12 @@ LOOP_SECONDS = 1.05  # past the end of a whole 1 s window of the lock indicators
 # times these)
 FORMATS = {
     "iq": (0.0, 2.18, 0.0230, 0.00091),
-    "real": (8.7e6, 2.17, 0.0315, 0.00117),
+    "real": (5.25e6, 2.17, 0.0278, 0.00107),
+    "real-inverted": (-6.75e6, 2.17, 0.0295, 0.00097),
 }
 
 
-@pytest.mark.parametrize("fmt", ["iq", "real"])
+@pytest.mark.parametrize("fmt", list(FORMATS))
 def test_pilot_loop_at_38m4_tracks_like_pyrx(fmt):
     f_if, scale, dopp_measured, code_measured = FORMATS[fmt]
     n = round(SECONDS * FS)
