@@ -450,8 +450,17 @@ every `MEAS_PERIOD` samples, captures every channel's state on the same sample, 
 phases of different channels are comparable to the sample. A periodic strobe can land while
 the six words are being read, so read `MEAS_SEQ` before and after them and read again when it
 changed; for pseudoranges, which pair several channels on one strobe, put the one check around
-the whole set of channel reads. A disabled channel, or one still in the eight clocks after its enable, latches its
+the whole set of channel reads. A `MEAS_TRIG` strobe waits for the next valid sample, so
+words read right after the write can be the strobe before, with `MEAS_SEQ` the same on both
+sides: read `MEAS_SEQ` before the write and wait until it has moved before reading the
+latch. A disabled channel, or one still in the eight clocks after its enable, latches its
 frozen state on every strobe.
+
+The latched code phase is a time within one code period. A transmit time also needs the
+number of periods since a known epoch, which the core does not keep: `MEAS_DUMP_CNT` counts
+dumps, of `CH_INTEG` periods each and shifted by a restart, so the firmware counts the code
+periods of each channel itself, from the dumps it reads, and puts the data's bit and frame
+timing on top.
 
 The carrier NCO advances only on the samples a channel accepts: from the phase it holds at its
 first accepted sample (`CH_START_SAMPLE`) it adds its step word at every sample, modulo one
@@ -498,7 +507,9 @@ per second, on the bench a timer output of the MCU. The `evt_in` pin passes a tw
 synchronizer, and the chosen edge latches the sample count as it stands two to three clocks
 after the pin changed, depending on where in a clock period it did: the index of the sample
 going in on that clock, or of the next one to come when none is. With the pins as the source
-that sample was on them a clock earlier, one to two clocks after the event pin changed. A pulse must last longer than
+and a sample on every clock, that sample was on them a clock earlier, one to two clocks
+after the event pin changed; with samples that skip clocks the next one to come can be any
+number of clocks later. A pulse must last longer than
 a fabric clock period to be seen. `EVT_SEQ` counts the stamps. Read `EVT_SEQ`, the two sample
 words and `EVT_SEQ` again, and read again when it changed: that check is what keeps a read
 whole, since a stamp can be replaced 16 samples after it was taken. An edge that comes before
