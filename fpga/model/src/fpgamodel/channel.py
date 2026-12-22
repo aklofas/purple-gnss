@@ -163,7 +163,19 @@ class Channel:
         the current integration, so its end dumps the sums, starts the count of periods again
         and takes a new integration length, as any dump does. Disabled: the sums and the
         count of periods are zeroed at once, and a restart still waiting for its period's end
-        is dropped; the last dump's values stay."""
+        is dropped; the last dump's values stay.
+
+        A `CH_CTRL` write with the restart bit acts on the channel as that write leaves it,
+        except that a channel it enables counts as not yet running. To mirror one write:
+
+            the write finds it   and leaves it   mirror it as
+            running              running         restart()
+            running              disabled        enabled = False, then restart()
+            disabled             running         restart(), then enabled = True
+            disabled             disabled        restart()
+
+        The order matters in the third row: restart() after the enable would wait for the
+        first period's end instead of zeroing the sums and the count."""
         if self.enabled:
             self._restart = True
         else:
