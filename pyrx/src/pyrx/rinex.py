@@ -335,10 +335,27 @@ def _parse_epoch_line(line: str) -> tuple[datetime | None, int, int]:
     if flag > 1:
         return None, flag, count
     f = line[1:31].split()
+    seconds = float(f[5])
+    if not 0 <= seconds < 60:  # 60.0 would be the next minute's epoch, and take its place
+        raise ValueError("epoch seconds outside 0 to below 60")
     t = datetime(int(f[0]), int(f[1]), int(f[2]), int(f[3]), int(f[4])) + timedelta(
-        seconds=float(f[5])
+        seconds=seconds
     )
     return t, flag, count
+
+
+_EPOCH_FRAME = re.compile(r"> (?: {27}|\d{4}(?: [ \d]\d){4}[ \d]{2}\d\.\d{7})  \d[ \d]{3}")
+
+
+def _epoch_line(line: str) -> bool:
+    """A line of an event that is an epoch line, not one of the event's header records:
+    it begins with `>` and has no header label, or has the frame of an epoch line (time or
+    blanks, flag, count) and no letter where a label stands. A later version of the format
+    extends the epoch line past column 60, where digits are no label."""
+    if not line.startswith(">"):
+        return False
+    label = line[60:]
+    return not label.strip() or bool(_EPOCH_FRAME.match(line) and not re.search("[A-Za-z]", label))
 
 
 def read_rinex_observations(
@@ -350,9 +367,9 @@ def read_rinex_observations(
     loss-of-lock indicators come through. A blank or 0.0 field is a missing value.
     `tlim` bounds the epochs in GPS time, both ends included exactly (RTKLIB lets an
     epoch 25 ms outside in); a phase flagged as having lost lock (indicator bit 0) in
-    an epoch the bounds leave out hands the bit to the first phase of its satellite
-    and signal that they let in, in file order, much as RTKLIB carries it to the
-    satellite's next epoch read.
+    an epoch before the first bound hands the bit to the earliest phase of its
+    satellite and signal inside the bounds, much as RTKLIB carries it to the
+    satellite's next epoch read. A flag in an epoch after the last bound marks nothing.
     A satellite is kept at an epoch when it has a pseudorange or carrier phase on
     any requested signal; epochs without satellites are dropped. Epochs come out
     in time order; of a repeated epoch or satellite the first record with a pseudorange
@@ -364,7 +381,8 @@ def read_rinex_observations(
     with the line named: a count that runs into the next epoch, a record cut inside a
     field or inside its satellite with another line after it, a record its epoch does
     not count (RTKLIB skips that one) and an event whose count runs into the next
-    epoch. An epoch with flag 1 (a power failure since the previous epoch) is
+    epoch. So do epoch seconds outside 0 to below 60 (RTKLIB carries them into the
+    next minute). An epoch with flag 1 (a power failure since the previous epoch) is
     read as an ordinary one, as RTKLIB reads it: the receiver's own indicators on the
     phases it took up again are what says they slipped. The records of an event
     (flags 2 to 6) are skipped: no value is read from them, the slips of a flag-6
@@ -412,6 +430,7 @@ def read_rinex_observations(
     n_sig = len(signals)
     by_time: dict[datetime, dict[str, tuple[np.ndarray, np.ndarray]]] = {}
     lost: set[tuple[str, int]] = set()  # satellite and signal index
+    last_out: tuple[datetime | None, dict] = (None, {})  # the last epoch the window left out
     while i + 1 < len(lines):
         i += 1
         line = lines[i]
@@ -419,13 +438,16 @@ def read_rinex_observations(
             if line.strip():  # left behind by an epoch or event count that is too small
                 raise ValueError(f"line {i + 1}: a record outside an epoch")
             continue
-        t, flag, count = _parse_epoch_line(line)
+        try:
+            t, flag, count = _parse_epoch_line(line)
+        except ValueError as e:
+            raise ValueError(f"line {i + 1}: {e}") from None
         first = i + 1
         records = lines[first : first + max(count, 0)]
         i += len(records)
         if flag > 1:  # event records: header lines or comments follow
             for n, r in enumerate(records, first + 1):
-                if r.startswith(">") and not r[60:].strip():  # no header label: an epoch line
+                if _epoch_line(r):
                     raise ValueError(f"line {n}: an event's count runs into the next epoch")
             numbered = list(enumerate(records, first + 1))
             again = _obs_types(
@@ -463,7 +485,16 @@ def read_rinex_observations(
                 raise ValueError(f"line {first + cut[0] + 1}: truncated observation record")
             break  # the file ends inside this epoch
         kept = tlim is None or tlim[0] <= t <= tlim[1]
-        epoch = by_time.setdefault(t, {}) if kept else {}
+        before = tlim is not None and t < tlim[0]
+        if kept:
+            epoch = by_time.setdefault(t, {})
+        else:
+            # of a repeated satellite the first record counts outside the window too: in
+            # this epoch and in one of the same time that follows it at once (an epoch
+            # repeated farther on is taken as new, which can only add a flag)
+            if last_out[0] != t:
+                last_out = (t, {})
+            epoch = last_out[1]
         for rec in records:
             if rec[:1] not in types:  # the satellite number is `_whole`'s check
                 continue
@@ -476,7 +507,7 @@ def read_rinex_observations(
                 if sig[0] != sat[0]:
                     continue
                 for k, col in enumerate(columns[j]):
-                    if col is None or not (kept or k == 1):
+                    if col is None or not (kept or k < 2):
                         continue
                     field = rec[3 + 16 * col : 3 + 16 * col + 14].strip()
                     if field and float(field) != 0.0:  # 0.0 is a missing value, as a blank
@@ -484,19 +515,22 @@ def read_rinex_observations(
                         if k == 1:
                             ind = rec[3 + 16 * col + 14 : 3 + 16 * col + 15].strip()
                             lli[j] = int(ind) if ind else 0
-                # a lost lock outside the window waits for the first phase inside it
-                if not kept and lli[j] & 1:
+                # a lock lost before the window waits for the earliest phase inside it
+                if before and lli[j] & 1:
                     lost.add((sat, j))
-                elif kept and np.isfinite(row[1, j]) and (sat, j) in lost:
-                    lost.remove((sat, j))
-                    lli[j] |= 1
-            if kept and (np.isfinite(row[0]).any() or np.isfinite(row[1]).any()):
+            if np.isfinite(row[0]).any() or np.isfinite(row[1]).any():
                 epoch[sat] = (row, lli)
     epochs = []
     for t in sorted(by_time):
         sats = sorted(by_time[t])
         if not sats:
             continue
+        for sat in sats:
+            row, lli = by_time[t][sat]
+            for j in range(n_sig):
+                if (sat, j) in lost and np.isfinite(row[1, j]):
+                    lost.remove((sat, j))
+                    lli[j] |= 1
         rows = np.array([by_time[t][s][0] for s in sats])  # (n_sat, 4, n_sig)
         ns = (t - GPS_EPOCH).total_seconds()
         week = int(ns // WEEK_S)

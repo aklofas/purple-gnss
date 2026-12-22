@@ -683,3 +683,77 @@ def test_a_blank_first_descriptor_leaves_the_phase_a_phase(tmp_path):
     got = read_rinex_observations(tmp_path / "b.obs", ("G1C",))
     assert np.isnan(got[0].pseudorange).all()
     np.testing.assert_array_equal(got[0].carrier_phase, whole[0].carrier_phase)
+
+
+def _epoch(sec, *records, minute=0):
+    return f"> 2021 12 26 00 {minute:02d} {sec:10.7f}  0{len(records):3d}\n" + "".join(records)
+
+
+@pytest.mark.parametrize("seconds", ["60.0000000", "-1.0000000", "61.5000000"])
+def test_reader_refuses_seconds_outside_a_minute(tmp_path, seconds):
+    # 60.0 s was taken as the next minute's epoch and its row replaced the true one
+    body = (
+        f"> 2021 12 26 00 00 {seconds}  0  1\n"
+        + _rec("G04", 2.1e7, 1.1e8, 1.0, 40.0)
+        + _epoch(0.0, _rec("G04", 2.2e7, 1.1e8, 1.0, 40.0), minute=1)
+    )
+    with pytest.raises(ValueError, match="line 11: epoch seconds outside 0 to below 60"):
+        read_rinex_observations(_with_body(tmp_path, body), ("G1C",))
+    with pytest.raises(ValueError, match="line 11: epoch seconds outside 0 to below 60"):
+        read_rinex_obs(_with_body(tmp_path, body))
+
+
+def test_reader_reads_seconds_up_to_the_end_of_the_minute(tmp_path):
+    body = _epoch(59.9999999, _rec("G04", 2.1e7, 1.1e8, 1.0, 40.0))
+    [epoch] = read_rinex_observations(_with_body(tmp_path, body), ("G1C",))
+    assert epoch.tow == pytest.approx(60.0, abs=1e-6)
+
+
+@pytest.mark.parametrize("extension", ["", " " * 22 + "12345"])
+def test_an_epoch_inside_an_event_is_found_by_its_frame(tmp_path, extension):
+    # digits after column 60 (a later version's extension of the epoch line) passed for a
+    # header label, and the event swallowed the epoch
+    comment = "note".ljust(60) + "COMMENT\n"
+    rec = _rec("G04", 2.2e7, 1.1e8, 1.0, 40.0)
+    swallowed = _epoch(10.0, rec).replace("\n", extension + "\n", 1)
+    event = ">" + " " * 30 + "4  3\n" + comment  # a count of 3 with one record
+    body = _epoch(0.0, rec) + event + swallowed + _epoch(20.0, rec)
+    with pytest.raises(ValueError, match="line 15: an event's count runs into the next epoch"):
+        read_rinex_observations(_with_body(tmp_path, body), ("G1C",))
+
+
+def test_a_comment_that_begins_like_an_epoch_is_a_comment(tmp_path):
+    comment = "> 2021 12 26 was a quiet day".ljust(60) + "COMMENT\n"
+    body = _epoch(0.0, _rec("G04", 2.2e7, 1.1e8, 1.0, 40.0)) + _event(4, comment)
+    assert len(read_rinex_observations(_with_body(tmp_path, body), ("G1C",))) == 1
+
+
+def _phases(tmp_path, *epochs, start=20, end=30):
+    """(second, indicator) of G04's L1C phases inside the window, from (second, indicator) rows."""
+    body = "".join(
+        _epoch(float(sec), *(_rec("G04", 2.2e7, (1.1e8, lli), 1.0, 40.0) for lli in llis))
+        for sec, *llis in epochs
+    )
+    tlim = (datetime(2021, 12, 26, 0, 0, start), datetime(2021, 12, 26, 0, 0, end))
+    got = read_rinex_observations(_with_body(tmp_path, body), ("G1C",), tlim)
+    return [(round(e.tow), int(e.lli[0, 0])) for e in got]
+
+
+def test_of_a_repeated_satellite_before_the_window_the_first_row_counts(tmp_path):
+    # as inside the window, and as without one: the second row's flag marked the window
+    assert _phases(tmp_path, (10, 0, 1), (20, 0)) == [(20, 0)]
+    assert _phases(tmp_path, (10, 1, 0), (20, 0)) == [(20, 1)]
+    assert _phases(tmp_path, (10, 0, 1), (20, 0), start=0) == [(10, 0), (20, 0)]
+
+
+def test_a_flag_after_the_window_marks_nothing_inside_it(tmp_path):
+    # in a file out of time order an epoch after the window's end comes before one inside
+    assert _phases(tmp_path, (20, 0), (40, 1), (30, 0)) == [(20, 0), (30, 0)]
+    assert _phases(tmp_path, (40, 1), (20, 0), (30, 0)) == [(20, 0), (30, 0)]
+
+
+def test_a_flag_before_the_window_marks_the_earliest_phase_inside_it(tmp_path):
+    # by time, whatever the order of the epochs in the file
+    assert _phases(tmp_path, (10, 1), (20, 0), (30, 0)) == [(20, 1), (30, 0)]
+    assert _phases(tmp_path, (10, 1), (30, 0), (20, 0)) == [(20, 1), (30, 0)]
+    assert _phases(tmp_path, (30, 0), (20, 0), (10, 1)) == [(20, 1), (30, 0)]

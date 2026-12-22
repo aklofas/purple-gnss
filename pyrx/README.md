@@ -348,7 +348,8 @@ site occupation (epoch flag 3) and no event that states another marker name, app
 position or antenna offset than the header's, since the commands hold one station for the
 file, nor one that states another time system or unit of signal strength; and no damaged
 epoch (a count that runs into the next epoch, a record cut short with
-a line after it, a record its epoch does not count). The observation types are read as the
+a line after it, a record its epoch does not count, seconds outside 0 to below 60). The
+observation types are read as the
 header counts them, each from its own columns: a type left blank keeps its place. Other
 event records are skipped, an
 epoch with flag 1 is read as an ordinary one, an epoch the file ends inside is dropped, and
@@ -404,7 +405,7 @@ last epoch to the first; the output stays in time order. `--ts` and `--te` bound
 epochs in GPS time, both ends included exactly (RTKLIB also takes an epoch up to 25 ms
 outside them); a phase a receiver flagged as having lost lock before `--ts` passes the flag
 to its first phase inside the bounds, as in RTKLIB, so its ambiguity waits `--min-lock`
-updates there as well. The
+updates there as well (a flag after `--te` marks nothing). The
 command prints the numbers of fixed and float epochs, the mean fixed baseline in
 the base's east-north-up frame and the median ratio of the fixed epochs, then the run
 time; `-v` prints one line per solved epoch; `-o` writes those lines with the header
