@@ -651,8 +651,9 @@ measurements before that part were made without it).
 `slips="check"` looks at a flagged phase first. A phase is in question when only the
 rover flags it (the lost-lock bit, or a change of the half-cycle bit), both receivers
 have its phase and code, and its ambiguity was updated at the previous epoch that reached
-the filter. Every other flagged phase restarts as before: one the base flags, one after a
-gap. Two things can settle a phase in question.
+the filter: by a row of that update itself, not by the count of the pass after it, which
+leaves an ambiguity as it began. Every other flagged phase restarts as before: one the
+base flags, one after a gap. Two things can settle a phase in question.
 
 The satellite's other signal. The engine compares the geometry-free difference of a
 satellite's first signal and each other one with its earlier value and restarts both on a
