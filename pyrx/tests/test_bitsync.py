@@ -24,10 +24,11 @@ def _frame_bits(tow0=5044, n_sf=3, d29=0, d30=0):
     return np.concatenate(out)
 
 
-def _prompts(bits, phase, cn0_scale=0.25, lead=0):
-    """Per-ms prompt I: +/-1 per 20 ms with noise, bit edges at epoch phase (mod 20)."""
+def _prompts(bits, phase, cn0_scale=0.25, tail=0):
+    """Per-ms prompt I: +/-1 per 20 ms with noise, bit edges at epoch phase (mod 20), and
+    `tail` epochs of noise alone after the last bit."""
     sym = np.repeat(np.where(bits == 1, -1.0, 1.0), 20)  # 1 -> negative I, matching the test
-    p = np.concatenate([np.zeros(phase), sym, np.zeros(lead)])
+    p = np.concatenate([np.zeros(phase), sym, np.zeros(tail)])
     return p + cn0_scale * rng.standard_normal(len(p))
 
 
@@ -45,7 +46,7 @@ def test_bit_sync_rejects_no_transitions():
 
 def test_frame_sync_finds_subframes_and_tow():
     bits = _frame_bits()
-    stream = bit_sync(_prompts(bits, phase=3, lead=40), start_epoch=1500)
+    stream = bit_sync(_prompts(bits, phase=3, tail=40), start_epoch=1500)
     sfs = frame_sync(stream, prn=4)
     assert [s.sf_id for s in sfs] == [1, 2, 3]
     assert [s.tow_s for s in sfs] == [5044 * 6 - 6, 5045 * 6 - 6, 5046 * 6 - 6]

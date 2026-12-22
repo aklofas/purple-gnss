@@ -195,7 +195,7 @@ def test_neuman_hofman():
     assert NH10.dtype == np.int8 and NH20.dtype == np.int8
 
 
-# Galileo OS SIS ICD 2.1 Tables 16 and 17: the first 24 chips of each primary code in hex
+# Galileo OS SIS ICD issue 2.2, Tables 17 and 18: the first 24 chips of each primary code in hex
 E5AI_FIRST_24 = (
     0x3CEA9D, 0x9D8CF1, 0x45D1C8, 0x7A0133, 0x64D423, 0x23300D, 0x91CEF2, 0xAA82DC, 0xF2A17D,
     0x3D84AE, 0x446D38, 0xC514F2, 0x0C0184, 0x8767E0, 0xCB8EFF, 0x93EBCD, 0x5D55CE, 0xB19B7C,
@@ -225,8 +225,8 @@ def test_e5a_start_values(prn):
 
 # SHA-256 over code numbers 1 to 36, each written as its chips (0 for +1, 1 for -1) on a line:
 # of the files C3_E5aI.txt and C4_E5aQ.txt attached to the Galileo OS SIS ICD, issue 2.2
-# (hex, the first chip in the top bit, two fill bits at the end), and of the CS100 column of
-# its Table 22. Computed from the document's files, not from this package.
+# (hex, the first chip in the top bit, two fill bits at the end), and of the CS100 codes of
+# its Tables 22 and 23. Computed from the document's files, not from this package.
 ICD_DIGESTS = {
     gal_e5ai: "f93519ff5299aacb4cccc011ac2d6a40539343e695ad9bb7db734b2d70d24732",
     gal_e5aq: "97c8f64cd6e281609531583a1a12e315e804c1f121b5e5ce43f157c22a7d8c6e",
@@ -245,7 +245,7 @@ def test_e5a_codes_are_the_interface_documents(gen):
 
 
 def test_e5a_secondary_codes():
-    # Table 20: CS20_1 for E5a-I, CS100_n for E5a-Q of code number n
+    # ICD Tables 22 and 23: CS20_1 for E5a-I, CS100_n for E5a-Q of code number n
     assert _hex(GAL_CS20, 20) == "842E9"
     assert _hex(gal_cs100(1), 100) == "83F6F69D8F6E15411FB8C9B1C"
     assert _hex(gal_cs100(36), 100) == "A8C3DE1AC668089B0B45B3579"

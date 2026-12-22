@@ -4,10 +4,13 @@ Bit sync finds which of the 20 one-millisecond epochs in a 20 ms data bit
 carries the bit edge, by counting prompt sign changes at each epoch phase:
 noise flips the prompt sign at any phase, data bits only at the edge phase,
 so the edge phase is accepted when its count stands out against the others.
-The counts are judged over 2 s windows, so a channel is synced from the first
-window where the edge stands out and a weak stretch later (a satellite
-setting) does not undo a clear one before it; the bits run on to the end of
-the data, where parity sorts them. Frame sync then looks for the TLM preamble
+The counts are judged over 2 s windows: a window is clear when one phase
+stands out in it, the edge phase is the one with the most edges over all clear
+windows together, and the bits start at the first clear window whose own
+strongest phase it is. So a weak stretch later (a satellite setting) does not
+undo a clear one before it, but clear windows that disagree can leave no phase
+at all. The bits run on to the end of the data, where parity sorts them.
+Frame sync then looks for the TLM preamble
 repeating one subframe later with
 consistent parity, subframe ID and TOW, and decodes every parity-clean
 subframe from there on. Received polarity is unknown until the preamble is
@@ -61,8 +64,11 @@ class BitStream:
 def bit_sync(prompt_i: np.ndarray, start_epoch: int) -> BitStream | None:
     """Bits from per-epoch prompt I starting at epoch `start_epoch`.
 
-    The bits start at the first 2 s window in which one edge phase stands out
-    and run to the end of the data; None when no window has one.
+    The edge phase is the one with the most sign changes over all 2 s windows in which
+    one phase stands out (the last window takes the remainder of the data). The bits
+    start at the first of those windows whose own strongest phase it is and run to the
+    end of the data. None when no window is clear, or when none of the clear windows has
+    the winning phase as its own.
     """
     p = np.asarray(prompt_i, dtype=np.float64)
     if len(p) < 2 * EPOCHS_PER_BIT:
