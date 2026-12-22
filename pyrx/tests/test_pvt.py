@@ -1,4 +1,5 @@
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -7,6 +8,7 @@ from support import IONO
 
 from pyrx import models, pvt
 from pyrx.ephemeris import Ionosphere
+from pyrx.gpstime import C_LIGHT
 from pyrx.models import azimuth_elevation
 from pyrx.observations import Epoch, Observation
 from pyrx.orbits import satellite_state
@@ -17,6 +19,7 @@ from pyrx.pvt import (
     solve,
     solve_epoch,
 )
+from pyrx.signals import wavelength
 from pyrx.synth import TOW, USUD, constellation, truth_epoch
 
 
@@ -37,6 +40,54 @@ def test_solve_epoch_recovers_position_clock_and_velocity():
     assert sol.clock_drift == pytest.approx(ddtr, abs=1e-12)
     assert np.abs(sol.residuals).max() < 1e-3 and 0 < sol.gdop < 30
     assert (sol.week, sol.tow) == (2190, TOW)
+
+
+def test_the_doppler_model_is_the_rate_of_the_range_model():
+    # Dopplers made by differencing the package's own range (with its Earth-rotation term)
+    # along the straight motion of receiver and satellite over a second: the velocity
+    # solved from them is the receiver's. The Earth-rotation term of the rate is up to
+    # 2 mm/s per satellite here; with its sign turned the velocity is off by 5 mm/s
+    ephs = constellation()
+    vel = np.array([12.0, -30.0, 5.0])
+    ep = truth_epoch(ephs, USUD, 0.0, vel, 0.0)
+    obs, terms = [], []
+    for o in ep.obs:
+        eph = next(e for e in ephs if e.prn == o.prn)
+        s = satellite_state(eph, TOW - o.pseudorange / C_LIGHT)
+
+        def range_at(dt, s=s):
+            return models.geometric_range(USUD + vel * dt, s.position + s.velocity * dt)[0]
+
+        rate = range_at(0.5) - range_at(-0.5)
+        line_of_sight = models.geometric_range(USUD, s.position)[1]
+        terms.append(rate - line_of_sight @ (s.velocity - vel))
+        obs.append(replace(o, doppler=-(rate - C_LIGHT * s.clock_drift) / wavelength("G1C")))
+    assert 1e-3 < np.abs(terms).max() < 3e-3  # m/s: the term the test is about
+    sol = solve_epoch(Epoch(ep.week, ep.tow, obs), ephs)
+    np.testing.assert_allclose(sol.velocity, vel, atol=2e-5, rtol=0)
+    assert sol.clock_drift == pytest.approx(0.0, abs=1e-13)
+    # and the generated Dopplers of the test sky have the same term (0.1 mm/s; the two take
+    # the satellite at instants a fraction of a millisecond apart)
+    for o, made in zip(ep.obs, obs):
+        assert o.doppler == pytest.approx(made.doppler, abs=5e-4)  # Hz
+
+
+def test_a_doppler_set_without_full_rank_gives_no_velocity():
+    # four satellites at one elevation: the up component and the clock drift cannot be told
+    # apart, and a least-squares routine still returns numbers
+    el = np.radians(40.0)
+    used = []
+    for az in np.radians([0.0, 80.0, 170.0, 260.0]):
+        e = np.array([np.cos(el) * np.cos(az), np.cos(el) * np.sin(az), np.sin(el)])
+        s = SimpleNamespace(velocity=np.zeros(3), position=2e7 * e, clock_drift=0.0)
+        used.append((SimpleNamespace(doppler=-1.0 / wavelength("G1C")), None, s, e))
+    x = np.array([6.4e6, 0.0, 0.0, 0.0])
+    assert pvt._velocity(x, used) is None
+    # a fifth at another elevation settles it: 1 m/s of range rate on all is clock drift
+    e = np.array([0.0, 0.0, 1.0])
+    s = SimpleNamespace(velocity=np.zeros(3), position=2e7 * e, clock_drift=0.0)
+    used.append((SimpleNamespace(doppler=-1.0 / wavelength("G1C")), None, s, e))
+    np.testing.assert_allclose(pvt._velocity(x, used), [0.0, 0.0, 0.0, 1.0], atol=1e-9)
 
 
 def test_solve_epoch_without_doppler():

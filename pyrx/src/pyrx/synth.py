@@ -257,11 +257,12 @@ def truth_epoch(
         p = rho + C_LIGHT * (dtr - s.clock) + corr + C_LIGHT * eph.tgd
         d = float("nan")
         if vel is not None:
+            # the rate of `rho`, its Earth-rotation term included
             rate = e @ (s.velocity - vel) + OMEGA_E / C_LIGHT * (
-                s.velocity[1] * xyz[0]
-                + s.position[1] * vel[0]
-                - s.velocity[0] * xyz[1]
-                - s.position[0] * vel[1]
+                s.velocity[0] * xyz[1]
+                + s.position[0] * vel[1]
+                - s.velocity[1] * xyz[0]
+                - s.position[1] * vel[0]
             )
             d = -(rate + C_LIGHT * (ddtr - s.clock_drift)) / LAMBDA_L1
         obs.append(Observation(eph.prn, p, 0.0, d, 45.0))  # carrier phase unused here
