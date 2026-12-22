@@ -115,6 +115,7 @@ def test_constant_lanes_never_pass():
         return (crc << 8) ^ t16[(crc >> 8) ^ byte]
 
     total = {}
+    rng = random.Random(3)
     for command in READ_COMMANDS:
         for const in (0x00, 0x88):
             # word[s]: the CRC-16 after one more word of the constant, from every value s
@@ -135,6 +136,12 @@ def test_constant_lanes_never_pass():
                 found = [(int(a), n) for a in addrs[crc == const * 0x0101]]
                 assert len(found) == 2  # for every command and count, two addresses in 65,536
                 hits += found
+                if n <= 4 or n % 37 == 0 or n >= frame.MAX_WORDS - 1:
+                    # the table code against the reference code, at an address that is no hit
+                    addr = next(a for a in rng.sample(range(1 << 16), 3) if (a, n) not in found)
+                    head = frame.header(command, addr, n)
+                    assert int(crc[addr]) == frame.crc16(head + bytes([const]) * 4 * n)
+                    assert int(crc[addr]) != const * 0x0101
             for addr, n in hits:
                 head = frame.header(command, addr, n)
                 data = bytes([const]) * (4 * n + 3)
@@ -143,13 +150,9 @@ def test_constant_lanes_never_pass():
                     frame.check_read(head, data)
             total[command, const] = len(hits)
 
-    # the table code above against the reference code, on headers that are not hits
-    rng = random.Random(3)
-    for _ in range(50):
-        command, const = rng.choice(READ_COMMANDS), rng.choice((0x00, 0x88))
-        head = frame.header(command, rng.getrandbits(16), rng.randint(1, 256))
-        with pytest.raises(frame.FrameError, match="closing byte"):
-            frame.check_read(head, bytes([const]) * (4 * (head[3] or 256) + 3))
+    # a header that is no hit fails on its closing byte as well, before any CRC is compared
+    with pytest.raises(frame.FrameError, match="closing byte"):
+        frame.check_read(frame.header(R.CMD_READ, R.ID, 1), bytes(7))
 
     # of the 16,777,216 read headers of each command, those a CRC-16 without the closing byte
     # would have passed on lanes at rest
