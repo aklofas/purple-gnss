@@ -191,3 +191,17 @@ def test_readme_register_tables_match_regmap():
     assert access == _access(list(expected), R.CH_READ_ONLY, R.CH_WRITE_ONLY)
     assert f"| 0x{R.ID:02X} | `ID` | R | `0x{R.ID_VALUE:08X}` |" in README
     assert f"| 0x{R.VERSION:02X} | `VERSION` | R | `0x{R.VERSION_ALL:08X}`" in README
+
+
+def test_the_repeat_table_names_every_writable_register_once():
+    # the table under Writes that says what the same write does when sent again: a register
+    # added to the map as writable has to get its row there
+    section = README.split("\n### Writes\n")[1].split("\n### ")[0]
+    assert "| Register | The same write again |" in section
+    cells = [line.split("|")[1] for line in section.splitlines() if line.startswith("| `")]
+    named = [name.removesuffix("[k]") for cell in cells for name in re.findall(r"`([^`]+)`", cell)]
+    access = {
+        **_access(GLOBAL, R.READ_ONLY, R.WRITE_ONLY),
+        **_access(CHANNEL, R.CH_READ_ONLY, R.CH_WRITE_ONLY),
+    }
+    assert sorted(named) == sorted(name for name, letters in access.items() if "W" in letters)
