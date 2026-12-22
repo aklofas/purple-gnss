@@ -13,6 +13,7 @@ and stops at an event record without a time.
 import gzip
 import io
 import re
+import sys
 import warnings
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -575,11 +576,64 @@ _GALILEO_RECORD = re.compile(r"E[ \d]\d \d{4} ")
 _FIELD = 19  # columns of a field of a broadcast-orbit line, after four blanks
 
 
+# the lines of a navigation record after its first (RINEX 3.05, tables A6 to A20; a GLONASS
+# record has three up to version 3.04 and four from 3.05 on)
+_RECORD_REST = {"G": (7,), "E": (7,), "C": (7,), "J": (7,), "I": (7,), "S": (3,), "R": (3, 4)}
+_RECORD_START = re.compile(r"[A-Z][ \d]\d ")
+
+
+def _whole_records(lines: list[str], body: int, path) -> list[str]:
+    """The lines of the navigation records from line `body` on, whole records only.
+
+    The parser behind `_load` takes whatever lines follow a record's first one for the
+    rest of it and stops reading at an empty line, so the records are framed here, each
+    by the number of lines its system's records have. Lines that are empty or blank
+    between records are left out, as RTKLIB skips them. A record
+    that the end of the file cuts short is left out too, with a line on stderr: a station
+    file may be read while it grows, and the parser would fill the missing lines with
+    zeros, a health word and an accuracy of 0 among them. A record cut short with more of
+    the file after it, and a line that begins no record, are damage inside the file: a
+    ValueError names the line.
+    """
+
+    def continues(line: str) -> bool:
+        return line.startswith("    ") and bool(line.strip())
+
+    out: list[str] = []
+    i = body
+    while i < len(lines):
+        first = lines[i]
+        if not first.strip():
+            i += 1
+            continue
+        if not _RECORD_START.match(first):
+            raise ValueError(f"line {i + 1}: not the first line of a navigation record")
+        allowed = _RECORD_REST.get(first[0])
+        most = max(allowed) if allowed else len(lines)
+        have = 0
+        while have < most and i + 1 + have < len(lines) and continues(lines[i + 1 + have]):
+            have += 1
+        if allowed and have not in allowed:
+            if any(line.strip() for line in lines[i + 1 + have :]):
+                raise ValueError(f"line {i + 2 + have}: the record of {first[:3]} is cut short")
+            print(
+                f"{path}: the record of {first[:3]} at line {i + 1} is cut by the end of the "
+                "file and left out",
+                file=sys.stderr,
+            )
+            break
+        out += lines[i : i + 1 + have]
+        i += 1 + have
+    return out
+
+
 def _navigation_text(path) -> io.StringIO:
     """The navigation file as the parser behind `_load` reads every record of it.
 
-    The spare fields of every Galileo record are blanked. A Galileo record ends two of its lines in spare fields: the sixth, after IDOT, the data
-    sources and the week, and the eighth, after the transmission time. A combined file
+    Only whole records are passed on (`_whole_records`). The spare fields of every Galileo
+    record are blanked. A Galileo record ends two of its lines in spare fields: the sixth,
+    after IDOT, the data sources and the week, and the eighth, after the transmission time.
+    A combined file
     writes them as numbers in some records and leaves them blank in others, and the parser
     behind `_load` takes one layout per satellite: with both kinds in a file it reads the
     fields after a spare one off in one of them (the accuracy as the health word, or a
@@ -598,13 +652,13 @@ def _navigation_text(path) -> io.StringIO:
     for i in range(body):
         if lines[i][60:].strip() == "TIME SYSTEM CORR":
             lines[i] = lines[i][:60].replace("d", "D") + lines[i][60:]
-    for i in range(body, len(lines)):
-        lines[i] = lines[i].replace("d", "D")
-        if _GALILEO_RECORD.match(lines[i]) and i + 7 < len(lines):
-            lines[i + 5] = lines[i + 5][: 4 + 3 * _FIELD].rstrip()
-            lines[i + 7] = lines[i + 7][: 4 + _FIELD].rstrip()
-    kept = [x for i, x in enumerate(lines) if i >= body or x[60:].strip() != "IONOSPHERIC CORR"]
-    return io.StringIO("\n".join(kept))
+    records = [line.replace("d", "D") for line in _whole_records(lines, body, path)]
+    for i, line in enumerate(records):
+        if _GALILEO_RECORD.match(line):
+            records[i + 5] = records[i + 5][: 4 + 3 * _FIELD].rstrip()
+            records[i + 7] = records[i + 7][: 4 + _FIELD].rstrip()
+    head = [x for x in lines[:body] if x[60:].strip() != "IONOSPHERIC CORR"]
+    return io.StringIO("\n".join(head + records) + "\n")
 
 
 def read_rinex_nav(path) -> tuple[list[Ephemeris], Ionosphere | None]:
