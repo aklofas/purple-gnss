@@ -177,7 +177,7 @@ satellites have none.
 
 Signed 8-bit samples. Real recordings hold one byte per sample. I/Q recordings
 interleave I and Q bytes and the complex sample is `I - jQ`, the Q sign convention
-of the Pocket SDR front-end.
+of the Pocket SDR front-end. A last byte without its partner is ignored.
 
 ## Acquisition from the command line
 
@@ -238,7 +238,8 @@ pyrx-trk FILE --fs 8e6 --f-if 2e6 [--iq] [--signal L1CA] [--prn 1-32] [--t-start
 ```
 
 Searches each PRN on 20 ms windows, at the start and then every 10 s wherever the
-PRN is not being tracked, and tracks every detection through the file (`--duration
+PRN is not being tracked (each search starts on the sample nearest its instant),
+and tracks every detection through the file (`--duration
 0`, the default, means all of it) until the data ends or lock is lost; a detection
 counts only if the data-bit edges show up in a 6 s trial, which keeps noise peaks
 out (it does not prove the PRN: a cross-correlation strong enough to carry another

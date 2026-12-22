@@ -58,6 +58,7 @@ def gps_ca(prn: int) -> np.ndarray:
         g2 = _lfsr((2, 3, 6, 8, 9, 10), CA_LENGTH)
         chips = g1 ^ np.roll(g2, _CA_G2_DELAY[prn - 1])
         _ca_cache[prn] = (1 - 2 * chips).astype(np.int8)
+        _ca_cache[prn].setflags(write=False)  # handed out again: not to be changed in place
     return _ca_cache[prn]
 
 
@@ -105,6 +106,7 @@ def _gps_l5(component: str, advances: tuple[int, ...], prn: int) -> np.ndarray:
         # its natural completion after 8191; both are reset with the 10230-chip period
         chips = xa[i % _L5_XA_LENGTH] ^ xb[(i + advances[prn - 1]) % _L5_XB_LENGTH]
         _code_cache[key] = (1 - 2 * chips).astype(np.int8)
+        _code_cache[key].setflags(write=False)
     return _code_cache[key]
 
 
@@ -152,6 +154,7 @@ def _gal_e5a(component: str, starts: tuple[int, ...], prn: int) -> np.ndarray:
         state = [starts[prn - 1] >> j & 1 for j in range(_E5_STAGES)]
         register_2 = _lfsr(_octal_taps(_E5A_TAPS_2), L5_LENGTH, _E5_STAGES, state)
         _code_cache[key] = (1 - 2 * (_register_cache["E5a1"] ^ register_2)).astype(np.int8)
+        _code_cache[key].setflags(write=False)
     return _code_cache[key]
 
 

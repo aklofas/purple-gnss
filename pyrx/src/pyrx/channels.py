@@ -5,7 +5,9 @@ recording is walked in time order: the PRN is searched at the probe instant, a
 detection is tracked until the data ends or lock is lost, and the next probe is the
 first instant on the grid `t_start + REACQ_INTERVAL * k` at or after the segment's
 end (or one grid step after a probe that found nothing). Nothing is probed twice,
-so the walk ends after at most one probe per grid instant.
+so the walk ends after at most one probe per grid instant. A grid instant is taken
+at the sample nearest to it: the search reads from that sample, the seed it gives
+counts from that sample, and instants and the end of the data are compared as samples.
 
 A detection is accepted only after a trial: the seed is tracked for `TRIAL`
 seconds and kept when `bit_sync` finds the data-bit edges in that stretch. The
@@ -86,13 +88,21 @@ def track_prn(
     if interval <= 0:
         raise ValueError(f"interval must be positive, got {interval}")
     spec = SIGNALS[signal]
+    fs = float(fs)
     source = SampleFile(path, fs, iq)
-    end = source.n_samples / fs
+    end_sample = source.n_samples
     if duration is not None:
-        end = min(end, t_start + duration)
+        end_sample = min(end_sample, round(fs * (t_start + duration)))
+    end = end_sample / fs
+
+    def probe(k: int) -> int:
+        """The sample of grid instant `k`."""
+        return round(fs * (t_start + interval * k))
+
     segments: list[TrackResult] = []
     k = 0  # probe index on the grid
-    while (t := t_start + interval * k) + window <= end:
+    while (first := probe(k)) + round(fs * window) <= end_sample:
+        t = first / fs
         samples = read_samples(path, fs, iq, t, window)
         if spec.pilot:
             acq = acquire_signal(samples, fs, f_if, spec, prn)
@@ -112,10 +122,10 @@ def track_prn(
                 segments.append(seg)
                 if seg.lost_at is None:
                     break
-                # the first grid instant at or after the loss; a ceil of the float quotient
-                # overshoots when the loss lands on a grid instant
-                k = int((seg.lost_at - t_start) // interval)
-                if t_start + interval * k < seg.lost_at:
+                # the first grid instant after this one whose sample is the loss's or a
+                # later one: as times, two floats of one sample can compare either way
+                k = max(k + 1, int((seg.lost_at - t_start) // interval) - 1)
+                while probe(k) < round(fs * seg.lost_at):
                     k += 1
                 continue
             if rejected is not None:

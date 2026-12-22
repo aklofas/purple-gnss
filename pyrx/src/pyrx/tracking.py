@@ -372,7 +372,7 @@ def track(
     `code_offset` (s) and `doppler` (Hz) are relative to `t_start`; `cn0` seeds the
     estimate. Stops at the end of the data (or of `duration`), or at loss of lock.
     """
-    fs = source.fs
+    fs = float(source.fs)  # a numpy float32 rate would make the sample arithmetic single
     t = CA_PERIOD
     n = round(fs * t)
     code = spec.replica(prn)

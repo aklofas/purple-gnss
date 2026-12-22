@@ -298,3 +298,12 @@ def test_e1_secondary_code():
 def test_e1_codes_bad_prn(gen, bad):
     with pytest.raises(ValueError, match="outside 1..50"):
         gen(bad)
+
+
+@pytest.mark.parametrize("gen", [gps_ca, gps_l5i, gps_l5q, gal_e5ai, gal_e5aq])
+def test_cached_codes_cannot_be_written(gen):
+    # the arrays are handed out again: a caller that wiped one in place inverted it for all
+    code = gen(3)
+    assert gen(3) is code and not code.flags.writeable
+    with pytest.raises(ValueError):
+        code *= -1

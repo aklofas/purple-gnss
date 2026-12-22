@@ -69,3 +69,21 @@ def test_arraysamples():
     np.testing.assert_array_equal(a.read(3, 2), x[3:5])
     with pytest.raises(ValueError):
         a.read(4, 2)
+
+
+@pytest.mark.parametrize("n_bytes", [1, 2, 3, 5, 6, 7])
+def test_an_odd_last_byte_of_an_iq_file_is_dropped(tmp_path, n_bytes):
+    # three bytes gave two samples, the second with the first one's Q; five raised an error
+    # of the array arithmetic. The memory-mapped reader has always dropped the byte
+    p = tmp_path / "x.bin"
+    np.arange(1, n_bytes + 1, dtype=np.int8).tofile(p)
+    whole = read_samples(p, 1.0, True)
+    mapped = SampleFile(p, 1.0, True)
+    assert len(whole) == n_bytes // 2 == mapped.n_samples
+    np.testing.assert_array_equal(whole, mapped.read(0, mapped.n_samples))
+    np.testing.assert_array_equal(whole, [2 * k + 1 - 1j * (2 * k + 2) for k in range(n_bytes // 2)])
+    if n_bytes >= 2:  # from the last whole pair on
+        last = read_samples(p, 1.0, True, t_start=n_bytes // 2 - 1)
+        np.testing.assert_array_equal(last, whole[-1:])
+    with pytest.raises(ValueError, match="requested"):  # an asked count is still owed in full
+        read_samples(p, 1.0, True, duration=n_bytes // 2 + 1)
