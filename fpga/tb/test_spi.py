@@ -2,6 +2,13 @@ import pytest
 
 from tb.conftest import SMALL, needs_captures, run_scheduled, schedule
 
+# the board guide's C/A sequence, which every build runs
+BOARD_SEQUENCES = [
+    "board_sequence_over_spi",
+    "board_sequence_over_spi_quad",
+    pytest.param("board_sequence_over_spi_recording", marks=needs_captures),
+]
+
 CASES = [
     "read_id_and_version",
     "lanes_are_high_impedance_when_idle",
@@ -57,16 +64,14 @@ CASES = [
     "aborted_header_and_read_leave_no_trace",
     "cs_glitch_restarts_the_framing",
     "sample_count_words_are_live",
-    "board_sequence_over_spi",
-    "board_sequence_over_spi_quad",
-    pytest.param("board_sequence_over_spi_recording", marks=needs_captures),
+    *BOARD_SEQUENCES,
     "pilot_dump_read_on_four_lanes_and_on_one",
 ]
 
 # build name: (top level, parameters, cases)
 BUILDS = {
     "n1": ("rx_spi", {"N_CHANNELS": 1}, CASES),
-    "small": ("rx_spi", {"N_CHANNELS": 1, **SMALL}, ["board_sequence_over_spi"]),
+    "small": ("rx_spi", {"N_CHANNELS": 1, **SMALL}, BOARD_SEQUENCES),
 }
 
 
