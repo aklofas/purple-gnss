@@ -310,7 +310,8 @@ segment, the later segments of a
 PRN as `PRN nn from t s`. The indicator is cos 2φ of the prompt correlator over each
 1 s window, 1 when the Costas loop is phase-locked and near 0 when the carrier spins
 or there is only noise; a segment ends after two consecutive windows with C/N0 below
-25 dB-Hz or the indicator below 0.25 (Pocket SDR's rule at our window length; the
+25 dB-Hz or the indicator below 0.25 (the two thresholds are Pocket SDR's, the 1 s
+window and the count of two are this receiver's; the
 first window's indicator is reported but not counted, since the FLL pull-in spins the
 carrier through it). `--log`
 writes a CSV with columns
@@ -605,9 +606,18 @@ long-run check.
 
 ## RTK
 
+RTKLIB, wherever this section names it, is version 2.4.3 b34 run as `rnx2rtkp` in its
+single-baseline kinematic or static mode with the options listed under "Checking the fix"
+and its defaults otherwise, on RINEX files. "As RTKLIB" or "as in RTKLIB" beside a rule
+says that the rule named does what that program does there, as read in its source and
+measured on the files of the tests; it is not a claim for other versions, modes or
+options, nor for the engine as a whole, whose differences are listed below and in
+`rtk.py`.
+
 Observations enter as arrays of every satellite by every requested signal, with
 the RINEX loss-of-lock indicators. The base station is its marker plus the antenna
-offset; the rover's single-point fix seeds each epoch, solved by the standalone
+offset; every epoch needs the rover's single-point fix (the position the epoch starts
+from in kinematic mode, and at the first epoch of a static run), solved by the standalone
 solver on GPS L1 C/A when it is among the signals, else on the first GPS signal
 listed (no GPS signal is an error). The seed is a GPS solution whatever other systems
 the signals hold: an epoch with fewer than four GPS satellites has no solution, where
@@ -674,7 +684,8 @@ the highest satellite, carrier phase and code, with RTKLIB's single-difference
 variance `2 (a² + b² / sin² el)` (3 mm for phase, 100 times that for code) plus a
 receiver-clock-stability term in the age of the base epoch, and the block
 covariance of a shared reference; a double difference beyond 30 m is dropped. One
-Kalman update per epoch, linearized at the seed; the update stands but the epoch
+Kalman update per epoch, linearized at the seed in kinematic mode and at the position
+carried from the epoch before in static mode; the update stands but the epoch
 reports no solution when fewer than four satellites were used on the first signal
 listed for their system.
 A satellite is used on a signal through a phase double difference that was kept, as in
@@ -758,7 +769,9 @@ with the first (in a synthetic run, float for the rest of it and meters off). Th
 limit below catches that case where it has a verdict.
 
 The rest of the epoch. The phases still in question are left out of a trial update on a
-copy of the filter, which takes every code and every other phase and so places the rover
+copy of the filter, which takes the rows the epoch's update would take (each within the
+innovation limit, a code only where its signal has a phase at both receivers) less the
+phases in question, whose codes stay, and so places the rover
 relative to the ambiguities that are not in doubt. Each phase in question is then
 double-differenced against the highest satellite of its signal that is not in question.
 It continues its ambiguity when that innovation is within a quarter cycle
@@ -987,7 +1000,8 @@ rover's mask as well as the base's, with a healthy record; whether a row was for
 the innovation limit or the lack of a second satellite can prevent, plays no part) that carry no
 lost-lock bit at either epoch, no slip held from an epoch that ended early, and each
 receiver's half-cycle bit the same at both epochs (a half-cycle bit that stays set does
-not keep a phase out), with the least sum of absolute residuals, once without
+not keep a phase out), with close to the least sum of absolute residuals (30 rounds of
+reweighted least squares, not an exact minimum), once without
 each satellite in turn (a phase that moved still pulls on such a solution when few phases
 are there), and takes the solution that explains the most of them within 1.5 cm
 (`CHANGE_FIT`). Of several that explain equally many it takes the first in the order of
@@ -1012,8 +1026,8 @@ unflagged phases it leaves out: those could be the receiver's motion. The phases
 frequency are judged only when the solution explains those of three or more satellites on
 it (`CHANGE_MIN_BAND`): a clock fitted to one or two satellites explains them whatever
 they did, on however many signals of the frequency.
-And no verdict is given across more than 5 s (`CHANGE_MAX_STEP`) or where the base epoch
-changed by another step than the rover's. The change of a residual also holds the turn of
+And no verdict is given across more than 5 s (`CHANGE_MAX_STEP`) or where the base epoch's
+step is neither zero nor the rover's, each to within 25 ms. The change of a residual also holds the turn of
 the line of sight times the error of the position the residual was formed at, in
 kinematic mode the epoch's single-point seed: a millimeter over a second, centimeters over
 half a minute; and under a base at a lower rate the base's own residuals over its step.
@@ -1310,12 +1324,14 @@ running mean. An observation is therefore flagged (value 1) when some half secon
 that ends no earlier than the epoch of the channel's previous observation with a phase,
 and before its own epoch, contains 50 ms or more of hold (the phase of an epoch is the
 loop's state before that epoch's update, so a held epoch counts for the phases after
-it). The condition thus holds from 50 ms after a
-fade begins to up to 0.45 s after it ends, while the loop settles, and every observation
-whose stretch since the channel's previous phase contains an epoch where it held carries
+it). A hold shorter than 50 ms with no other in its half second flags nothing; two of
+25 ms in one half second do. Once the holds of a half second reach 50 ms the condition is
+met, and it can stay met for up to 0.45 s after the fade ends, while the loop settles;
+every observation whose stretch since the channel's previous phase contains an epoch at
+which the condition was met carries
 the flag (an observation taken in the first 50 ms is written without it, and the next
-one carries it); so at one observation a second a fade just before an observation flags
-that one and the next.
+one carries it); so at one observation a second a fade that reaches 50 ms just before an
+observation flags that one and the next.
 The flag says a slip was possible, not that one happened. Measured on the car-roof
 captures against the L5 pilot of the five satellites that have one (a pilot loop has no
 second lock point half a cycle away, so an L1 step shows against it wherever the L5
@@ -1435,7 +1451,7 @@ every window reading phase-locked. Three pilots do in the car-roof capture start
 driving, at 35 to 47 dB-Hz, in two ways. In a fade null the received phase turns a whole
 cycle within a few sums and the loop follows it, a large part of a cycle behind: an E5a
 pilot (the sums' phase against the loop goes to 0.46 cycle and back on one side, with
-their coherence at 0.21 and 0.24, just above the 0.20 at which the loop would coast) and
+their coherence at 0.21 and 0.24, just above 0.20, the least coherence the loop accepts) and
 an E1 pilot (0.41 cycle at a coherence of 0.36). Or the received phase runs past half a
 cycle from the loop, where the four-quadrant phase of a sum wraps, and the loop pulls the
 other way and settles a cycle off: a GPS L5 pilot (0.37 cycle, then -0.46 in the next sum,
@@ -1585,7 +1601,7 @@ between 1.5 and 2 cm, or no solution at that second). Two more steps were slips 
 cycle, an E5a cycle on one satellite and an E1 cycle on another; their phases carry the
 flag for a sum near the wrap ("L5 observations" above). Neither is the loop
 losing a signal that was there. In the first the power of the 20 ms sums fell to an
-eighth for 160 ms, their coherence to 0.21 and 0.24, just above the 0.20 at which the loop
+eighth for 160 ms, their coherence to 0.21 and 0.24, just above 0.20, the least coherence the loop accepts; under it the loop
 coasts and the phase is flagged, and the sum's phase against the loop went to 0.46 cycle
 and came back without wrapping; in the second the fade was 40 ms long with a coherence of
 0.36. The signal's own phase went around once in the null of the fade, and the loop
@@ -1657,7 +1673,7 @@ before, so the reported C/N0 (the `S1C` of the observations) is that of complete
 windows only and trails a change by a second or two, as a receiver reporting in real
 time would; the phase-lock indicator is taken over the same window, and a channel is
 dropped after two consecutive windows with C/N0 below 25 dB-Hz or the indicator
-below 0.25, the first window judged on C/N0 alone because the pull-in spins the
+below 0.25 (Pocket SDR's thresholds on a window and a count of our own), the first window judged on C/N0 alone because the pull-in spins the
 carrier through it. Every channel's carrier
 NCO starts at the receiver's IF phase at sample 0 (modulo one cycle), so the
 accumulated carrier phases of different channels share one origin. The constants come
@@ -1688,11 +1704,14 @@ of the signal (`signalspec.py`); for a pilot it runs in stages:
    and the 501st is differenced with it.
 2. The 1 ms Costas loop, which does not care about the sign changes.
 3. From 1.5 s the last prompts are compared with the secondary code at the current
-   alignment (Pocket SDR's rule: the correlation of the code with the in-phase prompts
+   alignment (Pocket SDR's ratio: the correlation of the code with the in-phase prompts
    reaches 0.8 of their mean magnitude), and the match is accepted only while the
    Costas loop is phase-locked (cos 2φ of the last 100 prompts at least 0.5). Without
    that condition the 20-chip code matched noise within a second on every absent PRN
-   tried. A window holding an epoch of exact zeros (a gap in a file) is not compared.
+   tried. A window in which any prompt's in-phase part is exactly zero is not compared,
+   whatever its quadrature part holds: the ratio reads the in-phase part alone, a zero
+   there says nothing of its chip, and integer sums do reach zero (a gap in a file gives
+   whole epochs of them).
 4. From then on the secondary chip is removed from every prompt and the carrier loop
    is the same third-order update on the four-quadrant phase of 20 ms coherent sums
    (Pocket SDR's pilot loop): no half-cycle ambiguity, and 13 dB more signal in each
