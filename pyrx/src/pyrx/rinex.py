@@ -1,10 +1,11 @@
-"""RINEX 3 observation and GPS navigation files: writers and readers.
+"""RINEX observation and navigation files: writers (3.05) and readers.
 
 Written layouts follow the RINEX 3.05 tables: fixed-width header lines with the
 label in columns 61-80, observation records with one 14.3 field per observable
 followed by the two indicator columns, navigation records in seven lines of four
 19.12 values. Times are GPS time; the GPS epoch is 1980-01-06. The readers take
-our own files and public RINEX 3 files (plain, gzip or Hatanaka compressed):
+our own files and public ones, observation files of RINEX 3 and 4 and navigation
+files of RINEX 3 (plain, gzip or Hatanaka compressed):
 navigation files go through georinex; the observation readers parse the text
 themselves, because georinex drops the loss-of-lock indicators of some columns
 and stops at an event record without a time.
@@ -246,7 +247,7 @@ def read_rinex_header(path, lines: list[str] | None = None) -> RinexHeader:
     (of its `lines` when the caller has them from `observation_lines`)."""
     marker = antenna = receiver = ""
     position, delta = np.zeros(3), np.zeros(3)
-    for line in _header_lines(path, lines):
+    for n, line in enumerate(_header_lines(path, lines), 1):
         label = line[60:].strip()
         if label == "MARKER NAME":
             marker = line[:60].strip()
@@ -254,7 +255,7 @@ def read_rinex_header(path, lines: list[str] | None = None) -> RinexHeader:
             try:
                 values = _three_numbers(line[:42])
             except ValueError:
-                raise ValueError(f"{path}: malformed {label} header record") from None
+                raise ValueError(f"{path}: line {n}: malformed {label} header record") from None
             if label == "APPROX POSITION XYZ":
                 position = values
             else:
@@ -326,29 +327,34 @@ def _station_value(label: str, line: str):
 def _check_observation_header(lines: list[str], signals: tuple[str, ...]) -> None:
     """Reject what the observation readers do not implement.
 
-    They read RINEX 3 (and 4) observation files whose times are GPS or Galileo
+    They read RINEX 3 and 4 observation files whose times are GPS or Galileo
     system time (GST is steered to GPST), store observations unscaled, and return
-    GPS and Galileo signals only.
+    GPS and Galileo signals only. A refusal names the line that causes it.
     """
     if not lines or lines[-1][60:].strip() != "END OF HEADER":
         raise ValueError("no END OF HEADER record")
-    version = None
+    version = where = None
     for n, line in enumerate(lines, 1):
         label = line[60:].strip()
         if label == "RINEX VERSION / TYPE":
             if version is not None:  # two files in one: which header's would the body be?
                 raise ValueError(f"line {n}: a second RINEX VERSION / TYPE record")
-            version = float(line[:9])
+            try:
+                version, where = float(line[:9]), f"line {n}: "
+            except ValueError:
+                version, where = nan, f"line {n}: "
             if line[20] != "O":
-                raise ValueError("not a RINEX observation file")
+                raise ValueError(f"line {n}: not a RINEX observation file")
         elif label == "TIME OF FIRST OBS":
             tsys = line[48:51].strip()
             if tsys and tsys not in ("GPS", "GAL"):
-                raise ValueError(f"time system {tsys} not supported (GPS or GAL)")
+                raise ValueError(f"line {n}: time system {tsys} not supported (GPS or GAL)")
         elif _scaled(line):
-            raise ValueError("a scale factor other than 1 (SYS / SCALE FACTOR) is not supported")
+            raise ValueError(
+                f"line {n}: a scale factor other than 1 (SYS / SCALE FACTOR) is not supported"
+            )
     if version is None or not 3 <= version < 5:  # nan and inf fail the comparison too
-        raise ValueError("a RINEX 3 observation file is required")
+        raise ValueError(f"{where or ''}a RINEX 3 or 4 observation file is required")
     for sig in signals:
         if sig[0] not in "GE":
             raise ValueError(f"signal {sig}: only GPS (G) and Galileo (E) signals are read")
@@ -432,7 +438,7 @@ def read_rinex_observations(
     while lines and not lines[-1].strip():
         lines.pop()
     declared: list[tuple[int, str]] = []
-    station = dict.fromkeys(_STATION_RECORDS, "")  # the header's line of each
+    station = dict.fromkeys(_STATION_RECORDS, (0, ""))  # the header's line of each, numbered
     time_system = unit = ""
     i = 0
     for i, line in enumerate(lines):
@@ -440,7 +446,7 @@ def read_rinex_observations(
         if label == "SYS / # / OBS TYPES":
             declared.append((i + 1, line))
         elif label in station:
-            station[label] = line
+            station[label] = (i + 1, line)
         elif label == "TIME OF FIRST OBS":
             time_system = line[48:51].strip()
         elif label == "SIGNAL STRENGTH UNIT":
@@ -467,8 +473,9 @@ def read_rinex_observations(
             continue
         try:
             t, flag, count = _parse_epoch_line(line)
-        except ValueError as e:
-            raise ValueError(f"line {i + 1}: {e}") from None
+        except (ValueError, IndexError) as e:
+            reason = e if str(e).startswith("epoch seconds") else "malformed epoch line"
+            raise ValueError(f"line {i + 1}: {reason}") from None
         first = i + 1
         records = lines[first : first + max(count, 0)]
         i += len(records)
@@ -480,8 +487,10 @@ def read_rinex_observations(
             again = _obs_types(
                 [(n, r) for n, r in numbered if r[60:].strip() == "SYS / # / OBS TYPES"]
             )
-            if any(codes != types.get(system) for system, codes in again.items()):
-                raise ValueError(f"line {i + 1}: observation types change inside the file")
+            changed = [system for system, codes in again.items() if codes != types.get(system)]
+            for n, r in numbered:
+                if r[60:].strip() == "SYS / # / OBS TYPES" and r[0] in changed:
+                    raise ValueError(f"line {n}: observation types change inside the file")
             for n, r in numbered:
                 label = r[60:].strip()
                 if label == "RINEX VERSION / TYPE":
@@ -492,14 +501,22 @@ def read_rinex_observations(
                 restated = label == "SIGNAL STRENGTH UNIT"
                 if restated and (r[:20].strip() or "DBHZ") != (unit or "DBHZ"):
                     raise ValueError(f"line {n}: SIGNAL STRENGTH UNIT changes inside the file")
-            if any(_scaled(r) for r in records):
-                raise ValueError(f"line {i + 1}: a scale factor other than 1 inside the file")
+            for n, r in numbered:
+                if _scaled(r):
+                    raise ValueError(f"line {n}: a scale factor other than 1 inside the file")
             if flag == 3:
                 raise ValueError(f"line {first}: a new site occupation (epoch flag 3)")
-            for n, r in enumerate(records, first + 1):
+            for n, r in numbered:
                 label = r[60:].strip()
-                stated = flag == 4 and label in station
-                if stated and _station_value(label, r) != _station_value(label, station[label]):
+                if flag != 4 or label not in station:
+                    continue
+                values = []
+                for where, text in ((n, r), station[label]):
+                    try:
+                        values.append(_station_value(label, text))
+                    except ValueError:
+                        raise ValueError(f"line {where}: malformed {label} record") from None
+                if values[0] != values[1]:
                     raise ValueError(f"line {n}: {label} changes inside the file")
             continue
         cut = [n for n, r in enumerate(records) if not _whole(r)]
@@ -522,7 +539,7 @@ def read_rinex_observations(
             if last_out[0] != t:
                 last_out = (t, {})
             epoch = last_out[1]
-        for rec in records:
+        for n, rec in enumerate(records, first + 1):
             if rec[:1] not in types:  # the satellite number is `_whole`'s check
                 continue
             sat = f"{rec[0]}{int(rec[1:3]):02d}"
@@ -537,11 +554,15 @@ def read_rinex_observations(
                     if col is None or not (kept or k < 2):
                         continue
                     field = rec[3 + 16 * col : 3 + 16 * col + 14].strip()
-                    if field and float(field) != 0.0:  # 0.0 is a missing value, as a blank
-                        row[k, j] = float(field)
-                        if k == 1:
-                            ind = rec[3 + 16 * col + 14 : 3 + 16 * col + 15].strip()
-                            lli[j] = int(ind) if ind else 0
+                    ind = rec[3 + 16 * col + 14 : 3 + 16 * col + 15].strip()
+                    try:
+                        value = float(field) if field else 0.0
+                        if value != 0.0:  # 0.0 is a missing value, as a blank
+                            row[k, j] = value
+                            if k == 1:
+                                lli[j] = int(ind) if ind else 0
+                    except ValueError:
+                        raise ValueError(f"line {n}: malformed observation record") from None
                 # a lock lost before the window waits for the earliest phase inside it
                 if before and lli[j] & 1:
                     lost.add((sat, j))
@@ -592,7 +613,7 @@ def _whole(rec: str) -> bool:
 def read_rinex_obs(
     path, tlim: tuple[datetime, datetime] | None = None, lines: list[str] | None = None
 ) -> list[Epoch]:
-    """GPS L1 C/A observations (C1C L1C D1C S1C) of a RINEX 3 observation file.
+    """GPS L1 C/A observations (C1C L1C D1C S1C) of a RINEX 3 or 4 observation file.
 
     The epochs of `read_rinex_observations`, with its input profile, its refusals and
     its time order, as the single-point solver takes them. A blank or 0.0 field is a
