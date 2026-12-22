@@ -23,6 +23,12 @@ def test_float_threshold_is_std():
 def test_explicit_threshold():
     x = np.array([0.5, 1.5, -0.5, -1.5])
     assert to_sign_mag(x, threshold=1.0).tolist() == [0b00, 0b01, 0b10, 0b11]
+    # and it is the threshold given that decides, not the default one (the standard
+    # deviation, 1.85 here, which takes only the 3s for the larger magnitude)
+    x = np.array([0.5, 1.0, 3.0, -0.5, -1.0, -3.0])
+    assert to_sign_mag(x).tolist() == [0b00, 0b00, 0b01, 0b10, 0b10, 0b11]
+    assert to_sign_mag(x, threshold=1.0).tolist() == [0b00, 0b01, 0b01, 0b10, 0b11, 0b11]
+    assert to_sign_mag(x, threshold=4.0).tolist() == [0b00, 0b00, 0b00, 0b10, 0b10, 0b10]
 
 
 def test_pack_words_layout():
