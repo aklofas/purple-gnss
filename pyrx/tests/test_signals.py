@@ -839,3 +839,84 @@ def test_a_value_no_field_can_hold_is_not_written(tmp_path):
     with pytest.raises(ValueError, match=r"G04 G1C: 10000000000.0 does not fit F14.3"):
         _one_row(tmp_path, 123.456, 0, pseudorange=1e10)
     assert _one_row(tmp_path, 123.456, 0, pseudorange=9999999999.999)[1].carrier_phase[0, 0] == 123.456
+
+
+def _refused_with(message, read, *args):
+    with pytest.raises(ValueError, match="^" + re.escape(message) + "$"):
+        read(*args)
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        (("     3.04", "     2.11"), "line 1: a RINEX 3 or 4 observation file is required"),
+        (("     3.04", "     5.00"), "line 1: a RINEX 3 or 4 observation file is required"),
+        (("     3.04", "     x.xx"), "line 1: a RINEX 3 or 4 observation file is required"),
+        (("OBSERVATION DATA", "N: GNSS NAV DATA"), "line 1: not a RINEX observation file"),
+        (
+            ("0.0000000     GPS", "0.0000000     GLO"),
+            "line 9: time system GLO not supported (GPS or GAL)",
+        ),
+        (
+            (END_OF_HEADER, SCALE_FACTOR + END_OF_HEADER),
+            "line 10: a scale factor other than 1 (SYS / SCALE FACTOR) is not supported",
+        ),
+    ],
+)
+def test_a_refusal_of_the_header_names_its_line(tmp_path, change, message):
+    assert change[0] in RINEX
+    (tmp_path / "t.obs").write_text(RINEX.replace(*change, 1))
+    _refused_with(message, read_rinex_observations, tmp_path / "t.obs", ("G1C",))
+    _refused_with(message, read_rinex_obs, tmp_path / "t.obs")
+
+
+def test_a_header_without_its_first_record_is_refused(tmp_path):
+    (tmp_path / "t.obs").write_text(RINEX.split("\n", 1)[1])
+    _refused_with("a RINEX 3 or 4 observation file is required", read_rinex_obs, tmp_path / "t.obs")
+
+
+def test_a_malformed_header_record_is_named_with_its_line(tmp_path):
+    assert "   119996.7157  4372109.7032" in RINEX
+    path = tmp_path / "t.obs"
+    path.write_text(RINEX.replace("   119996.7157  4372109.7032", "   x.xxxx       4372109.7032", 1))
+    _refused_with(f"{path}: line 5: malformed APPROX POSITION XYZ header record", read_rinex_header, path)
+
+
+def test_a_refusal_inside_an_event_names_the_record_that_caused_it(tmp_path):
+    # the line named was the event's last one, here a comment
+    comment = _labeled("note", "COMMENT")
+    types = _labeled("G    8 L1C C1C D1C S1C C2W L2W D2W S2W", "SYS / # / OBS TYPES")
+    position = _labeled("  4628684.7755   x.xxxx", "APPROX POSITION XYZ")
+    for record, message in (
+        (SCALE_FACTOR, "line 17: a scale factor other than 1 inside the file"),
+        (types, "line 17: observation types change inside the file"),
+        (position, "line 17: malformed APPROX POSITION XYZ record"),
+    ):
+        path = _with_event(tmp_path, comment, record, comment)
+        _refused_with(message, read_rinex_observations, path, ("G1C",))
+
+
+def test_a_malformed_station_record_of_the_header_is_named_when_an_event_restates_it(tmp_path):
+    damaged = HEADER.replace("   119996.7157  4372109.7032", "   x.xxxx       4372109.7032", 1)
+    body = RINEX[len(HEADER) :] + _event(4, _header_record("APPROX POSITION XYZ"))
+    (tmp_path / "t.obs").write_text(damaged + body)
+    message = "line 5: malformed APPROX POSITION XYZ record"
+    _refused_with(message, read_rinex_observations, tmp_path / "t.obs", ("G1C",))
+
+
+@pytest.mark.parametrize(
+    "old, new, message",
+    [
+        ("> 2021 12 26 00 00 30", "> 2021 1x 26 00 00 30", "line 15: malformed epoch line"),
+        ("> 2021 12 26 00 00 30", "> 2021 13 26 00 00 30", "line 15: malformed epoch line"),
+        ("> 2021 12 26 00 00 30.0000000  0", "> 2021 12 26 00 00 30.0000000  x", "line 15: malformed epoch line"),
+        ("> 2021 12 26 00 00 30.0000000  0  ", "> 2021 12 26 00 00 30.0000000  0 x", "line 15: malformed epoch line"),
+        ("> 2021 12 26 00 00 30.0000000  0", "> 2021 12 26 00 00 30", "line 15: malformed epoch line"),
+        ("  22235454.255", "  2223x454.255", "line 12: malformed observation record"),
+        ("-116848778.2041", "-116848778.204x", "line 12: malformed observation record"),
+    ],
+)
+def test_a_line_that_cannot_be_read_is_named(tmp_path, old, new, message):
+    assert old in RINEX
+    (tmp_path / "t.obs").write_text(RINEX.replace(old, new, 1))
+    _refused_with(message, read_rinex_observations, tmp_path / "t.obs", ("G1C",))
