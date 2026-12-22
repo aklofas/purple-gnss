@@ -22,9 +22,41 @@ that keeps everything in one language. Real-time operation is not a goal.
 
 ## Install
 
+Python 3.12 or later, in a virtual environment. From the repository root:
+
 ```sh
-pip install -e '.[dev]'
+pip install -e 'pyrx[dev]'
 ```
+
+The `dev` extra adds pytest, pytest-xdist and ruff, which the tests need; `pip install -e
+pyrx` installs the six commands without them. Inside `pyrx/` the same target is written
+`'.[dev]'`, and the tests are run from there.
+
+### From a recording to a position
+
+Pocket SDR's
+[sample recording](https://gpspp.sakura.ne.jp/pocketsdr/L1L5_20211226_082401_24MHz.zip)
+(a 590 MB archive; its `L1_20211226_082401_24MHz_I.bin` is 726 MB, 30 s of GPS L1 as real
+samples at 24 MHz with the carrier at 6 MHz) gives a position in two commands and about a
+minute:
+
+```sh
+pyrx-rinex L1_20211226_082401_24MHz_I.bin --fs 24e6 --f-if 6e6 --obs out.obs --nav out.nav
+pyrx-pvt out.obs out.nav
+```
+
+The first prints a line per satellite tracked, then `EPOCHS 28  from 2021-12-26 08:24:22
+to 2021-12-26 08:24:49`, and writes the two files; the second prints `EPOCHS 28 of 28`
+with the mean latitude, longitude and height. `pyrx-acq`, `pyrx-trk` and `pyrx-nav` show
+the stages in between, one at a time.
+
+A shorter recording may hold no complete ephemeris (subframes 1, 2 and 3 of one data
+set, 18 s of unbroken data at best and about 36 s at worst). `pyrx-rinex` then prints
+`no ephemeris decoded, navigation file not written`; without any subframe 1 it stops and
+asks for the GPS week, and writes the observations once `--week N` gives it. Solve such
+an observation file with a broadcast navigation file of the day, as `pyrx-pvt out.obs
+BRDC.rnx` (a file of an IGS archive, as in the table under Tests; the week alone brings
+no orbits).
 
 ## Tests
 
@@ -32,13 +64,16 @@ pip install -e '.[dev]'
 pytest
 ```
 
-The suite runs across all cores (pytest-xdist); `pytest -n 0` runs it serially. Tests
+pytest-xdist chooses the number of workers (`-n auto`); `pytest -n 0`
+runs the suite serially. Tests
 marked `slow` (minutes on a long recording) are left out by default; `pytest -m slow -n 0`
 runs them.
 
-The files under `tests/golden/` pin the exact output of the RINEX writers and of every
-command on synthetic inputs; `PYRX_UPDATE_GOLDENS=1 pytest` rewrites them after a
-deliberate output change. The float-valued ones (observations, positions) were captured
+The files under `tests/golden/` pin the output of the RINEX writers and of every
+command on synthetic inputs, with the run time and the writer's date replaced by a
+placeholder; `PYRX_UPDATE_GOLDENS=1 pytest` rewrites them after a
+deliberate output change (read the diff before committing it). The help texts are pinned
+in the layout of Python 3.12's argparse and skip on another version. The float-valued ones (observations, positions) were captured
 on this project's environment (numpy 2.5, scipy 1.18, x86-64); another numerical stack
 may differ in the last printed digit.
 
@@ -58,69 +93,80 @@ standalone fix with RTKLIB on the recordings and on a day of an IGS station
 coordinates on two station pairs, the backward pass and the lock count with RTKLIB on
 the car-roof drive, that drive's fix by the agreement of both filter directions, and the
 car-roof captures with Galileo E5a and with both Galileo bands (the pseudoranges against
-the broadcast orbits, E1 against E5a, the agreed fixes) (`test_rtk_reference.py`). They need the
-environment variable `PYRX_CAPTURES` pointing at a directory holding these files,
-and skip when it is unset; the observables, joint-observables, positioning and RTK
-tests also skip when `rnx2rtkp` is not on the path, and the RTK tests take a few
-minutes. With `PYRX_REQUIRE_CAPTURES=1` those skips become failures, and so does the
+the broadcast orbits, E1 against E5a, the fixes on which the forward and the backward pass
+agree, [defined below](#flagged-phases-the-lock-count-and-the-backward-pass))
+(`test_rtk_reference.py`). They need the
+environment variable `PYRX_CAPTURES` pointing at a directory holding these files (the
+paths in the table are relative to it), and skip when it is unset; a test whose file is
+missing skips alone. Of the observables, joint-observables, positioning and RTK tests,
+those that run RTKLIB's `rnx2rtkp` skip when it is not on the path, and the others run;
+the RTK tests take a few minutes. `pytest -rs` lists every skip with its reason: read
+that list before taking a passing run for a complete one. With `PYRX_REQUIRE_CAPTURES=1` those skips become failures, and so does the
 skip of the lint test without ruff, so a gate run cannot pass by skipping them (the `fpga`
 tests on the recording fail the same way). This switch and `PYRX_UPDATE_GOLDENS` are off
 when unset, empty or 0:
 
-| File | Source | SHA-256 |
-|---|---|---|
-| `L1_20211202_084700_4MHz_IQ.bin` | `sample/` directory of the Pocket SDR repository (https://github.com/tomojitakasu/PocketSDR, commit eda8301), GPS L1, 4 MHz I/Q, 100 ms | `0a8335d2f099e388b474d2afcca1ff91f61cde550dd32bf82fdf199d8a5b8033` |
-| `L1_20211201_054600_24MHz_I.bin` | the same directory, GPS L1, 24 MHz real, 6 MHz IF, 100 ms | `05c771f0c152e2bd11ccba0715198afc0aa56e5d420bec0993fa720ac8d508d0` |
-| `L1_20211226_082401_24MHz_I.bin` | the L1 file of http://gpspp.sakura.ne.jp/pocketsdr/L1L5_20211226_082401_24MHz.zip (Pocket SDR sample data, linked from its `sample/` directory), GPS L1, 24 MHz real, 6 MHz IF, 30 s | `16c83d58716ae9ba577aac29344766373accb98b34b729afdac8cc2e1352252c` |
-| `L1_20220114_004440_8MHz_I.bin` | the L1 file of http://gpspp.sakura.ne.jp/pocketsdr/L1L2_20220114_004440_8MHz.zip, GPS L1, 8 MHz real, 2 MHz IF, 30 s | `388c550e2694067566c24fddae61abd1b316eb4bbd0820e0e8fff1818f164de7` |
-| `L5_20211226_082401_24MHz_IQ.bin` | the L5 file of L1L5_20211226_082401_24MHz.zip, the archive of the 2021-12-26 L1 file above: the L5/E5a band of the same 30 s, 24 MHz I/Q, LO 1176.45 MHz | `a22e9fb97946e8c4f8347c1f16ece94cab0f127b84b18e28a026482f79fd5e70` |
-| `brdc/BRDC00WRD_R_20213600000_01D_GN.rnx` | https://igs.bkg.bund.de/root_ftp/IGS/BRDC/2021/360/ (gzip member), worldwide GPS broadcast ephemeris, RINEX 3.05, 2021-12-26 | `92fe0754c16b3408691facabad44390ebfa2031ad641334ebe6f8660f8e554c2` |
-| `brdc/BRDC00WRD_R_20220140000_01D_GN.rnx` | https://igs.bkg.bund.de/root_ftp/IGS/BRDC/2022/014/ (gzip member), worldwide GPS broadcast ephemeris, RINEX 3.05, 2022-01-14 | `ac1488e8b577ddd9b942de2ca8033fa82f8ce56abfe9d6e1781288cfa590d7e2` |
-| `pocketsdr-trk/L1_20211226_082401_24MHz_I.trk.log` | generated: Pocket SDR `pocket_trk.py` (commit eda8301) log of the 2021-12-26 recording, `$CH` channel state every 0.1 s; command below | `b9891175ed8fe7703f7b766e7e91a2bb9595e782d1d0a5d8dbbcf76920eef2f4` |
-| `pocketsdr-trk/L1_20220114_004440_8MHz_I.trk.log` | the same for the 2022-01-14 recording | `a9a5dc74a472c91a043465be5986f7b6b865cbb43f0e737ff09d41d358639746` |
-| `pocketsdr-trk/L1_20211226_082401_24MHz_I.ctrk.log` | generated: Pocket SDR C tracker (`pocket_trk`, commit eda8301) log of the 2021-12-26 recording: `$CH` channel state every 0.1 s with the transmit time of week, `$OBS`, `$POS`; command below | `8fcf3d029769683bda4b1fa06c060c6bb61235ea94235d4795d38e07ac298dbf` |
-| `pocketsdr-trk/L1_20220114_004440_8MHz_I.ctrk.log` | the same for the 2022-01-14 recording (`$CH` only: no subframe 1 in the window, so Pocket SDR forms no observations) | `3308cc4bc7273ba09ac1a14879b9bce7dca9f696119c0718f48b1a2cb4c09e92` |
-| `pocketsdr-trk/L5_20211226_082401_24MHz_IQ.l5fix.ctrk.log` | generated: Pocket SDR C tracker log of the L5 recording, data and pilot channels of GPS L5 and Galileo E5a, from a build with the GPS L5 code generator corrected; command and correction below | `d6057fedb84fc3bfe56967a6efd85e620e2291fecf5858fa311ca3e60be8c3b1` |
-| `pocketsdr-trk/L1_20211226_082401_24MHz_I.e1.ctrk.log` | generated: Pocket SDR C tracker log of the 2021-12-26 L1 recording, the data and pilot channels of Galileo E1 (E1B, E1C); command below | `1fda441198441f290f1e33cc58ab8ebb5cb851f8e651c5d25136dae68b955e22` |
-| `igs/USUD00JPN_R_20213600000_01D_30S_MO.crx.gz` | https://igs.bkg.bund.de/root_ftp/IGS/obs/2021/360/, IGS station USUD (Usuda, Japan), 30 s observations of 2021-12-26, RINEX 3.04, Hatanaka-compressed; no Doppler logged | `b964f1f0a51ffca461712575c6dbfe915b7eac65cb0f1513c46c75e2dc78e1f2` |
-| `igs/USUD00JPN_R_20213600000_01D_GN.rnx.gz` | the station's GPS navigation file of that day from the same directory; the one with the `GPSA`/`GPSB` ionosphere lines, so it is the navigation input for the station and for the 2021-12-26 recording | `911fe136cd28a51ba5e0f81c5494af8c32b3cdf26bac7b68f6d34821a1105649` |
-| `igs/igs21900.sp3` | IGS final orbits and clocks of 2021-12-26, 15 min, https://igs.bkg.bund.de/root_ftp/IGS/products/orbits/2190/igs21900.sp3.Z decompressed | `fdb9aae343289d97eec2241af7ee4cac0c774f33fb0d445f1fb1b1c95ed75072` |
-| `igs/usud00jpn_20260422.log` | IGS site log of USUD, https://files.igs.org/pub/station/log/usud00jpn_20260422.log: the marker's ITRF coordinates | `80c41b22ee394448803a869da5757eae68ba3bb65aca2d5edd09470236892e41` |
-| `igs/MATE00ITA_R_20213600000_01D_30S_MO.crx.gz` | https://igs.bkg.bund.de/root_ftp/IGS/obs/2021/360/, IGS station MATE (Matera, Italy), base of the 11 m pair, 2021-12-26, 30 s, RINEX 3.04, Hatanaka-compressed | `aa785104fa1352ca1f7fbb296f516982ae0fc904d3240a8fededc846efe7ab19` |
-| `igs/MAT100ITA_R_20213600000_01D_30S_MO.crx.gz` | MAT1, rover of the Matera pair, same receiver and antenna types as MATE, 11.0 m away | `c776780c6437a7f26ad16043adc486cfcbdefcf38a45529198ed79c9b45ccacb` |
-| `igs/TLSE00FRA_R_20213600000_01D_30S_MO.crx.gz` | TLSE (Toulouse, France), base of the 1266 m pair, same day and format | `4c9a77cbd605c7283b374e3e70e409f0e9f5a2959e7d45331a63f7f639445178` |
-| `igs/TLSG00FRA_R_20213600000_01D_30S_MO.crx.gz` | TLSG, rover of the Toulouse pair, same antenna type as TLSE (different receivers), 1266 m away | `a41a6ffa9dc37db85a583926c3990f789a914fe88ce41d2bf3fcebf403780bf6` |
-| `igs/BRDC00WRD_R_20213600000_01D_MN.rnx.gz` | https://igs.bkg.bund.de/root_ftp/IGS/BRDC/2021/360/, worldwide mixed broadcast ephemeris (GPS and Galileo), RINEX 3.05, 2021-12-26 | `d69a64d9cdda9b2defa6a74405c600baf99c69ae640cc612943bfdd878d806ee` |
-| `igs/EUR0E03SNX_20213600000_07D_07D_SOL.SNX.gz` | https://igs.bkg.bund.de/root_ftp/EUREF/products/2190/, EUREF combined weekly SINEX of GPS week 2190: the marker coordinates of the four stations, the truth of the RTK tests | `07f0a8577aec588869fd8db02ebfd56592e480be4b6088da3b8ad98da2335f18` |
-| `pocketsdr-trk/L1_20211226_082401_24MHz_I.psdr.obs` | generated: Pocket SDR's observations of the 2021-12-26 recording as RINEX 3.05, converted from the C tracker's RTCM3 output with `convbin`; command below | `42c66c39f6c62753aa4dae481a72de42f6fd2958018412abae270cee4ee07cb1` |
-| `pocketsdr-trk/L1_20211226_082401_24MHz_I.psdr.rnx2rtkp.pos` | generated: RTKLIB 2.4.3 b34 `rnx2rtkp` single-point fix from that file with the broadcast ephemeris, the reference for our fix; command below | `304f6d4ad6662085e09668d789e51aa4aa52073e1d0a723da1cfea4494cd841e` |
-| `brdc/BRDC00IGS_R_20220140000_01D_MN.rnx` | https://igs.bkg.bund.de/root_ftp/IGS/BRDC/2022/014/ (gzip member), IGS combined multi-GNSS broadcast file, RINEX 3.04, 2022-01-14; only its GPSA/GPSB header lines are used | `5e366723dcda6bcfb049b5bc0459284d27581855567c1ff977de7cf76e1f701d` |
-| `sky/20261103_031515_carroof-driving/ch1.bin` | project recording, not distributed (50 GB per capture; the test reads 20 s of it): Pocket SDR FE 4CH on a car roof, driven through two obstructions, GPS L1, 24 MHz real, 6 MHz IF, 300 s; `test_tracking_reference.py` tracks G12 through the 222 s onset | `3662ffb99bcc61068af4322b766d2be1d2a678feb2fa1b01cef9b2d306ee0113` |
-| `sky/20261103_032110_carroof-coldstart/ch1.bin` | project recording, not distributed: the same setup started while moving, with a total loss of lock at 40 to 50 s, 300 s; two `slow` tests in `test_channels_reference.py` walk its first 90 s and G13 from 100 to 160 s, and one in `test_rtk_reference.py` forms the observations of 125 to 240 s with both pilots of both systems | `143a850c69fe5f7dbbba80caf9fc30aca1073dfeee99785575db853dd2678d0e` |
-| `sky/20261103_032110_carroof-coldstart/ch2.bin` | the L5/E5a band of the same capture on the same sample clock, 24 MHz I/Q, LO 1176.45 MHz; read by that `slow` test | `b44ef35132f02e83b9d80540e2624e81cd8cacd9ddbc7a23a959c45d79126cf9` |
-| `sky/20261103_032110_carroof-coldstart/trk_l1ca.log` | generated: Pocket SDR `pocket_trk` L1 C/A log of that recording, the reference of the `slow` test | `4dc83bc579867286d6e938cdc91628f5d9c413723d832c86c9475f1ae85de9d5` |
-| `sky/20261103_030551_carroof-static/ch1.bin` | project recording, not distributed: the same front end parked under open sky, GPS L1, 24 MHz real, 6 MHz IF, 300 s; a `slow` test forms L1 and L5 observations from its first 120 s | `f991e49f5f0fd9d3dcaa58a48f528fb59fdf23cfc03d8edb96e9d6469bf44d2b` |
-| `sky/20261103_030551_carroof-static/ch2.bin` | the L5/E5a band of the same capture on the same sample clock, 24 MHz I/Q, LO 1176.45 MHz; `slow` tests walk the pilots of its first 60 s and form joint observations from its first 120 s | `2a353935ef7ce19eede08c47d6dd68b62e9c8783f319986ca0e2e7205e2b4115` |
-| `sky/20261103_030551_carroof-static/trk_l5_l5fix.log` | generated: the corrected Pocket SDR C tracker's log of that file, as for the L5 recording above | `f711e9169bdd012ac1310f15fd7240632e173c4a1759199e3b4de4d8b58a9993` |
-| `sky/20261103_030551_carroof-static/trk_e1b.log` | generated: Pocket SDR C tracker log of that capture's `ch1.bin`, Galileo E1B channels (`-sig E1B -prn 1-36`), the reference of the `slow` E1 test, which walks 60 s of the file from 80 s | `f7807b5c03f5995d16c2c2a49f07139bc3f55fbf853746e5d290ae75d9c2e635` |
-| `sky/20261103_031515_carroof-driving/pyrx_l1l5.obs` | generated: `pyrx-rinex ch1.bin --fs 24e6 --f-if 6e6 --l5 ch2.bin --obs pyrx_l1l5.obs --nav pyrx_l1l5.nav` on the drive (291 epochs at 1 s, GPS L1 and L5), the rover of the RTK tests on the car-roof captures | `05ac943f685def9f7ce3d3c9c18f244af654a955ae616eb29560b99ccdefca24` |
-| `sky/20261103_031515_carroof-driving/pyrx_l1l5.nav` | generated: the navigation file of the same run | `68867ed5a8552c7bc6683f6a84f79040147ee44122662153cdd1862af49a10ab` |
-| `sky/20261103_030551_carroof-static/pyrx_l1l5.obs` | generated: `pyrx-rinex ch1.bin --fs 24e6 --f-if 6e6 --l5 ch2.bin --obs pyrx_l1l5.obs --nav pyrx_l1l5.nav` on the parked capture (299 epochs), the rover of the RTK tests on the car-roof captures | `4a34b9a27606570dbe335055071c4c76dda14bfb7ece98affd141f5cf527e778` |
-| `sky/20261103_030551_carroof-static/pyrx_l1l5.nav` | generated: the navigation file of the same run | `cb485486a91a6ceec246d3b981bb097d813f14e78bb3fd034d4f0111a96c357c` |
-| `cors/base_20261103_0300_0330_gps.rnx` | project file, not distributed: half an hour of 1 s GPS L1 and L5 observations of a public reference station 15 km from the car-roof captures, converted from its RINEX 2.11 file to RINEX 3 (`C1 L1 S1` as `1C`, `C5 L5 S5` as `5Q`), with the station's antenna reference point in `APPROX POSITION XYZ`; the base of those RTK tests | `ebc81edce9e29c37588ab7761b59c4cee74209f9ceb741f0ab0dee50e5fa06d7` |
-| `sky/20261103_032110_carroof-coldstart/pyrx_l1l5.obs` | generated: the same command on the capture started while moving (289 epochs) | `7439b566dc8bbda2e38134d480e58cbc4c0ab0db00e5136f7e6c9329b0332a41` |
-| `sky/20261103_032110_carroof-coldstart/pyrx_l1l5.nav` | generated: the navigation file of the same run | `613c6fb7e289c517ed4811e2163e578a92ba657455830a001c71004f069542e6` |
-| `sky/20261103_030551_carroof-static/pyrx_gal.obs` | generated on the parked capture by a version of `pyrx-rinex --galileo` that tracked Galileo E5a alone (the command writes E1 too and does not reproduce this file): the GPS rows with the Galileo E5a pilots' beside them, no E1 | `45c87bc9fe1840cb4ed23b977fcba9c3b0d9d51bfbc959c8c9d5beea5fb3aa41` |
-| `sky/20261103_031515_carroof-driving/pyrx_gal.obs` | generated: the same on the drive, with the lost-lock bits of the drive's `pyrx_e1e5a.obs` and every other value of the E5a-only run | `841041a70816aded708c211acc9c05d53ef78f1dfef24fe9440429b460faacf7` |
-| `sky/20261103_032110_carroof-coldstart/pyrx_gal.obs` | generated: the same on the capture started while moving, with the lost-lock bits of its `pyrx_e1e5a.obs` and every other value of the E5a-only run | `079add3786589055e19884449df69b5f461ddaa555e2ff25828d5c5b1c947a8d` |
-| `sky/20261103_030551_carroof-static/pyrx_e1e5a.obs` | generated: a whole run of `pyrx-rinex ch1.bin --fs 24e6 --f-if 6e6 --l5 ch2.bin --galileo --obs pyrx_e1e5a.obs` on the parked capture: the GPS rows, and the Galileo satellites on E1C and E5Q | `96b0287ba2e7dafac333bfaca1c16ff5168fed66ec1d0581912c3dc69fa8282c` |
-| `sky/20261103_031515_carroof-driving/pyrx_e1e5a.obs` | generated: the same on the drive | `c22a66469a3d1d65fc802abf8e45e386c0a5f2a248e79af6612b649068ae0e58` |
-| `sky/20261103_032110_carroof-coldstart/pyrx_e1e5a.obs` | generated: the same on the capture started while moving | `d3796ceac8579c3aaacd1ac94c4a790a32bf1a62235dcd3fd9cb6025e75e0288` |
-| `cors/base_20261103_0300_0330.rnx` | project file, not distributed: the same half hour of the same station with its Galileo satellites beside the GPS ones (`C1 L1 S1` as `E1C`, `C5 L5 S5` as `E5Q`: RINEX 2.11 names no tracked component), the base of the RTK tests with Galileo | `c1690f6daf6acc7803e3c0644a9b232c8207bffffc273aac4aef692ca212f0d9` |
-| `brdc/BRDC00IGS_R_20263070000_01D_MN.rnx` | ftp://gssc.esa.int/gnss/data/daily/2026/brdc/ (gzip member), IGS combined multi-GNSS broadcast file, RINEX 3.04, 2026-11-03: the Galileo ephemerides of the car-roof captures | `9b8475997b50d2adb98058298ee892e701c0d2965b5fd744e4089e21e9257879` |
+| File | Availability | Source | SHA-256 |
+|---|---|---|---|
+| `L1_20211202_084700_4MHz_IQ.bin` | public | `sample/` directory of the Pocket SDR repository (https://github.com/tomojitakasu/PocketSDR, commit eda8301), GPS L1, 4 MHz I/Q, 100 ms | `0a8335d2f099e388b474d2afcca1ff91f61cde550dd32bf82fdf199d8a5b8033` |
+| `L1_20211201_054600_24MHz_I.bin` | public | the same directory, GPS L1, 24 MHz real, 6 MHz IF, 100 ms | `05c771f0c152e2bd11ccba0715198afc0aa56e5d420bec0993fa720ac8d508d0` |
+| `L1_20211226_082401_24MHz_I.bin` | public | the L1 file of http://gpspp.sakura.ne.jp/pocketsdr/L1L5_20211226_082401_24MHz.zip (Pocket SDR sample data, linked from its `sample/` directory), GPS L1, 24 MHz real, 6 MHz IF, 30 s | `16c83d58716ae9ba577aac29344766373accb98b34b729afdac8cc2e1352252c` |
+| `L1_20220114_004440_8MHz_I.bin` | public | the L1 file of http://gpspp.sakura.ne.jp/pocketsdr/L1L2_20220114_004440_8MHz.zip, GPS L1, 8 MHz real, 2 MHz IF, 30 s | `388c550e2694067566c24fddae61abd1b316eb4bbd0820e0e8fff1818f164de7` |
+| `L5_20211226_082401_24MHz_IQ.bin` | public | the L5 file of L1L5_20211226_082401_24MHz.zip, the archive of the 2021-12-26 L1 file above: the L5/E5a band of the same 30 s, 24 MHz I/Q, LO 1176.45 MHz | `a22e9fb97946e8c4f8347c1f16ece94cab0f127b84b18e28a026482f79fd5e70` |
+| `brdc/BRDC00WRD_R_20213600000_01D_GN.rnx` | public | https://igs.bkg.bund.de/root_ftp/IGS/BRDC/2021/360/ (gzip member), worldwide GPS broadcast ephemeris, RINEX 3.05, 2021-12-26 | `92fe0754c16b3408691facabad44390ebfa2031ad641334ebe6f8660f8e554c2` |
+| `brdc/BRDC00WRD_R_20220140000_01D_GN.rnx` | public | https://igs.bkg.bund.de/root_ftp/IGS/BRDC/2022/014/ (gzip member), worldwide GPS broadcast ephemeris, RINEX 3.05, 2022-01-14 | `ac1488e8b577ddd9b942de2ca8033fa82f8ce56abfe9d6e1781288cfa590d7e2` |
+| `pocketsdr-trk/L1_20211226_082401_24MHz_I.trk.log` | generated | generated: Pocket SDR `pocket_trk.py` (commit eda8301) log of the 2021-12-26 recording, `$CH` channel state every 0.1 s; command below | `b9891175ed8fe7703f7b766e7e91a2bb9595e782d1d0a5d8dbbcf76920eef2f4` |
+| `pocketsdr-trk/L1_20220114_004440_8MHz_I.trk.log` | generated | the same for the 2022-01-14 recording | `a9a5dc74a472c91a043465be5986f7b6b865cbb43f0e737ff09d41d358639746` |
+| `pocketsdr-trk/L1_20211226_082401_24MHz_I.ctrk.log` | generated | generated: Pocket SDR C tracker (`pocket_trk`, commit eda8301) log of the 2021-12-26 recording: `$CH` channel state every 0.1 s with the transmit time of week, `$OBS`, `$POS`; command below | `8fcf3d029769683bda4b1fa06c060c6bb61235ea94235d4795d38e07ac298dbf` |
+| `pocketsdr-trk/L1_20220114_004440_8MHz_I.ctrk.log` | generated | the same for the 2022-01-14 recording (`$CH` only: no subframe 1 in the window, so Pocket SDR forms no observations) | `3308cc4bc7273ba09ac1a14879b9bce7dca9f696119c0718f48b1a2cb4c09e92` |
+| `pocketsdr-trk/L5_20211226_082401_24MHz_IQ.l5fix.ctrk.log` | generated | generated: Pocket SDR C tracker log of the L5 recording, data and pilot channels of GPS L5 and Galileo E5a, from a build with the GPS L5 code generator corrected; command and correction below | `d6057fedb84fc3bfe56967a6efd85e620e2291fecf5858fa311ca3e60be8c3b1` |
+| `pocketsdr-trk/L1_20211226_082401_24MHz_I.e1.ctrk.log` | generated | generated: Pocket SDR C tracker log of the 2021-12-26 L1 recording, the data and pilot channels of Galileo E1 (E1B, E1C); command below | `1fda441198441f290f1e33cc58ab8ebb5cb851f8e651c5d25136dae68b955e22` |
+| `igs/USUD00JPN_R_20213600000_01D_30S_MO.crx.gz` | public | https://igs.bkg.bund.de/root_ftp/IGS/obs/2021/360/, IGS station USUD (Usuda, Japan), 30 s observations of 2021-12-26, RINEX 3.04, Hatanaka-compressed; no Doppler logged | `b964f1f0a51ffca461712575c6dbfe915b7eac65cb0f1513c46c75e2dc78e1f2` |
+| `igs/USUD00JPN_R_20213600000_01D_GN.rnx.gz` | public | the station's GPS navigation file of that day from the same directory; the one with the `GPSA`/`GPSB` ionosphere lines, so it is the navigation input for the station and for the 2021-12-26 recording | `911fe136cd28a51ba5e0f81c5494af8c32b3cdf26bac7b68f6d34821a1105649` |
+| `igs/igs21900.sp3` | public | IGS final orbits and clocks of 2021-12-26, 15 min, https://igs.bkg.bund.de/root_ftp/IGS/products/orbits/2190/igs21900.sp3.Z decompressed | `fdb9aae343289d97eec2241af7ee4cac0c774f33fb0d445f1fb1b1c95ed75072` |
+| `igs/usud00jpn_20260422.log` | public | IGS site log of USUD, https://files.igs.org/pub/station/log/usud00jpn_20260422.log: the marker's ITRF coordinates | `80c41b22ee394448803a869da5757eae68ba3bb65aca2d5edd09470236892e41` |
+| `igs/MATE00ITA_R_20213600000_01D_30S_MO.crx.gz` | public | https://igs.bkg.bund.de/root_ftp/IGS/obs/2021/360/, IGS station MATE (Matera, Italy), base of the 11 m pair, 2021-12-26, 30 s, RINEX 3.04, Hatanaka-compressed | `aa785104fa1352ca1f7fbb296f516982ae0fc904d3240a8fededc846efe7ab19` |
+| `igs/MAT100ITA_R_20213600000_01D_30S_MO.crx.gz` | public | MAT1, rover of the Matera pair, same receiver and antenna types as MATE, 11.0 m away | `c776780c6437a7f26ad16043adc486cfcbdefcf38a45529198ed79c9b45ccacb` |
+| `igs/TLSE00FRA_R_20213600000_01D_30S_MO.crx.gz` | public | TLSE (Toulouse, France), base of the 1266 m pair, same day and format | `4c9a77cbd605c7283b374e3e70e409f0e9f5a2959e7d45331a63f7f639445178` |
+| `igs/TLSG00FRA_R_20213600000_01D_30S_MO.crx.gz` | public | TLSG, rover of the Toulouse pair, same antenna type as TLSE (different receivers), 1266 m away | `a41a6ffa9dc37db85a583926c3990f789a914fe88ce41d2bf3fcebf403780bf6` |
+| `igs/BRDC00WRD_R_20213600000_01D_MN.rnx.gz` | public | https://igs.bkg.bund.de/root_ftp/IGS/BRDC/2021/360/, worldwide mixed broadcast ephemeris (GPS and Galileo), RINEX 3.05, 2021-12-26 | `d69a64d9cdda9b2defa6a74405c600baf99c69ae640cc612943bfdd878d806ee` |
+| `igs/EUR0E03SNX_20213600000_07D_07D_SOL.SNX.gz` | public | https://igs.bkg.bund.de/root_ftp/EUREF/products/2190/, EUREF combined weekly SINEX of GPS week 2190: the marker coordinates of the four stations, the truth of the RTK tests | `07f0a8577aec588869fd8db02ebfd56592e480be4b6088da3b8ad98da2335f18` |
+| `pocketsdr-trk/L1_20211226_082401_24MHz_I.psdr.obs` | generated | generated: Pocket SDR's observations of the 2021-12-26 recording as RINEX 3.05, converted from the C tracker's RTCM3 output with `convbin`; command below | `42c66c39f6c62753aa4dae481a72de42f6fd2958018412abae270cee4ee07cb1` |
+| `pocketsdr-trk/L1_20211226_082401_24MHz_I.psdr.rnx2rtkp.pos` | generated | generated: RTKLIB 2.4.3 b34 `rnx2rtkp` single-point fix from that file with the broadcast ephemeris, the reference for our fix; command below | `304f6d4ad6662085e09668d789e51aa4aa52073e1d0a723da1cfea4494cd841e` |
+| `brdc/BRDC00IGS_R_20220140000_01D_MN.rnx` | public | https://igs.bkg.bund.de/root_ftp/IGS/BRDC/2022/014/ (gzip member), IGS combined multi-GNSS broadcast file, RINEX 3.04, 2022-01-14; only its GPSA/GPSB header lines are used | `5e366723dcda6bcfb049b5bc0459284d27581855567c1ff977de7cf76e1f701d` |
+| `sky/20261103_031515_carroof-driving/ch1.bin` | not distributed | project recording, not distributed (50 GB per capture; the test reads 20 s of it): Pocket SDR FE 4CH on a car roof, driven through two obstructions, GPS L1, 24 MHz real, 6 MHz IF, 300 s; `test_tracking_reference.py` tracks G12 through the 222 s onset | `3662ffb99bcc61068af4322b766d2be1d2a678feb2fa1b01cef9b2d306ee0113` |
+| `sky/20261103_032110_carroof-coldstart/ch1.bin` | not distributed | project recording, not distributed: the same setup started while moving, with a total loss of lock at 40 to 50 s, 300 s; two `slow` tests in `test_channels_reference.py` walk its first 90 s and G13 from 100 to 160 s, and one in `test_rtk_reference.py` forms the observations of 125 to 240 s with both pilots of both systems | `143a850c69fe5f7dbbba80caf9fc30aca1073dfeee99785575db853dd2678d0e` |
+| `sky/20261103_032110_carroof-coldstart/ch2.bin` | not distributed | the L5/E5a band of the same capture on the same sample clock, 24 MHz I/Q, LO 1176.45 MHz; read by that `slow` test | `b44ef35132f02e83b9d80540e2624e81cd8cacd9ddbc7a23a959c45d79126cf9` |
+| `sky/20261103_032110_carroof-coldstart/trk_l1ca.log` | not distributed | generated: Pocket SDR `pocket_trk` L1 C/A log of that recording, the reference of the `slow` test | `4dc83bc579867286d6e938cdc91628f5d9c413723d832c86c9475f1ae85de9d5` |
+| `sky/20261103_030551_carroof-static/ch1.bin` | not distributed | project recording, not distributed: the same front end parked under open sky, GPS L1, 24 MHz real, 6 MHz IF, 300 s; a `slow` test forms L1 and L5 observations from its first 120 s | `f991e49f5f0fd9d3dcaa58a48f528fb59fdf23cfc03d8edb96e9d6469bf44d2b` |
+| `sky/20261103_030551_carroof-static/ch2.bin` | not distributed | the L5/E5a band of the same capture on the same sample clock, 24 MHz I/Q, LO 1176.45 MHz; `slow` tests walk the pilots of its first 60 s and form joint observations from its first 120 s | `2a353935ef7ce19eede08c47d6dd68b62e9c8783f319986ca0e2e7205e2b4115` |
+| `sky/20261103_030551_carroof-static/trk_l5_l5fix.log` | not distributed | generated: the corrected Pocket SDR C tracker's log of that file, as for the L5 recording above | `f711e9169bdd012ac1310f15fd7240632e173c4a1759199e3b4de4d8b58a9993` |
+| `sky/20261103_030551_carroof-static/trk_e1b.log` | not distributed | generated: Pocket SDR C tracker log of that capture's `ch1.bin`, Galileo E1B channels (`-sig E1B -prn 1-36`), the reference of the `slow` E1 test, which walks 60 s of the file from 80 s | `f7807b5c03f5995d16c2c2a49f07139bc3f55fbf853746e5d290ae75d9c2e635` |
+| `sky/20261103_031515_carroof-driving/pyrx_l1l5.obs` | not distributed | generated: `pyrx-rinex ch1.bin --fs 24e6 --f-if 6e6 --l5 ch2.bin --obs pyrx_l1l5.obs --nav pyrx_l1l5.nav` on the drive (291 epochs at 1 s, GPS L1 and L5), the rover of the RTK tests on the car-roof captures | `05ac943f685def9f7ce3d3c9c18f244af654a955ae616eb29560b99ccdefca24` |
+| `sky/20261103_031515_carroof-driving/pyrx_l1l5.nav` | not distributed | generated: the navigation file of the same run | `68867ed5a8552c7bc6683f6a84f79040147ee44122662153cdd1862af49a10ab` |
+| `sky/20261103_030551_carroof-static/pyrx_l1l5.obs` | not distributed | generated: `pyrx-rinex ch1.bin --fs 24e6 --f-if 6e6 --l5 ch2.bin --obs pyrx_l1l5.obs --nav pyrx_l1l5.nav` on the parked capture (299 epochs), the rover of the RTK tests on the car-roof captures | `4a34b9a27606570dbe335055071c4c76dda14bfb7ece98affd141f5cf527e778` |
+| `sky/20261103_030551_carroof-static/pyrx_l1l5.nav` | not distributed | generated: the navigation file of the same run | `cb485486a91a6ceec246d3b981bb097d813f14e78bb3fd034d4f0111a96c357c` |
+| `cors/base_20261103_0300_0330_gps.rnx` | not distributed | project file, not distributed: half an hour of 1 s GPS L1 and L5 observations of a public reference station 15 km from the car-roof captures, converted from its RINEX 2.11 file to RINEX 3 (`C1 L1 S1` as `1C`, `C5 L5 S5` as `5Q`), with the station's antenna reference point in `APPROX POSITION XYZ`; the base of those RTK tests | `ebc81edce9e29c37588ab7761b59c4cee74209f9ceb741f0ab0dee50e5fa06d7` |
+| `sky/20261103_032110_carroof-coldstart/pyrx_l1l5.obs` | not distributed | generated: the same command on the capture started while moving (289 epochs) | `7439b566dc8bbda2e38134d480e58cbc4c0ab0db00e5136f7e6c9329b0332a41` |
+| `sky/20261103_032110_carroof-coldstart/pyrx_l1l5.nav` | not distributed | generated: the navigation file of the same run | `613c6fb7e289c517ed4811e2163e578a92ba657455830a001c71004f069542e6` |
+| `sky/20261103_030551_carroof-static/pyrx_gal.obs` | not distributed | generated on the parked capture by a version of `pyrx-rinex --galileo` that tracked Galileo E5a alone (the command writes E1 too and does not reproduce this file): the GPS rows with the Galileo E5a pilots' beside them, no E1 | `45c87bc9fe1840cb4ed23b977fcba9c3b0d9d51bfbc959c8c9d5beea5fb3aa41` |
+| `sky/20261103_031515_carroof-driving/pyrx_gal.obs` | not distributed | generated: the same on the drive, with the lost-lock bits of the drive's `pyrx_e1e5a.obs` and every other value of the E5a-only run | `841041a70816aded708c211acc9c05d53ef78f1dfef24fe9440429b460faacf7` |
+| `sky/20261103_032110_carroof-coldstart/pyrx_gal.obs` | not distributed | generated: the same on the capture started while moving, with the lost-lock bits of its `pyrx_e1e5a.obs` and every other value of the E5a-only run | `079add3786589055e19884449df69b5f461ddaa555e2ff25828d5c5b1c947a8d` |
+| `sky/20261103_030551_carroof-static/pyrx_e1e5a.obs` | not distributed | generated: a whole run of `pyrx-rinex ch1.bin --fs 24e6 --f-if 6e6 --l5 ch2.bin --galileo --obs pyrx_e1e5a.obs` on the parked capture: the GPS rows, and the Galileo satellites on E1C and E5Q | `96b0287ba2e7dafac333bfaca1c16ff5168fed66ec1d0581912c3dc69fa8282c` |
+| `sky/20261103_031515_carroof-driving/pyrx_e1e5a.obs` | not distributed | generated: the same on the drive | `c22a66469a3d1d65fc802abf8e45e386c0a5f2a248e79af6612b649068ae0e58` |
+| `sky/20261103_032110_carroof-coldstart/pyrx_e1e5a.obs` | not distributed | generated: the same on the capture started while moving | `d3796ceac8579c3aaacd1ac94c4a790a32bf1a62235dcd3fd9cb6025e75e0288` |
+| `cors/base_20261103_0300_0330.rnx` | not distributed | project file, not distributed: the same half hour of the same station with its Galileo satellites beside the GPS ones (`C1 L1 S1` as `E1C`, `C5 L5 S5` as `E5Q`: RINEX 2.11 names no tracked component), the base of the RTK tests with Galileo | `c1690f6daf6acc7803e3c0644a9b232c8207bffffc273aac4aef692ca212f0d9` |
+| `brdc/BRDC00IGS_R_20263070000_01D_MN.rnx` | public | ftp://gssc.esa.int/gnss/data/daily/2026/brdc/ (gzip member), IGS combined multi-GNSS broadcast file, RINEX 3.04, 2026-11-03: the Galileo ephemerides of the car-roof captures | `9b8475997b50d2adb98058298ee892e701c0d2965b5fd744e4089e21e9257879` |
 
 The 100 ms 24 MHz recording has sample gaps near 40 ms and 90 ms; the acquisition
 tests use its first 10 ms, which is also what Pocket SDR integrates by default.
+The availability column says who can run the tests of a row. A `public` file downloads
+from the address in its row. A `generated` one is made from public files by the command in
+its row or below, with the tool named there (Pocket SDR at the commit stated, RTKLIB
+2.4.3 b34). The rest are the project's own recordings, the base data that goes with them
+and everything made from either: they are `not distributed`, their tests skip anywhere
+else, and the digest is there to tell a copy from the original, not to give access.
+
 The rows marked generated were produced here with the commands in their rows and below
 (the `pyrx_gal.obs` files by the E5a-only version their rows name) and are kept
 in the same directory as the recordings (paths are relative to `PYRX_CAPTURES`), with
@@ -149,7 +195,9 @@ convbin -r rtcm3 -v 3.05 -tr 2021/12/26 08:00:00 -o L1_20211226_082401_24MHz_I.p
 rnx2rtkp -p 0 -t -o L1_20211226_082401_24MHz_I.psdr.rnx2rtkp.pos L1_20211226_082401_24MHz_I.psdr.obs ../brdc/BRDC00WRD_R_20213600000_01D_GN.rnx
 ```
 
-The L5 logs come from a copy of Pocket SDR (commit eda8301) with one correction. Its
+The L5 logs come from a copy of Pocket SDR (commit eda8301) with one correction, which
+that commit needs and a later revision whose two generators already index XB modulo 8191
+does not. Its
 GPS L5 code generator takes the XB sequence at index `(i + advance) % 10230`;
 IS-GPS-705 (3.3.2.2) restarts the XB register at its natural completion after 8191
 chips inside the 10230-chip period, so the index is `(i + advance) % 8191`
@@ -179,6 +227,14 @@ satellites have none.
 Signed 8-bit samples. Real recordings hold one byte per sample. I/Q recordings
 interleave I and Q bytes and the complex sample is `I - jQ`, the Q sign convention
 of the Pocket SDR front-end. A last byte without its partner is ignored.
+
+The four commands that read a recording share their first options. `--fs HZ`, the sample
+rate, is required. `--f-if HZ` is where the carrier sits in the recording and defaults to
+0; the synopses below show the value of the recording their example uses. `--iq` says the
+file is I/Q (it is read as real otherwise). `--t-start S`, 0 by default, and `--duration
+S` choose the span, a duration of 0 meaning the rest of the file. A command returns 0
+when it did its work and 2 for a usage error or input it cannot work on; the cases are
+listed after the RTK command.
 
 ## Acquisition from the command line
 
@@ -226,11 +282,12 @@ Prints one line per PRN in the same format as Pocket SDR's `pocket_acq.py`, so t
 two outputs can be diffed. With `--plot`, writes `cn0.png` and one search-grid
 image per detected PRN.
 
-The search sums whole code periods of a fixed number of samples, so the sample
-rate must hold a whole number of samples per millisecond or be high enough that the fraction does not matter; at 16.3676 MHz, a
-common front-end rate, a 10 ms search spreads the peak by a quarter
-chip and a non-integer rate near 2.5 MHz measured 0.8 chip and 3.7 dB of loss.
-Non-integer rates are not supported.
+The search sums whole code periods of a fixed number of samples, the samples in a
+period rounded to a whole number, and tracking counts its periods the same way: use a
+sample rate with a whole number of samples per millisecond. Another rate runs, and the
+rounding spreads the peak: at 16.3676 MHz, a common front-end rate, a 10 ms search
+spreads it by a quarter chip, and a rate near 2.5 MHz measured 0.8 chip and 3.7 dB of
+loss.
 
 ## Tracking from the command line
 
@@ -242,9 +299,11 @@ Searches each PRN on 20 ms windows, at the start and then every 10 s wherever th
 PRN is not being tracked (each search starts on the sample nearest its instant),
 and tracks every detection through the file (`--duration
 0`, the default, means all of it) until the data ends or lock is lost; a detection
-counts only if the data-bit edges show up in a 6 s trial, which keeps noise peaks
+counts only if the data-bit edges show up in a trial of up to 6 s (less where the file ends sooner), which keeps noise peaks
 out (it does not prove the PRN: a cross-correlation strong enough to carry another
-satellite's bit edges would pass). Each PRN runs in its own process. A PRN lost and found
+satellite's bit edges would pass). The PRNs are tracked side by side in a pool of
+processes, as many as the machine reports processors (in the calling process when there
+is one PRN or one processor). A PRN lost and found
 again has several track segments; the command prints the final C/N0, the phase-lock
 indicator (`PLI`, of the last window that has one), the Doppler and the lock state per
 segment, the later segments of a
@@ -258,7 +317,7 @@ writes a CSV with columns
 `time_s,prn,cn0_dbhz,phase_lock,code_offset_ms,doppler_hz,carrier_cycles`, one row per
 segment every 0.1 s (`phase_lock` empty in an incomplete final window). `--plot` writes `trk_prnNN.png` per channel
 (`trk_prnNN_k.png` for a PRN's k-th segment) with four panels: prompt I and Q over the first 2 s (the navigation data bits are visible
-once the phase lock settles), Doppler, C/N0, and the early, prompt and late
+once the phase lock settles), the Doppler's change from the value the search gave, C/N0, and the early, prompt and late
 correlator magnitudes.
 
 With `--signal L5` or `--signal E5A` the channels track the pilot (see "Pilot signals"
@@ -281,7 +340,11 @@ message and prints one line per track segment (a PRN lost and found again has se
 the later ones labeled `PRN nn from t s`): whether bit sync was found, the subframes
 decoded as `ID@TOW` (the GPS seconds of week at the subframe's first bit), and the
 ephemeris issue of data and `toe` when subframes 1, 2 and 3 with the same issue
-were seen. `--json` writes `{"ephemeris": {"<prn>": {field: value, ...}},
+were seen. The bit sync and the subframes of a line are its segment's; the ephemeris is
+its PRN's, the last data set completed from the subframes of all that PRN's segments, so
+two segments that each hold a part print the same issue, and neither needs to hold it all.
+The JSON and the navigation file of `pyrx-rinex` are made from the same per-PRN sets.
+`--json` writes `{"ephemeris": {"<prn>": {field: value, ...}},
 "ionosphere": {"alpha": [...], "beta": [...]} | null}` with the complete
 ephemerides only.
 
@@ -359,8 +422,8 @@ files of RINEX 4 too). An observation file can be plain or held in anything the 
 package expands (gzip, bzip2, zip, `.Z`, Hatanaka compression), which is told by the
 file's content, not by its name; a navigation file can be plain or, named `.gz`, gzip. Only
 GPS L1 C/A is used. The observation reader, which
-`pyrx-rtk` uses too, takes a stated profile and refuses a file outside it with the line
-named (exit status 2): the times are GPS or Galileo time; no scale factor other than 1, in
+`pyrx-rtk` uses too, takes a stated profile and refuses a file outside it (exit status 2), naming the line; a
+header that never ends or holds no version record is refused without one: the times are GPS or Galileo time; no scale factor other than 1, in
 the header or inside the file; no change of the observation types inside the file (an
 event that states the header's types again changes nothing); no second `RINEX VERSION /
 TYPE` record, which is a second file in the first; no new
@@ -408,11 +471,20 @@ marker-to-antenna offsets (`--base-delta` and `--rover-delta`, east, north and u
 meters) are taken from each file's `ANTENNA: DELTA H/E/N` unless given. `--signals` lists the signals to use as system letter plus RINEX attribute
 (GPS `G1C G2W G5Q`, Galileo `E1C E5Q E7Q`); the single-point seed solves on GPS L1
 C/A when it is listed and otherwise on the first GPS signal given (it is an L1 solver,
-so a GPS signal must be listed). With `--slips check`, the default, a phase the rover
+so a GPS signal must be listed). The list is written with commas and no spaces and holds
+one signal of a band for a system. The default, `G1C,G2W`, takes nothing of what
+`pyrx-rinex --l5` adds: give `--signals G1C,G5Q` for such a file, and for one written
+with `--galileo` `--signals G1C,G5Q,E1C,E5Q` with a broadcast file that has Galileo
+records as `--nav-add FILE`, the run's own navigation file being GPS only. A signal the
+base's file lacks gives no double difference, so look at the base's observation types
+first. With `--slips check`, the default, a phase the rover
 flags as a possible slip is looked at before its ambiguity is given up; `--min-lock` is
-the number of updates a new ambiguity waits before the integer search (RTKLIB's
-`pos2-arlockcnt`), and `--fix-sats` the number of satellites that search must span for a
-fix. `--change-limit` (m, with `--slips check`; 0 turns it off): a flagged phase keeps its
+the number of updates that must use a new ambiguity before it enters the integer search
+(RTKLIB's `pos2-arlockcnt`), which only an ambiguity first seen without a slip in the
+first five epochs is spared; and `--fix-sats N` keeps an epoch float unless that search
+spans N satellites of one system, each further system adding a reference satellite of its
+own that does not count (N − 1 satellites beside the references; "Flagged phases, the lock
+count and the backward pass" below has both rules in full). `--change-limit` (m, with `--slips check`; 0 turns it off): a flagged phase keeps its
 ambiguity when its satellite's other signal shows it continuous (their geometry-free
 difference did not step from its earlier value, see RTK below), and is tested against the
 rest of the epoch where there is no other signal or no earlier value; the limit is how far
