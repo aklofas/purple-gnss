@@ -743,3 +743,37 @@ def test_a_pending_restart_survives_a_disable_and_an_at_once_restart_clears_it()
     # zeroed in the second period, so twenty period ends from there: the 21st of the run
     (dump,) = resume(at_once=True)
     assert (dump.epoch, dump.sample) == (1, ones[20].sample)
+
+
+@pytest.mark.parametrize("doppler", [0.0, 1234.5])
+def test_the_opposite_step_gives_the_conjugate_sums_from_the_complemented_phase(doppler):
+    # a real input holds both signs of a frequency. A channel at the opposite carrier step
+    # sums the conjugate exactly when its phase word starts as the complement of the
+    # other's: the two phases then stay complements, and the oscillator's eight steps are
+    # mirror images. From the negated phase, which is one count of the word away, the two
+    # differ at the samples whose phase is exactly on a boundary between two steps: from
+    # phase 0 that is sample 0 and few others with a Doppler, and every sample at a quarter
+    # of the sample rate
+    codes = np.random.default_rng(5).integers(0, 4, size=5 * 24_000, dtype=np.uint8)
+    carrier, code = _steps(doppler)
+
+    def dumps(carr_step, carr_phase):
+        ch = Channel(code_bits(gps_ca(7)))
+        ch.set_steps(carr_step, code)
+        ch.set_phase(carr_phase, 0, 0)
+        ch.enabled = True
+        return ch.run(codes)
+
+    def apart(a, b):
+        return max(
+            abs(x - y) for one, two in zip(a, b, strict=True)
+            for x, y in zip((one.ie, one.ip, one.il, -one.qe, -one.qp, -one.ql),
+                            (two.ie, two.ip, two.il, two.qe, two.qp, two.ql), strict=True)
+        )  # fmt: skip
+
+    for phase in (0, 0x1234_5678):
+        signal = dumps(carrier, phase)
+        assert len(signal) >= 4
+        assert apart(signal, dumps(-carrier & MASK32, ~phase & MASK32)) == 0
+    negated = apart(dumps(carrier, 0), dumps(-carrier & MASK32, 0))
+    assert negated > 200 if doppler == 0.0 else 0 < negated <= 6
