@@ -75,6 +75,7 @@ CASES = [
     "ch_start_sample_is_the_first_accepted_sample",
     "ch_start_sample_relatches_on_each_enable",
     "code_step_hi_commits_with_the_code_step_write",
+    "collectors_return_the_dump_and_the_latch_of_the_last_sample",
     "soft_reset_clears_integ_evt_ctrl_and_the_staged_step",
     "event_stamp_latches_sample_count",
     "event_stamp_counts_close_events_as_missed",
