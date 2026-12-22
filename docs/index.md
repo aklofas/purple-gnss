@@ -24,6 +24,8 @@ series. It is written to be read in order.
 | Learn how a GNSS fix works, from zero | [What a GNSS is](fundamentals/01-what-gnss-is.md) | The rest of the [fundamentals series](#the-fundamentals-series), in order |
 | Run the receiver on a recording | [`pyrx/README.md`](../pyrx/README.md) | The fundamentals page for whichever stage you are looking at |
 | See each stage work, with figures | [pyrx/notebooks](../pyrx/notebooks/README.md) | The fundamentals page of the stage you are looking at |
+| Write firmware against the FPGA core | The [register map](../fpga/README.md#register-map) and the [SPI transaction](../fpga/README.md#spi-transaction) in `fpga/README.md` | Its rules for [serving dumps](../fpga/README.md#dump-service) and [reading measurements](../fpga/README.md#measurement-reads), then [what the loops ask of the firmware](../fpga/README.md#what-the-loops-ask-of-the-firmware) |
+| Simulate the FPGA core or build it for a board | [Running the bench](../fpga/README.md#running-the-bench) in `fpga/README.md` | The [evaluation-board target](../fpga/targets/evn/README.md) and its first test |
 | Look up a term you met in the code or a paper | [Glossary](fundamentals/glossary.md) | The page the glossary entry points to |
 | Go deeper than these pages | [Further reading](fundamentals/glossary.md#further-reading) | |
 
@@ -49,5 +51,5 @@ the end collects the terms and further reading.
 
 - **Understand how it works:** the fundamentals series above. Conceptual, few equations, no code.
 - **Run something:** [`pyrx/README.md`](../pyrx/README.md) documents every command, the recordings it was checked on, and the algorithms as implemented.
-- **Build the FPGA channel:** [`fpga/README.md`](../fpga/README.md) documents the channel, its register map, the SPI link, the model, the benches and the evaluation-board target.
+- **Build the FPGA channel:** [`fpga/README.md`](../fpga/README.md) documents the channel, its register map, the SPI link, the model, the benches and the evaluation-board target. The rules a master has to keep are in its [Dump service](../fpga/README.md#dump-service), [Measurement reads](../fpga/README.md#measurement-reads) and [Writes](../fpga/README.md#writes) sections.
 - **Hardware and firmware:** not yet. Neither the processing board nor the firmware has been started; the evaluation-board build of `fpga` is the only hardware target. Their documentation will appear here when there is something to document.
