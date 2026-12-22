@@ -991,13 +991,62 @@ Not in the model: the pull-in, the secondary code's search, what pyrx's observat
 an outage the loop coasted through (the loop itself coasts on a sum without signal, as above,
 and `PilotTracker.coasting` says when), and symbol decoding; those are the firmware's.
 
+### What the loops ask of the firmware
+
+The figures above were measured with a master that does what the benches do. For a firmware
+these are requirements, not properties of the core:
+
+- **Every dump, in order.** The loops run on the count of dumps: the FLL differences
+  consecutive prompts, the DLL, the C/N0 windows and a pilot's 20 ms sums are schedules on
+  it, and it chooses a pilot's secondary chip. `Tracker.update` and `PilotTracker.update`
+  raise on a dump whose count is not the previous one plus one, and the benches end there.
+  A firmware that finds a step of more than one in `DUMP_CNT` has lost dumps
+  ([Dump service](#dump-service)): it moves every schedule on by the dumps lost or starts
+  the loop again, and nothing measured here says how a loop comes through a gap.
+- **Feedback within a period.** The step words computed from dump k are committed before
+  the code period after it ends, so that they take effect at dump k + 1: every figure above
+  was measured with that delay. A commit that lands later waits for the end of the next
+  period, and the loop then runs with a delay that was not measured. One round of service,
+  with the loop arithmetic of every channel in it, therefore fits in a dump period, 1 ms.
+- **The round's length on the link.** For ten channels with a dump each: a read of
+  `DUMP_PENDING` before and after, and per channel the ten-word burst, the one-word
+  acknowledgment and the two-word step write. That is 2 × 104 + 10 × (392 + 88 + 120) =
+  6,208 SCK periods on one lane and 2 × 62 + 10 × (134 + 52 + 60) = 2,584 on four, 0.25 ms
+  and 0.10 ms at 25 MHz, before the gaps between the 32 frames and the master's own time;
+  on one lane the periods alone exceed 1 ms below 6.2 MHz. The six latch words of ten
+  channels after a strobe, one burst per channel inside two reads of `MEAS_SEQ`, add 2,848
+  periods or 1,144. The closed-loop bench is not a schedule to copy: it reads
+  `DUMP_PENDING` around every dump and the latch word by word, which for ten channels
+  would be 14,736 periods on one lane, 1.2 ms at its 12.1 MHz.
+- **A pilot's secondary code.** `PilotTracker` takes the code's origin and polarity from
+  the pyrx track it continues; a firmware finds them as `pyrx.tracking.track` does. From
+  `T_SEC_SYNC` (1.5 s) into the channel, at each end of a code period, the in-phase prompts
+  of the last periods, one per chip of the secondary code, are correlated with the code.
+  The sync is the first epoch k at which the correlation is `SEC_SYNC_RATIO` (0.8) of the
+  prompts' mean size or more while the Costas loop is phase-locked (cos 2φ of the last 100
+  prompts at least `SEC_SYNC_LOCK`, 0.5). The origin is k less the code's length plus 1,
+  the epoch that carried chip 0, and the polarity is the correlation's sign: −1 when the
+  loop has locked half a cycle from the pilot. From the next epoch on, the prompt of epoch
+  n is multiplied by chip (n − origin) modulo the length and by the polarity, and the
+  20 ms sums count from there, not from multiples of 20. The data prompts take the same
+  polarity, and so does the carrier phase of an observation, which is half a cycle on when
+  it is −1.
+- **A pilot's phase error.** `CarrierLoop.update_coherent` returns, beside the Doppler
+  increment, the phase of each 20 ms sum against the NCO, and `PilotTracker` drops it.
+  pyrx's observations need it: after a sum whose phase is `pyrx.observables.NEAR_WRAP`
+  (0.35 cycle) or more in size, near the discriminator's wrap at half a cycle, the
+  satellite's phases are flagged as a possible slip. A firmware that writes observations
+  keeps the phase of every sum its loop took, beside `coasting` for the ones it did not.
+
 ### At 38.4 MHz
 
 The same pilot loop at the target design's sample rate, on a synthetic GPS L5 signal (PRN 18
 at 45 dB-Hz, `pyrx.synth.synth_pilot`) in both sample formats, the real one at an IF on
 either side of zero: a local oscillator 5.25 MHz below L5, and one 6.75 MHz above it, whose
 real samples hold the spectrum inverted. `pyrx.tracking.track` works on the quantized
-samples, the values the channel takes, and the loop is closed on the model channel's dumps
+samples, the values the channel takes, times a constant (2.18 for the I/Q samples, 2.17 for
+the real ones) that brings the channel's prompt sums to the size of pyrx's, since the
+loop's seed carries sums in pyrx's gain; the loop is closed on the model channel's dumps
 from 500 epochs after the sync, for 1.05 s (`fpga/model/tests/test_pilot_loop_38m4.py`):
 
 | Samples | Doppler, RMS difference | Code-period start, largest difference |

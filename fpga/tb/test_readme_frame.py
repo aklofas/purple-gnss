@@ -50,6 +50,35 @@ def test_example_read():
     assert frame.check_read(head, reply) == [R.ID_VALUE]
 
 
+def _sck_periods(n: int, write: bool, lanes: int) -> int:
+    """SCK periods of a frame of `n` words: the header on lane 0, a read's eight dummy
+    clocks, then the words and what follows them on `lanes` lanes."""
+    head = frame.header(R.CMD_WRITE if write else R.CMD_READ, 0, n)
+    if write:
+        rest = len(frame.write_frame(R.CMD_WRITE, 0, [0] * n)) - len(head)
+    else:
+        rest = 4 * n + len(frame.read_tail(head, [0] * n))
+    return len(head) * 8 + (0 if write else 8) + rest * 8 // lanes
+
+
+def test_the_service_round_s_lengths_are_the_frame_layout_s():
+    text = " ".join((FPGA / "README.md").read_text().split())
+    for lanes, each, round_, latch in ((1, "104 + 10 × (392 + 88 + 120)", "6,208", "2,848"),
+                                      (4, "62 + 10 × (134 + 52 + 60)", "2,584", "1,144")):  # fmt: skip
+        one, ten, six = (_sck_periods(n, False, lanes) for n in (1, 10, 6))
+        ack, steps = _sck_periods(1, True, lanes), _sck_periods(2, True, lanes)
+        assert each == f"{one} + 10 × ({ten} + {ack} + {steps})"
+        assert round_ == f"{2 * one + 10 * (ten + ack + steps):,}"
+        assert latch == f"{2 * one + 10 * six:,}"
+        assert f"2 × {each} = {round_}" in text and latch in text
+    # the closed-loop bench's own round scaled to ten channels: three reads of DUMP_PENDING
+    # a dump, one of MEAS_SEQ, and the latch as one-word reads inside two more
+    one = _sck_periods(1, False, 1)
+    bench = 2 * one + 10 * (2 * one + 392 + 88 + 120) + 62 * one
+    assert f"{bench:,}" == "14,736" and "14,736 periods" in text
+    assert round(bench * 82.6e-6, 1) == 1.2 and round(1e3 / 82.6, 1) == 12.1  # ms, MHz
+
+
 def test_the_octospi_address_word_packs_the_header_at_every_count():
     # the master profile sends the header's last four bytes as one 32-bit address, high byte
     # first: the word address, the count byte and the check byte. 256 words go as a count
