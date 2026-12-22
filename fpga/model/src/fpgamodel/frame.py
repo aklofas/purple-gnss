@@ -12,6 +12,8 @@ without a final inversion; the dummy clocks are not covered.
 
 from collections.abc import Iterable
 
+from fpgamodel import regmap
+
 MAX_WORDS = 256
 
 
@@ -74,7 +76,15 @@ def check_read(head: bytes, data: bytes) -> list[int]:
     """The words of a read, from the header sent and the bytes sampled after the dummy clocks
     (the words, the CRC-16, the closing byte). Raises `FrameError` when the closing byte is not
     the complement of the byte before it (nobody answered: lanes at rest hold one level) or
-    when the CRC-16 does not match (a bit error, or the slave's mark of an underrun)."""
+    when the CRC-16 does not match (a bit error, or the slave's mark of an underrun).
+
+    `head` is trusted: it is the caller's own header, the five bytes it sent, and the reply
+    is judged against it. Anything else than a read header with its check byte is the
+    caller's error, a `ValueError` that is no `FrameError`: repeating the read cures nothing."""
+    if (len(head) != 5 or head[0] & regmap.CMD_SIGNATURE_MASK != regmap.CMD_SIGNATURE
+            or head[0] & regmap.CMD_WRITE & ~regmap.CMD_SIGNATURE_MASK
+            or head[4] != crc8(head[:4])):  # fmt: skip
+        raise ValueError(f"{bytes(head).hex()} is not a read header")
     n = head[3] or MAX_WORDS
     if len(data) != 4 * n + 3:
         raise FrameError(f"length: {len(data)} bytes for a read of {n} words")
@@ -88,6 +98,10 @@ def check_read(head: bytes, data: bytes) -> list[int]:
 
 def chunks(addr: int, n: int, increment: bool) -> list[tuple[int, int]]:
     """The (address, word count) of each frame of a burst of `n` words from `addr`: frames of
-    `MAX_WORDS`, then the rest."""
+    `MAX_WORDS`, then the rest. A burst whose addresses do not all fit 16 bits is refused
+    whole, before its first frame goes out (the slave's address would wrap to 0)."""
+    last = addr + n - 1 if increment and n else addr
+    if not 0 <= addr <= last <= 0xFFFF:
+        raise ValueError(f"a burst from {addr:#x} to {last:#x} does not fit 16 bits of address")
     return [(addr + done if increment else addr, min(MAX_WORDS, n - done))
             for done in range(0, n, MAX_WORDS)]
