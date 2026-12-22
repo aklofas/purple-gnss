@@ -77,8 +77,13 @@ def test_obs_round_trip(tmp_path):
     assert ds["C1C"].sel(sv="G16").dropna("time").item() == pytest.approx(20653742.563, abs=5e-4)
     assert ds["L1C"].sel(sv="G04").isel(time=1).item() == pytest.approx(-116848357.260, abs=5e-4)
     assert len(ds.time) == 2
-    with pytest.raises(ValueError, match="week"):
-        write_rinex_obs(tmp_path / "u.obs", [Epoch(None, 1.0, epochs[0].obs)])
+
+
+def test_write_rinex_obs_refuses_an_epoch_without_a_week(tmp_path):
+    obs = [Observation(4, 22235454.255, -116848778.204, 421.142, 43.3)]
+    with pytest.raises(ValueError, match="week unknown: no ephemeris decoded and none given"):
+        write_rinex_obs(tmp_path / "u.obs", [Epoch(None, 1.0, obs)])
+    assert not (tmp_path / "u.obs").exists()
 
 
 def test_nav_round_trip(tmp_path):
@@ -168,15 +173,20 @@ def test_read_rinex_obs_without_doppler(tmp_path):
 
 def test_write_rinex_obs_leaves_missing_values_blank(tmp_path):
     nan = float("nan")
-    write_rinex_obs(
-        tmp_path / "m.obs", [Epoch(2190, 30260.0, [Observation(4, 22235454.255, 0.0, nan, nan)])]
-    )
+    rows = [Observation(4, 22235454.255, 0.0, nan, nan), Observation(5, 2.0e7, nan, -5.0, 40.0)]
+    write_rinex_obs(tmp_path / "m.obs", [Epoch(2190, 30260.0, rows)])
     text = (tmp_path / "m.obs").read_text()
     assert "nan" not in text
+    # a missing value is sixteen blanks: its fourteen columns and both indicators
+    assert text.splitlines()[-2:] == [
+        "G04  22235454.255  " + "         0.000  " + " " * 32,
+        "G05  20000000.000  " + " " * 16 + "        -5.000  " + "        40.000  ",
+    ]
     [epoch] = read_rinex_obs(tmp_path / "m.obs")
-    o = epoch.obs[0]
+    o, p = epoch.obs
     assert (o.prn, o.pseudorange) == (4, 22235454.255)
     assert isnan(o.carrier_phase) and isnan(o.doppler) and isnan(o.cn0)  # 0.000 is "missing"
+    assert isnan(p.carrier_phase) and (p.pseudorange, p.doppler, p.cn0) == (2.0e7, -5.0, 40.0)
 
 
 ZERO_OBS = """\
@@ -275,8 +285,11 @@ def test_read_rinex_nav_galileo_record(tmp_path):
 def test_a_galileo_record_without_an_accuracy_prediction_is_not_usable(tmp_path, sisa, ura, ok):
     # SISA -1 is "no accuracy prediction available": it once read as the best URA index.
     # RTKLIB excludes it, and an SISA over 6 m, in the single-point and the relative solution
-    assert GAL_NAV.count(" 3.120000000000e+00") == 2
-    (tmp_path / "m.nav").write_text(GAL_NAV.replace(" 3.120000000000e+00", sisa))
+    lines = GAL_NAV.splitlines(keepends=True)
+    for first in (2, 10):  # the SISA is the first field of each Galileo record's seventh line
+        assert lines[first + 6][4:23] == " 3.120000000000e+00"
+        lines[first + 6] = "    " + sisa + lines[first + 6][23:]
+    (tmp_path / "m.nav").write_text("".join(lines))
     (e,) = [e for e in read_rinex_nav(tmp_path / "m.nav")[0] if e.system == "E"]
     assert e.health == 0 and e.ura == ura and usable(e) is ok
 
@@ -436,10 +449,14 @@ def test_obs_writer_carries_the_loss_of_lock_indicator(tmp_path):
 
 
 def test_read_rinex_nav_drops_a_record_with_a_blank_field(tmp_path):
+    # the record alone: the satellites before and after it are read
     health = " 0.000000000000e+00-4.190951585770e-09 9.120000000000e+02"
-    (tmp_path / "b.nav").write_text(GAL_NAV.replace(health, " " * 19 + health[19:]))
+    assert GAL_NAV.count(health) == 1
+    after = GAL_NAV[GAL_NAV.index("G04 2021") :].replace("G04 2021 12 26 00 00", "G05 2021 12 26 02 00")
+    damaged = GAL_NAV.replace(health, " " * 19 + health[19:]) + after
+    (tmp_path / "b.nav").write_text(damaged)
     ephs, _ = read_rinex_nav(tmp_path / "b.nav")
-    assert [e.system for e in ephs] == ["E"]
+    assert sorted((sat_id(e), e.toc) for e in ephs) == [("E01", 600.0), ("G05", 7200.0)]
 
 
 @pytest.mark.parametrize("write", [write_rinex_obs, write_rinex_observations])

@@ -179,10 +179,12 @@ def test_write_rinex_observations_round_trip(tmp_path):
     assert "G    8 C1C L1C D1C S1C C2W L2W D2W S2W" in text and "E    8 C1C L1C D1C S1C C5Q" in text
     assert "nan" not in text
     back = read_rinex_observations(tmp_path / "w.obs", signals)
-    assert [b.tow for b in back] == [0.0, 30.0] and back[0].sats == epochs[0].sats
-    np.testing.assert_allclose(back[0].pseudorange, epochs[0].pseudorange, atol=5e-4, rtol=0)
-    np.testing.assert_allclose(back[0].carrier_phase, epochs[0].carrier_phase, atol=5e-4, rtol=0)
-    np.testing.assert_array_equal(back[0].lli, epochs[0].lli)
+    assert [b.tow for b in back] == [0.0, 30.0]
+    for b, e in zip(back, epochs, strict=True):  # every value of both epochs
+        assert b.sats == e.sats
+        for name in ("pseudorange", "carrier_phase", "doppler", "cn0"):
+            np.testing.assert_allclose(getattr(b, name), getattr(e, name), atol=5e-4, rtol=0)
+        np.testing.assert_array_equal(b.lli, e.lli)
 
 
 def test_read_rinex_observations_skips_event_records(tmp_path):
@@ -317,14 +319,14 @@ SCALE_FACTOR = "G   10  1 L1C".ljust(60) + "SYS / SCALE FACTOR\n"
 @pytest.mark.parametrize(
     "change, message",
     [
-        (("     3.04", "     2.11"), "RINEX 3"),
-        (("OBSERVATION DATA", "N: GNSS NAV DATA"), "observation"),
-        (("0.0000000     GPS", "0.0000000     GLO"), "time system"),
-        ((END_OF_HEADER, SCALE_FACTOR + END_OF_HEADER), "scale factor"),
-        (("     3.04", "      nan"), "RINEX 3"),
-        (("     3.04", "      inf"), "RINEX 3"),
-        (("     3.04", "     9.00"), "RINEX 3"),
-        ((END_OF_HEADER, "".ljust(60) + "COMMENT\n"), "END OF HEADER"),
+        (("     3.04", "     2.11"), "a RINEX 3 or 4 observation file is required"),
+        (("OBSERVATION DATA", "N: GNSS NAV DATA"), "not a RINEX observation file"),
+        (("0.0000000     GPS", "0.0000000     GLO"), "time system GLO not supported"),
+        ((END_OF_HEADER, SCALE_FACTOR + END_OF_HEADER), "a scale factor other than 1"),
+        (("     3.04", "      nan"), "a RINEX 3 or 4 observation file is required"),
+        (("     3.04", "      inf"), "a RINEX 3 or 4 observation file is required"),
+        (("     3.04", "     9.00"), "a RINEX 3 or 4 observation file is required"),
+        ((END_OF_HEADER, "".ljust(60) + "COMMENT\n"), "no END OF HEADER record"),
     ],
 )
 def test_readers_reject_profiles_they_do_not_implement(tmp_path, change, message):
@@ -360,7 +362,7 @@ def test_an_epoch_after_a_power_failure_is_read_as_any_other(tmp_path):
     # epoch flag 1: RTKLIB reads the epoch and leaves the slips to the indicators on its
     # phases, and so does this reader. The values and the indicators are those of flag 0:
     # the epoch's own indicators, here 1 and 3, are neither cleared nor added to
-    record = _rec("G04", 2.2e7, (-1.1e8, 1), 420.9, 43.2, 2.2e7, (-9.1e7, 3), -327.9, 30.1)
+    record = _rec("G04", 2.2e7, (-1.1e8, 2), 420.9, 43.2, 2.2e7, (-9.1e7, 3), -327.9, 30.1)
     body = RINEX[len(HEADER) : RINEX.rindex(">")] + "> 2021 12 26 00 00 30.0000000  0  1\n" + record
     plain = read_rinex_observations(_with_body(tmp_path, body), ("G1C", "G2W"))
     flagged = body.replace("30.0000000  0  1", "30.0000000  1  1")
@@ -370,7 +372,7 @@ def test_an_epoch_after_a_power_failure_is_read_as_any_other(tmp_path):
     for a, b in zip(after, plain, strict=True):
         np.testing.assert_array_equal(a.carrier_phase, b.carrier_phase)
         np.testing.assert_array_equal(a.lli, b.lli)
-    assert after[1].lli.tolist() == [[1, 3]]
+    assert after[1].lli.tolist() == [[2, 3]]  # one without bit 0: none is added
 
 
 def _with_body(tmp_path, body):
@@ -920,3 +922,18 @@ def test_a_line_that_cannot_be_read_is_named(tmp_path, old, new, message):
     assert old in RINEX
     (tmp_path / "t.obs").write_text(RINEX.replace(old, new, 1))
     _refused_with(message, read_rinex_observations, tmp_path / "t.obs", ("G1C",))
+
+
+def test_the_window_is_exact_and_carries_bit_0_alone(tmp_path):
+    # a millisecond outside is outside (RTKLIB's 25 ms are not taken); a half-cycle bit
+    # before the window is not carried; a carried bit 0 joins the indicator of its phase
+    def body(before, first):
+        return "".join(
+            _epoch(sec, _rec("G04", 2.2e7, (1.1e8, lli), 1.0, 40.0))
+            for sec, lli in ((19.999, before), (20.0, first), (30.0, 0), (30.001, 1))
+        )
+
+    tlim = (datetime(2021, 12, 26, 0, 0, 20), datetime(2021, 12, 26, 0, 0, 30))
+    for before, first, expected in ((2, 0, 0), (1, 2, 3), (3, 0, 1), (0, 2, 2)):
+        got = read_rinex_observations(_with_body(tmp_path, body(before, first)), ("G1C",), tlim)
+        assert [(e.tow, e.lli.tolist()) for e in got] == [(20.0, [[expected]]), (30.0, [[0]])]

@@ -412,8 +412,10 @@ def read_rinex_observations(
     or phase on a requested signal is kept (RTKLIB sorts the records and keeps one of
     those equal in time, receiver and satellite, and takes epochs within 25 ms of each
     other as one; here time tags that differ are epochs of their own). An epoch the file
-    ends inside is dropped, as RTKLIB does (blank lines at the end of
-    the file are not part of it); an epoch damaged inside the file raises ValueError
+    ends inside is dropped (blank lines at the end of the file are not part of it): RTKLIB
+    drops one whose last records are missing and reads what columns a record cut short
+    has, where this reader drops the epoch in both cases. An epoch damaged inside the
+    file raises ValueError
     with the line named: a count that runs into the next epoch, a record cut inside a
     field or inside its satellite with another line after it, a record its epoch does
     not count (RTKLIB skips that one) and an event whose count runs into the next
@@ -861,7 +863,8 @@ def write_rinex_observations(
 ) -> None:
     """Write multi-signal observations as a RINEX 3.05 observation file.
 
-    One `SYS / # / OBS TYPES` line per system with the C, L, D and S codes of its
+    One `SYS / # / OBS TYPES` record per system (continued on a second line past
+    thirteen codes) with the C, L, D and S codes of its
     signals and a `SYS / PHASE SHIFT` line per phase code: the phases are taken as
     already aligned to their band's reference signal, so a code Table A23 shifts
     carries a 0.00000 correction and a reference code a blank one; a `nan` leaves
