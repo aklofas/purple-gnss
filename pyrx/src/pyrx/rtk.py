@@ -176,14 +176,15 @@ class Fix:
 
 
 class _Bias:
-    __slots__ = ("half", "lock", "outc", "used", "used_before")
+    __slots__ = ("half", "lock", "outc", "updated", "updated_before", "used")
 
     def __init__(self):
         self.lock = 0
         self.outc = 0
         self.half = False
-        self.used = False
-        self.used_before = False  # used at the previous epoch that reached the filter
+        self.used = False  # counted at this epoch: a phase row kept by either pass
+        self.updated = False  # a phase row of this epoch's update itself
+        self.updated_before = False  # the same at the previous epoch that reached the filter
 
 
 def _time(obs: Observations) -> float:
@@ -471,7 +472,7 @@ class Rtk:
         for key in list(self.keys):
             b = self.biases[key]
             b.outc += 1
-            b.used_before, b.used = b.used, False
+            b.updated_before, b.updated, b.used = b.updated, False, False
             if b.outc > self.opt.max_outage:
                 self._remove(key, expired=True)
         for key in list(self.lapsed):
@@ -602,6 +603,8 @@ class Rtk:
         H, v, R, used = dd
         if not self._update_float(H, v, R):
             return None
+        for key in used:  # the update's own rows: only these can spare the next flag
+            self.biases[key].updated = True
         # RTKLIB forms the double differences again at the updated position, and a phase
         # is used when either pass kept its row: one the innovation limit or the rover's
         # mask kept out of the update counts if it is inside them afterwards
@@ -717,9 +720,10 @@ class Rtk:
                     halves[key] = bool((before if late else now) & 2)
                     clear = not slip
                     # in question: its ambiguity was updated at the previous epoch (one
-                    # begun there that no row used has nothing to continue)
+                    # begun there that no row of the update used has nothing to continue,
+                    # whether or not the pass after the update counted its phase)
                     asked = asked and code is not None and key in self.biases
-                    asked = asked and self.biases[key].used_before
+                    asked = asked and self.biases[key].updated_before
                     slip = slip and not asked
                     if sig == ref_sig:
                         ref_phase, ref_asked, ref_clear = phase, asked, clear
