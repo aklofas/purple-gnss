@@ -798,3 +798,44 @@ def test_a_file_that_cannot_be_expanded_is_refused_with_its_name(tmp_path):
                 read(path)
     with pytest.raises(FileNotFoundError):
         observation_lines(tmp_path / "nope.obs")
+
+
+def _one_row(tmp_path, phase, lli, pseudorange=2.2e7):
+    """Write one G04 row on two signals and return its text and what the reader makes of it."""
+    a = np.array([[pseudorange, 2.1e7]])
+    obs = Observations(
+        2190, 0.0, ("G04",), ("G1C", "G2W"), a, np.array([[phase, 9.0e7]]),
+        np.array([[-1234.5, 321.0]]), np.array([[44.0, 31.0]]), np.array([[lli, 2]]),
+    )  # fmt: skip
+    write_rinex_observations(tmp_path / "w.obs", [obs], "TEST")
+    row = (tmp_path / "w.obs").read_text().splitlines()[-1]
+    return row, read_rinex_observations(tmp_path / "w.obs", ("G1C", "G2W"))[0]
+
+
+@pytest.mark.parametrize(
+    "phase, lli, written, flag",
+    [
+        (-999999999.999, 2, -999999999.999, 2),  # the widest values the field holds
+        (9999999999.999, 0, 9999999999.999, 0),
+        (-1000000001.250, 2, -1.250, 3),  # too wide: 1e9 cycles taken off, bit 0 set
+        (-999999999.9996, 0, 1e9, 1),  # rounds to -1e9: not clipped to zero, a missing value
+        (12345678901.234, 2, 345678901.234, 3),
+        (-7.5e12, 1, 1e9, 1),
+    ],
+)
+def test_a_phase_too_wide_for_its_field_is_clipped_and_flagged(tmp_path, phase, lli, written, flag):
+    # RINEX 3.05, 6.7. The digit too many moved the indicator and every field after it
+    row, back = _one_row(tmp_path, phase, lli)
+    assert len(row) == 3 + 16 * 8 - 2 and row[3 + 16 + 14] == (str(flag) if flag else " ")
+    assert back.carrier_phase[0, 0] == written
+    assert back.lli.tolist() == [[flag, 2]]
+    assert (back.pseudorange[0, 0], back.doppler[0, 0], back.cn0[0, 0]) == (2.2e7, -1234.5, 44.0)
+    np.testing.assert_array_equal(back.carrier_phase[0, 1], 9.0e7)
+    np.testing.assert_array_equal(back.pseudorange[0, 1], 2.1e7)
+
+
+def test_a_value_no_field_can_hold_is_not_written(tmp_path):
+    # a pseudorange of 1e10 m took fifteen columns, and the phase after it lost a digit
+    with pytest.raises(ValueError, match=r"G04 G1C: 10000000000.0 does not fit F14.3"):
+        _one_row(tmp_path, 123.456, 0, pseudorange=1e10)
+    assert _one_row(tmp_path, 123.456, 0, pseudorange=9999999999.999)[1].carrier_phase[0, 0] == 123.456

@@ -17,7 +17,7 @@ import sys
 import warnings
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from math import isnan, nan
+from math import fmod, isnan, nan
 from pathlib import Path
 
 import numpy as np
@@ -166,13 +166,20 @@ def _write_observations(path, epochs, signals, marker, program, marker_type, str
             for j, sig in enumerate(signals):
                 if sig[0] != sat[0]:
                     continue
-                for a, lli in (
+                phase, lli = e.carrier_phase[i, j], e.lli[i, j]
+                if not isnan(phase) and len(f"{phase:.3f}") > 14:
+                    # clipped into the field by whole 1e9 cycles, with the lost lock that says
+                    # so (RINEX 3.05, 6.7); not to zero, which reads as a missing value
+                    phase, lli = fmod(round(phase, 3), 1e9) or 1e9, lli | 1
+                for a, ind in (
                     (e.pseudorange[i, j], 0),
-                    (e.carrier_phase[i, j], e.lli[i, j]),
+                    (phase, lli),
                     (e.doppler[i, j], 0),
                     (e.cn0[i, j], 0),
                 ):
-                    fields.append("" if isnan(a) else f"{a:14.3f}{lli or ' '} ")
+                    if not isnan(a) and len(f"{a:.3f}") > 14:  # it would move every field after it
+                        raise ValueError(f"{sat} {sig}: {a} does not fit F14.3")
+                    fields.append("" if isnan(a) else f"{a:14.3f}{ind or ' '} ")
             record = sat + "".join(f"{f:16s}" for f in fields)
             out.append((record.rstrip() if strip else record) + "\n")
     Path(path).write_text("".join(out))
