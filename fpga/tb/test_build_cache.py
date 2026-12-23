@@ -3,6 +3,7 @@ when the contents of a source change, and no build in a parallel worker."""
 
 import os
 import time
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
@@ -117,22 +118,27 @@ def test_a_failed_build_leaves_no_marker(source, monkeypatch):
 
 
 @icarus_only
-def test_a_change_in_a_later_source_is_built_again(source, monkeypatch):
+def test_a_change_in_any_of_several_sources_is_built_again(source, monkeypatch):
     sources = [source.parent / "sub.v", source]
     sources[0].write_text("module sub; endmodule\n")
     image = image_path(build_dir_for("top", sources, {}), "top")
     build("top", sources)
     assert "IMAGE A" in image.read_text()
     new_run(monkeypatch)
-    source.write_text(B)
+    source.write_text(B)  # the later one
     build("top", sources)
     assert "IMAGE B" in image.read_text()
+    built = image.stat().st_mtime_ns
+    new_run(monkeypatch)
+    sources[0].write_text("module sub; wire unused; endmodule\n")  # the earlier one
+    build("top", sources)
+    assert image.stat().st_mtime_ns != built
 
 
 def test_a_build_made_by_another_simulator_or_cocotb_is_built_again(source, monkeypatch):
     # a rebuilt environment brings newer tools and leaves the build directories: an image
     # an older simulator made is not current, and a parallel worker refuses it
-    assert SIM in tools_version().lower() and "cocotb 2." in tools_version()
+    assert SIM in tools_version().lower() and f"cocotb {version('cocotb')}" in tools_version()
     build("top", [source])
     built = image_file(source).stat().st_mtime_ns
     monkeypatch.setattr(conftest, "tools_version", lambda: "another simulator, cocotb 9")
