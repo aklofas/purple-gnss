@@ -50,7 +50,7 @@ class Config(Structure):
     _fields_ = [
         (name, c_uint32)
         for name in ("read_tries", "frame_base_us", "frame_word_us", "unanswered_limit",
-                     "open_timeout_ms", "torn_tries", "set_tries")
+                     "open_timeout_ms", "torn_tries", "set_tries", "uncovered_max")
     ]  # fmt: skip
 
 
@@ -133,6 +133,9 @@ def load() -> ctypes.CDLL:
     lib.link_take_dump.argtypes = [c_int, POINTER(Dump), POINTER(c_uint32)]
     lib.link_take_dump.restype = c_int
     lib.link_commit.argtypes, lib.link_commit.restype = [c_int, c_uint32, c_uint32], c_int
+    lib.link_check_writes.argtypes = [POINTER(c_uint32), POINTER(c_uint32)]
+    lib.link_check_writes.restype = c_int
+    lib.link_commit_time.argtypes, lib.link_commit_time.restype = [c_int], c_uint32
     lib.link_slot_begin.argtypes = [POINTER(SlotJob), c_int, POINTER(SlotCfg)]
     lib.link_slot_begin.restype = None
     lib.link_slot_step.argtypes, lib.link_slot_step.restype = [POINTER(SlotJob), c_uint32], c_int
@@ -423,6 +426,11 @@ class Link:
         """(status, the dump, the dumps lost before it): untouched fields keep `fill`."""
         d, lost = Dump(fill, (c_int32 * 8)(*([fill] * 8))), c_uint32(fill)
         return self.lib.link_take_dump(k, byref(d), byref(lost)), d, lost.value
+
+    def check_writes(self, fill: int = 0xA5A5A5A5) -> tuple[int, int, int]:
+        """(status, the slots whose pair was repeated, the slots that cannot be shown)."""
+        repeated, unknown = c_uint32(fill), c_uint32(fill)
+        return self.lib.link_check_writes(byref(repeated), byref(unknown)), repeated.value, unknown.value
 
     def counters(self, fill: int = 0) -> tuple[int, Counters]:
         c = Counters(fill, fill, fill, fill)

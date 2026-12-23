@@ -25,6 +25,8 @@ struct link_config {
     uint32_t open_timeout_ms;    /* how long opening a session waits for the identity */
     uint32_t torn_tries;         /* re-reads of a torn dump in one service pass */
     uint32_t set_tries;          /* re-reads of a measurement set whose sequence moved */
+    uint32_t uncovered_max;      /* step pairs a slot may have sent since the last check of
+                                    the link counters before a further one checks first */
 };
 extern const struct link_config LINK_CONFIG_DEFAULT;
 

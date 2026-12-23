@@ -39,7 +39,34 @@ int link_pending(uint32_t *mask);
 int link_take_dump(int k, struct link_dump *d, uint32_t *lost);
 
 /* Write slot k's carrier step and code step as one frame of two words: the write of the
-   code step, the frame's last, puts both to use together. */
+   code step, the frame's last, puts both to use together. A slot that has sent
+   uncovered_max pairs since the last check of the link counters gets that check first
+   (what it repeats is reported by the next link_check_writes); the pair goes out whatever
+   the check finds. */
 int link_commit(int k, uint32_t carr_step, uint32_t code_step);
+
+/* A write frame has no answer: whether one was lost shows only in the slave's counters of
+   rejected frames, overruns and write frames whose last word did not land. This call reads
+   them and compares them with the reading of the last check.
+     LINK_OK     nothing moved: every acknowledgment and step pair sent before this call
+                 landed
+     LINK_MOVED  a frame was lost since the last check, and which one is not known. Every
+                 slot that sent a step pair since then has had its newest pair sent again,
+                 as the same frame, and every slot that acknowledged a dump its last
+                 acknowledgment: both can be repeated without harm, the one by its count,
+                 the other as a whole frame. `repeated`: the slots whose newest pair went
+                 out again; link_commit_time is then the repeat's. `unknown`: the slots
+                 that had sent more than one pair since the last check, or whose repeat did
+                 not go out: when their steps took effect cannot be told. Nothing else is
+                 sent again: what other frames wrote since the last check is for their
+                 writer to make good, by the rule of the register written.
+   or the failure of the counters' read: nothing was sent, call again. `repeated` and
+   `unknown` are set only with LINK_OK and LINK_MOVED. The repeats are themselves covered
+   by the next check. */
+int link_check_writes(uint32_t *repeated, uint32_t *unknown);
+
+/* When the frame of slot k's newest step pair finished, a repeat included, by the
+   transport's clock. */
+link_ticks link_commit_time(int k);
 
 #endif
