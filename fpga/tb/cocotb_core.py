@@ -9,7 +9,6 @@ what the build is from the design.
 
 import copy
 from dataclasses import replace
-from fractions import Fraction
 
 import cocotb
 import numpy as np
@@ -955,19 +954,19 @@ async def ch_start_sample_is_the_first_accepted_sample(dut):
 
 @cocotb.test()
 async def channels_started_apart_on_one_signal_latch_one_carrier_phase(dut):
-    # the carrier phase the README builds from a latch: MEAS_CARR_PHASE less the IF's phase
-    # at MEAS_SAMPLE, with neither the loaded phase nor CH_START_SAMPLE in it. The signal is
-    # the first channel's NCO, at the step word of 6.18 MHz at 38.4 MHz, 103/640 cycle a
-    # sample. The second channel is enabled 3,001 samples later from a phase of its own and
-    # pulled in as a loop does it, by its step: 0.36 cycle over its first code period, and
-    # the signal's step word from there. At a strobe after that the two latch one phase, so
-    # the README's phase is one value; the phase less the loaded one, counted from each
-    # channel's own start, is two, 0.36 cycle apart
+    # what the carrier phase the README builds from a latch rests on: MEAS_CARR_PHASE is
+    # the NCO's phase at MEAS_SAMPLE, whatever was loaded and whenever the channel began.
+    # The signal is the first channel's NCO, at the step word of 6.18 MHz at 38.4 MHz. The
+    # second channel is enabled 3,001 samples later from a phase of its own and pulled in
+    # as a loop does it, by its step: 0.36 cycle over its first code period, and the
+    # signal's step word from there. At a strobe after that the two latch one phase at one
+    # sample count. (That the README's phase is then one value, and the phase less the
+    # loaded one counted from each channel's start two, is arithmetic on these: the
+    # model's test of two locked channels holds it.)
     bus = await start(dut)
     words = random_words(181)
     step = nco_step(6.18e6, 38.4e6)
-    if_per_sample = Fraction(103, 640)
-    assert step == 0x2933_3333 == round(if_per_sample * 2**32)
+    assert step == 0x2933_3333
     starts, strobe, written = [0, 3001], 5600, 100
     pull = round(0.36 * 2**32 / PERIOD)
     codes = random_samples(6000, seed=182)
@@ -999,13 +998,6 @@ async def channels_started_apart_on_one_signal_latch_one_carrier_phase(dut):
     assert [await start_sample(bus, k) for k in (0, 1)] == starts
     assert [m.sample for m in latches] == [strobe, strobe]
     assert latches[0].carr_phase == latches[1].carr_phase == (loaded[0] + step * strobe) % 2**32
-    readme = [(Fraction(m.carr_phase, 2**32) - if_per_sample * m.sample) % 1 for m in latches]
-    assert readme[0] == readme[1]
-    own = [
-        (Fraction(m.carr_phase - phase, 2**32) - if_per_sample * (m.sample - n0)) % 1
-        for m, phase, n0 in zip(latches, loaded, starts, strict=True)
-    ]
-    assert abs(float((own[1] - own[0]) % 1) - 0.36) < 0.001
 
 
 @cocotb.test()
