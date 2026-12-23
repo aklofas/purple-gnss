@@ -160,7 +160,7 @@ static int busy_;
 
 /* The time a frame of `n_words` words may take: a fixed part and a part per word, so that
    the longest frame gets its time and a short one that hangs is given up early. */
-static link_ticks frame_ticks(uint32_t n_words)
+link_ticks link_frame_ticks_(uint32_t n_words)
 {
     uint64_t us = (uint64_t)link_config_->frame_base_us + (uint64_t)link_config_->frame_word_us * n_words;
 
@@ -180,7 +180,7 @@ static int frame_run(const uint8_t head[5], uint32_t n_bytes, int write, uint32_
     busy_ = 1;
 #endif
     link_transport_->start(head, frame_, n_bytes, write);
-    status = link_transport_->finish(frame_ticks(n_words));
+    status = link_transport_->finish(link_frame_ticks_(n_words));
 #ifdef LINK_DEBUG
     busy_ = 0;
 #endif
@@ -254,7 +254,7 @@ int link_read(uint16_t addr, uint32_t *words, uint32_t n, int incr)
     }
     while (n) {
         uint32_t chunk = n > FPGA_CMD_MAX_WORDS ? FPGA_CMD_MAX_WORDS : n;
-        link_ticks budget = link_config_->read_tries * frame_ticks(chunk);
+        link_ticks budget = link_config_->read_tries * link_frame_ticks_(chunk);
         link_ticks began = link_transport_->now();
         int result = LINK_OK;
 

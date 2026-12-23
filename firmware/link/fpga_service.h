@@ -31,8 +31,9 @@ struct link_set_job {
     struct link_meas staged[FPGA_N_SLOTS];
 };
 
-/* Take up a session that link_open began: no slot has a last count. Without this call for
-   the session open now, the calls below return LINK_SESSION_OVER and send nothing. */
+/* Take up a session that link_open began: no slot has a last count, and the pass is not
+   set up (link_service_init does both). Without this call for the session open now, the
+   calls below return LINK_SESSION_OVER and send nothing. */
 void link_service_reset(const struct link_session *s);
 
 /* One read of DUMP_PENDING: bit k set while slot k holds a dump not yet acknowledged.
@@ -104,5 +105,121 @@ int link_read_set(uint32_t mask, struct link_meas *out, uint32_t *seq);
    returns LINK_OK and by no other. */
 void link_set_begin(struct link_set_job *j, uint32_t mask, struct link_meas *out);
 int link_set_step(struct link_set_job *j);
+
+/* ---- the service pass ----
+
+   One call serves every dump that is pending, in the order of need, lets other traffic
+   through where there is room for it, and says of every commit whether it was shown to be
+   in time. The caller is the link's one owner: a loop in a bare program, the link task
+   under a kernel. */
+
+/* What the pass asks of the code that owns the slots. `dump` is handed each new dump of a
+   slot, with the dumps lost before it, and returns the step pair to commit and the code
+   period that the pair gives, in whole samples (rounded down or to the nearest). `verdict` is told later, once per commit,
+   whether the commit was shown to be in time, and how long after the evidence its frame
+   finished. Both are called from inside link_service_pass. */
+struct link_handler {
+    void *ctx;
+    void (*dump)(void *ctx, int k, const struct link_dump *d, uint32_t lost,
+                 uint32_t *carr_step, uint32_t *code_step, uint32_t *period_samples);
+    void (*verdict)(void *ctx, int k, uint32_t count, int in_time, link_ticks latency);
+};
+
+/* Other traffic: a request is run a frame at a time between dumps. The requester fills
+   `kind` and, for a read or a write, the address, the words, their number and whether the
+   address counts up; for a set or a slot's programming it begins the job (link_set_begin,
+   link_slot_begin) in the request. The request is the service's from next_request until
+   request_done. */
+enum { LINK_REQ_SET, LINK_REQ_READ, LINK_REQ_WRITE, LINK_REQ_SLOT };
+struct link_request {
+    int kind;
+    uint16_t addr;
+    uint32_t *words;
+    uint32_t n;
+    int incr;
+    struct link_set_job set;
+    struct link_slot_job slot;
+    /* the service's own */
+    uint32_t done;
+    int wrote, status;
+};
+
+struct link_service_cfg {
+    uint32_t slots;                 /* the slots served, a bit each */
+    struct link_handler handler;
+    /* the margin of the in-time rule: samples, timer ticks, and parts per million of the
+       time allowed (the error of the clock ratio) */
+    uint32_t margin_samples, margin_ticks, margin_ppm;
+    link_ticks check_period;        /* ticks between two checks of the link counters */
+    uint32_t request_words_max;     /* words in one frame of a request, 256 at most */
+    /* The DUMP_IRQ line, or both NULL where it is not read. irq_level: 1 while it is
+       high. irq_capture: 1 and the instant of its newest rise, by the transport's clock,
+       when one was captured since the call before; 0 when none was. A rise is given
+       once, as a timer's capture flag gives it. */
+    int (*irq_level)(void);
+    int (*irq_capture)(link_ticks *t);
+    /* next_request: the next request waiting, or NULL; NULL for a program without
+       requests. request_done: the request's result. */
+    struct link_request *(*next_request)(void *ctx);
+    void (*request_done)(void *ctx, struct link_request *r, int status);
+    void *request_ctx;
+};
+
+/* Take up a session for the pass: link_service_reset, and `cfg`, which is kept by
+   reference. The clock ratio is unknown until link_service_set_ratio. */
+void link_service_init(const struct link_service_cfg *cfg, const struct link_session *session);
+
+/* Timer ticks per sample as a number of 32 fraction bits, from a measurement of the two
+   clocks against each other. 0: not known, and no commit is shown in time. */
+void link_service_set_ratio(uint64_t ticks_per_sample_q32);
+
+/* Serve until DUMP_PENDING reads zero for the slots served.
+
+   Evidence. The core does not say when a dump landed. The pass keeps, per slot, the latest
+   instant at which it knows the slot's next dump had not landed: the start of the last
+   read of DUMP_PENDING that showed the slot's bit clear, or, when that read showed no bit
+   of a served slot and the line rose after it began, the captured instant of the rise.
+   Captures are taken from the line at every read and used only then, so an old one, of
+   a line that is stuck or not wired, is never evidence.
+
+   The rule. A commit is shown in time when its frame finished without error fewer than
+   `allowed` ticks after the slot's evidence: allowed is the ticks of the code period less
+   one sample and margin_samples, less margin_ticks, less margin_ppm of that. The code
+   period is the smaller of those of the two pairs sent to the slot before this one: while
+   the commit is under way the steps in effect are the last pair's or, if that one has not
+   landed, those of the pair before it. The pair the slot was programmed with stands for
+   both at first, so a slot is programmed after link_service_init, which is when the pass
+   learns its period. A commit after a gap, of a slot without evidence, without a clock
+   ratio or a known period, or begun after its deadline is marked, as is one that the
+   rule does not show. The rule can
+   mark a commit that was in time, never show one that was not. A verdict is final, and
+   the handler hears it, when a check of the link counters has covered the commit: a pair
+   that had to be sent again is judged by the repeat's finish, and a slot with more than
+   one pair under a moved counter is marked.
+
+   The order. Of the pending slots, one without evidence is served first, then the one
+   whose evidence is oldest. A torn dump is read again torn_tries times and then left for
+   the next round. Between two slots at most one frame of a request goes out, and only
+   when the nearest deadline of the slots still pending is farther off than such a frame
+   takes (its timeout until one has been seen, then the longest seen) plus the longest
+   service of a slot seen. With nothing pending, requests run a frame at a time between
+   reads of DUMP_PENDING, while the line is low where it is read. One write request at a
+   time is in doubt: its result comes with the next check, LINK_MOVED when a counter
+   moved (the frames are not sent again), and no other request starts before.
+
+   The clock is compared by signed difference: a caller that stays away for half its
+   range (2^31 ticks) has evidence that means nothing.
+
+   LINK_OK: nothing is pending. LINK_SESSION_OVER: the session ended, or the service was
+   not set up for it; a request under way has been reported with that status. Or the
+   failure of a read of DUMP_PENDING: call again. */
+int link_service_pass(void);
+
+struct link_service_counts {
+    uint32_t overloads;   /* services begun after the slot's deadline */
+    uint32_t repeats;     /* step pairs sent again after a counter moved */
+    uint32_t torn, seen;  /* dump reads that were torn; dumps that came a second time */
+};
+const struct link_service_counts *link_service_counts(void);
 
 #endif
