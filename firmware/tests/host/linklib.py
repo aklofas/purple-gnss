@@ -23,6 +23,7 @@ from ctypes import (
     c_uint8,
     c_uint16,
     c_uint32,
+    c_uint64,
 )
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -69,6 +70,16 @@ class Session(Structure):
 
 class Dump(Structure):
     _fields_ = [("count", c_uint32), ("sums", c_int32 * 8)]  # ie qe ip qp il ql ipd qpd
+
+
+class Meas(Structure):
+    _fields_ = [(name, c_uint32) for name in ("code_frac", "code_chip", "carr_phase", "dump_cnt")]
+    _fields_ += [("sample", c_uint64)]
+
+
+class SetJob(Structure):
+    # the library's own state follows the public fields, a staging area of 32 slots in it
+    _fields_ = [("mask", c_uint32), ("out", POINTER(Meas)), ("seq", c_uint32), ("private", c_uint8 * 2048)]
 
 
 class SlotCfg(Structure):
@@ -136,6 +147,10 @@ def load() -> ctypes.CDLL:
     lib.link_check_writes.argtypes = [POINTER(c_uint32), POINTER(c_uint32)]
     lib.link_check_writes.restype = c_int
     lib.link_commit_time.argtypes, lib.link_commit_time.restype = [c_int], c_uint32
+    lib.link_set_begin.argtypes, lib.link_set_begin.restype = [POINTER(SetJob), c_uint32, POINTER(Meas)], None
+    lib.link_set_step.argtypes, lib.link_set_step.restype = [POINTER(SetJob)], c_int
+    lib.link_read_set.argtypes = [c_uint32, POINTER(Meas), POINTER(c_uint32)]
+    lib.link_read_set.restype = c_int
     lib.link_slot_begin.argtypes = [POINTER(SlotJob), c_int, POINTER(SlotCfg)]
     lib.link_slot_begin.restype = None
     lib.link_slot_step.argtypes, lib.link_slot_step.restype = [POINTER(SlotJob), c_uint32], c_int
@@ -431,6 +446,24 @@ class Link:
         """(status, the slots whose pair was repeated, the slots that cannot be shown)."""
         repeated, unknown = c_uint32(fill), c_uint32(fill)
         return self.lib.link_check_writes(byref(repeated), byref(unknown)), repeated.value, unknown.value
+
+    UNTOUCHED = (0x5A5A5A5A,) * 4 + (0x5A5A5A5A5A5A5A5A,)
+    UNTOUCHED_SEQ = 0x5A5A5A5A
+
+    @staticmethod
+    def meas_tuple(m: Meas) -> tuple:
+        return (m.code_frac, m.code_chip, m.carr_phase, m.dump_cnt, m.sample)
+
+    def meas_array(self):
+        """Room for every slot's measurement, each field a pattern."""
+        return (Meas * 32)(*(Meas(*self.UNTOUCHED) for _ in range(32)))
+
+    def read_set(self, mask: int) -> tuple[int, list[tuple], int]:
+        """(status, the 32 slots' measurements as tuples, the sequence): what the call left
+        alone keeps the pattern."""
+        out, seq = self.meas_array(), c_uint32(self.UNTOUCHED_SEQ)
+        status = self.lib.link_read_set(mask, out, byref(seq))
+        return status, [self.meas_tuple(m) for m in out], seq.value
 
     def counters(self, fill: int = 0) -> tuple[int, Counters]:
         c = Counters(fill, fill, fill, fill)

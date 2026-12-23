@@ -14,6 +14,23 @@ struct link_dump {
                            with six sums) */
 };
 
+/* What a slot's measurement latch held at a strobe. */
+struct link_meas {
+    uint32_t code_frac, code_chip, carr_phase, dump_cnt;
+    uint64_t sample;    /* the sample count at the strobe */
+};
+
+/* A set's read under way, a frame at a time. */
+struct link_set_job {
+    uint32_t mask;
+    struct link_meas *out;
+    uint32_t seq;       /* with LINK_OK: MEAS_SEQ of the set */
+    /* the job's own */
+    int state, result;
+    uint32_t left, before, rounds;
+    struct link_meas staged[FPGA_N_SLOTS];
+};
+
 /* Take up a session that link_open began: no slot has a last count. Without this call for
    the session open now, the calls below return LINK_SESSION_OVER and send nothing. */
 void link_service_reset(const struct link_session *s);
@@ -68,5 +85,24 @@ int link_check_writes(uint32_t *repeated, uint32_t *unknown);
 /* When the frame of slot k's newest step pair finished, a repeat included, by the
    transport's clock. */
 link_ticks link_commit_time(int k);
+
+/* Read the measurement latch of every slot named in `mask`, all of one strobe. A strobe
+   replaces every slot's latch at once and counts in MEAS_SEQ, so the bursts are read
+   between two reads of MEAS_SEQ and hold one strobe's set only when the two are equal.
+     LINK_OK     out[k] is filled for each slot k named (`out` is indexed by the slot's
+                 number) and `seq` is the strobe's count
+     LINK_MOVED  a strobe landed among the bursts on the first reading and on each of
+                 set_tries further ones
+     LINK_BAD_ARG  no slot is named, or one the image does not have
+   or the failure of a read. With anything but LINK_OK, `out` and `seq` are as they were:
+   a set is handed out whole or not at all. The strobe is the periodic one, set by
+   MEAS_PERIOD; nothing here writes MEAS_TRIG. */
+int link_read_set(uint32_t mask, struct link_meas *out, uint32_t *seq);
+/* The same a read at a time, for a caller that has other work between frames:
+   link_set_step sends the job's next read and returns LINK_BUSY until the job's result is
+   in, then the result; the sequence is then in the job. `out` is written by the step that
+   returns LINK_OK and by no other. */
+void link_set_begin(struct link_set_job *j, uint32_t mask, struct link_meas *out);
+int link_set_step(struct link_set_job *j);
 
 #endif

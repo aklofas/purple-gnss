@@ -353,34 +353,9 @@ int link_diag_raw(const uint8_t head[5], uint8_t *data, uint32_t n_bytes, int wr
     return status;
 }
 
-/* 0 for a failed read: what is left of the calls that return a bare value */
-static uint32_t read1(uint16_t addr)
-{
-    uint32_t v = 0;
-    (void)link_read(addr, &v, 1, 0);
-    return v;
-}
-
 uint32_t link_read_failures(void)
 {
     return read_failures_;
-}
-
-void link_read_measurement(int k, struct measurement *m)
-{
-    uint32_t w[6] = {0}, seq;
-
-    /* a burst that failed its check on every try leaves w as it was: a caller that needs to
-       know reads link_read_failures() before and after */
-    do {
-        seq = read1(FPGA_MEAS_SEQ);
-        (void)link_read(FPGA_CH(k, FPGA_MEAS_BURST), w, 6, 1);
-    } while (read1(FPGA_MEAS_SEQ) != seq);
-    m->code_frac = w[0];
-    m->code_chip = w[1];
-    m->carr_phase = w[2];
-    m->dump_cnt = w[3];
-    m->sample = ((uint64_t)w[5] << 32) | w[4];
 }
 
 int link_counters(struct link_counters *out)

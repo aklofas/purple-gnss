@@ -209,3 +209,116 @@ link_ticks link_commit_time(int k)
 {
     return k >= 0 && (uint32_t)k < FPGA_N_SLOTS ? commit_time_[k] : 0u;
 }
+
+/* ---- a measurement set ---- */
+
+enum { SET_CHECK, SET_OPEN, SET_BURST, SET_CLOSE };
+
+void link_set_begin(struct link_set_job *j, uint32_t mask, struct link_meas *out)
+{
+    j->mask = mask;
+    j->out = out;
+    j->state = SET_CHECK;
+    j->result = LINK_BUSY;
+    j->rounds = 0;
+}
+
+static int set_refused(const struct link_set_job *j)
+{
+    int status = serving();
+
+    if (status != LINK_OK) {
+        return status;
+    }
+    return j->mask == 0 || (n_channels_ < 32u && (j->mask >> n_channels_)) ? LINK_BAD_ARG : LINK_OK;
+}
+
+/* The job's next read. */
+static int set_frame(struct link_set_job *j)
+{
+    uint32_t w[FPGA_MEAS_BURST_WORDS], after, k;
+    int status;
+
+    switch (j->state) {
+    case SET_OPEN:
+        j->left = j->mask;
+        j->state = SET_BURST;
+        return link_read(FPGA_MEAS_SEQ, &j->before, 1, 0);
+    case SET_BURST:
+        for (k = 0; !(j->left & (1u << k)); k++) {
+        }
+        status = link_read(FPGA_CH(k, FPGA_MEAS_BURST), w, FPGA_MEAS_BURST_WORDS, 1);
+        j->staged[k] = (struct link_meas){
+            .code_frac = w[0], .code_chip = w[1], .carr_phase = w[2], .dump_cnt = w[3],
+            .sample = ((uint64_t)w[5] << 32) | w[4],
+        };
+        j->left &= ~(1u << k);
+        if (j->left == 0) {
+            j->state = SET_CLOSE;
+        }
+        return status;
+    default:
+        status = link_read(FPGA_MEAS_SEQ, &after, 1, 0);
+        if (status != LINK_OK) {
+            return status;
+        }
+        if (after != j->before) {
+            /* a strobe landed among the bursts: they are of two sets. This reading opens
+               the next round. */
+            if (j->rounds++ == link_config_->set_tries) {
+                return LINK_MOVED;
+            }
+            j->before = after;
+            j->left = j->mask;
+            j->state = SET_BURST;
+            return LINK_OK;
+        }
+        for (k = 0; k < FPGA_N_SLOTS; k++) {
+            if (j->mask & (1u << k)) {
+                j->out[k] = j->staged[k];
+            }
+        }
+        j->seq = after;
+        j->state = SET_CHECK;   /* done */
+        return LINK_OK;
+    }
+}
+
+int link_set_step(struct link_set_job *j)
+{
+    int status;
+
+    if (j->result != LINK_BUSY) {
+        return j->result;
+    }
+    if (j->state == SET_CHECK) {
+        status = set_refused(j);
+        if (status != LINK_OK) {
+            j->result = status;
+            return status;
+        }
+        j->state = SET_OPEN;
+    }
+    status = set_frame(j);
+    if (status != LINK_OK) {
+        j->result = status;
+    } else if (j->state == SET_CHECK) {
+        j->result = LINK_OK;
+    }
+    return j->result;
+}
+
+int link_read_set(uint32_t mask, struct link_meas *out, uint32_t *seq)
+{
+    static struct link_set_job job;   /* one owner: the staging area need not be on a stack */
+    int status;
+
+    link_set_begin(&job, mask, out);
+    do {
+        status = link_set_step(&job);
+    } while (status == LINK_BUSY);
+    if (status == LINK_OK) {
+        *seq = job.seq;
+    }
+    return status;
+}
