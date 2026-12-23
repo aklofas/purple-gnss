@@ -65,7 +65,7 @@ READS = [
 @pytest.mark.parametrize(("cmd", "addr", "words"), READS)
 def test_read_frames_are_the_reference_bytes(cmd, addr, words):
     link = Link(Script().reply(words), quad=bool(cmd & R.CMD_QUAD))
-    status, got = link.read_frame(addr, len(words), incr=bool(cmd & R.CMD_INCR))
+    status, got = link.diag_read_frame(addr, len(words), incr=bool(cmd & R.CMD_INCR))
     link.script.done()
     assert (status, got) == (OK, words)
     (f,) = link.frames
@@ -74,13 +74,13 @@ def test_read_frames_are_the_reference_bytes(cmd, addr, words):
 
 def test_an_underrun_mark_is_a_crc_failure_with_a_closing_byte_that_passes():
     link = Link(Script().bad_crc([0]))
-    assert link.read_frame(R.ID, 1)[0] == BAD_CRC
+    assert link.diag_read_frame(R.ID, 1)[0] == BAD_CRC
 
 
 def test_lanes_at_rest_fail_on_the_closing_byte():
     for level in (0x00, 0x88):  # one lane pulled down; four lanes while the FPGA is in reset
         link = Link(Script().no_answer(level))
-        assert link.read_frame(R.ID, 1)[0] == BAD_CLOSE
+        assert link.diag_read_frame(R.ID, 1)[0] == BAD_CLOSE
 
 
 def test_long_bursts_go_as_frames_of_at_most_256_words():
@@ -137,8 +137,8 @@ def test_command_bytes():
 
 def test_a_hung_frame_returns_timeout_and_the_link_stays_usable():
     link = Link(Script().hang().reply([R.ID_VALUE]))
-    assert link.read_frame(R.ID, 1)[0] == TIMEOUT
-    assert link.read_frame(R.ID, 1) == (OK, [R.ID_VALUE])
+    assert link.diag_read_frame(R.ID, 1)[0] == TIMEOUT
+    assert link.diag_read_frame(R.ID, 1) == (OK, [R.ID_VALUE])
     link.script.done()
 
 
@@ -146,8 +146,8 @@ def test_the_timeout_grows_with_the_frame():
     # 1 ms and 20 us a word, in ticks of the transport's clock
     for ticks_per_ms in (1000, 64000, 260000):
         link = Link(Script().reply([0]).reply([0] * 256).write(), ticks_per_ms=ticks_per_ms)
-        link.read_frame(R.ID, 1)
-        link.read_frame(R.ID, 256)
+        link.diag_read_frame(R.ID, 1)
+        link.diag_read_frame(R.ID, 256)
         link.write(R.PLAYBACK_LEN, [0] * 10)
         assert [f.timeout for f in link.frames] == [
             ticks_per_ms * us // 1000 for us in (1020, 1000 + 20 * 256, 1200)
@@ -158,17 +158,17 @@ def test_a_timeout_spans_the_wrap():
     # the clock passes 2^32 while the frame hangs; the next frame still gets its whole bound
     script = Script(clock=0xFFFFFF00).hang().reply([5])
     link = Link(script)
-    assert link.read_frame(R.ID, 1)[0] == TIMEOUT
+    assert link.diag_read_frame(R.ID, 1)[0] == TIMEOUT
     assert script.clock > 0xFFFFFFFF and script._now() < 0x1000
-    assert link.read_frame(R.ID, 1) == (OK, [5])
+    assert link.diag_read_frame(R.ID, 1) == (OK, [5])
     assert [f.timeout for f in link.frames] == [1020, 1020]
 
 
 def test_a_second_entry_stops_a_debug_build():
     link = Link(Script().reply([1]))
     nested = []
-    link.script.on_start = lambda f: nested.append(link.read_frame(R.VERSION, 1)[0])
-    assert link.read_frame(R.ID, 1) == (OK, [1])
+    link.script.on_start = lambda f: nested.append(link.diag_read_frame(R.VERSION, 1)[0])
+    assert link.diag_read_frame(R.ID, 1) == (OK, [1])
     # the frame begun inside the first never reached the script
     assert nested == [BUSY] and len(link.frames) == 1
     assert len(link.stops) == 1 and "one owner" in link.stops[0]
@@ -191,6 +191,6 @@ def test_the_fake_holds_the_true_status_width():
 
 def test_the_wire_reports_a_frame_the_script_did_not_expect():
     link = Link(Script())
-    link.read_frame(R.ID, 1)
+    link.diag_read_frame(R.ID, 1)
     with pytest.raises(AssertionError, match="beyond the script"):
         link.script.done()

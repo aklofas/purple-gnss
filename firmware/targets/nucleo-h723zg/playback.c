@@ -37,9 +37,24 @@ static uint32_t rd(uint16_t addr)
     return v;
 }
 
+/* A write that did not go out prints its address and status: a pass with such a line has
+   failed. */
+static void wrn(uint16_t addr, const uint32_t *words, uint32_t n)
+{
+    int status = link_write(addr, words, n, 0);
+
+    if (status != LINK_OK) {
+        console_puts("WRITE_FAILED ");
+        console_hex(addr);
+        console_putc(' ');
+        console_hex((uint32_t)status);
+        console_puts("\n");
+    }
+}
+
 static void wr(uint16_t addr, uint32_t v)
 {
-    link_write1(addr, v);
+    wrn(addr, &v, 1);
 }
 
 static void label(uint32_t k, const char *name)
@@ -73,15 +88,15 @@ static void run_channel(uint32_t k, uint32_t n_sums)
     wr(FPGA_CH(k, FPGA_CH_CODE_LEN), CODE_LEN_CHIPS);      /* first: a length write zeroes the code phase */
     show(k, "CH_CODE_LEN", rd(FPGA_CH(k, FPGA_CH_CODE_LEN)));
     wr(FPGA_CH(k, FPGA_CODE_WR_ADDR), 0);
-    link_write(FPGA_CH(k, FPGA_CODE_WR_DATA), code_words, 16, 0);
+    wrn(FPGA_CH(k, FPGA_CODE_WR_DATA), code_words, 16);
     show(k, "CODE_WR_ADDR", rd(FPGA_CH(k, FPGA_CODE_WR_ADDR)));
-    link_write(FPGA_CH(k, FPGA_CODE_WR_DATA), code_words + 16, 16, 0);
+    wrn(FPGA_CH(k, FPGA_CODE_WR_DATA), code_words + 16, 16);
     wr(FPGA_CH(k, FPGA_CODE_WR_ADDR), FPGA_CODE_WR_DATA_CODE);
-    link_write(FPGA_CH(k, FPGA_CODE_WR_DATA), data_words, sizeof data_words / sizeof data_words[0], 0);
+    wrn(FPGA_CH(k, FPGA_CODE_WR_DATA), data_words, sizeof data_words / sizeof data_words[0]);
     show(k, "CODE_WR_ADDR_DATA", rd(FPGA_CH(k, FPGA_CODE_WR_ADDR)));
 
     wr(FPGA_PB_ADDR(0), 0);
-    link_write(FPGA_PB_DATA(0), sample_words, sizeof sample_words / sizeof sample_words[0], 0);
+    wrn(FPGA_PB_DATA(0), sample_words, sizeof sample_words / sizeof sample_words[0]);
     show(k, "PB_ADDR", rd(FPGA_PB_ADDR(0)));
     wr(FPGA_INPUT_FMT, 0);                         /* input 0: real samples, sign and magnitude */
 

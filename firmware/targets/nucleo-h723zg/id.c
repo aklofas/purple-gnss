@@ -42,6 +42,26 @@ static uint32_t rd(uint16_t addr)
     return v;
 }
 
+/* A write that did not go out prints its address and status: a pass with such a line has
+   failed. */
+static void wrn(uint16_t addr, const uint32_t *words, uint32_t n)
+{
+    int status = link_write(addr, words, n, 0);
+
+    if (status != LINK_OK) {
+        console_puts("WRITE_FAILED ");
+        console_hex(addr);
+        console_putc(' ');
+        console_hex((uint32_t)status);
+        console_puts("\n");
+    }
+}
+
+static void wr(uint16_t addr, uint32_t v)
+{
+    wrn(addr, &v, 1);
+}
+
 int main(void)
 {
     board_init();
@@ -73,7 +93,7 @@ int main(void)
         report("ID again", rd(FPGA_ID), FPGA_ID_VALUE);   /* single word, fixed address */
 
         scratch = 0x00001234u ^ (pass << 8);
-        link_write1(FPGA_PB_ADDR(0), scratch);
+        wr(FPGA_PB_ADDR(0), scratch);
         back = rd(FPGA_PB_ADDR(0));
         report("PB_ADDR ", back, scratch);
         report("LINK_STATUS", link_status(), 0);

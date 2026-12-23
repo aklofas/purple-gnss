@@ -45,9 +45,24 @@ static uint32_t rd(uint16_t addr)
     return v;
 }
 
+/* A write that did not go out prints its address and status: a pass with such a line has
+   failed. */
+static void wrn(uint16_t addr, const uint32_t *words, uint32_t n)
+{
+    int status = link_write(addr, words, n, 0);
+
+    if (status != LINK_OK) {
+        console_puts("WRITE_FAILED ");
+        console_hex(addr);
+        console_putc(' ');
+        console_hex((uint32_t)status);
+        console_puts("\n");
+    }
+}
+
 static void wr(uint16_t addr, uint32_t v)
 {
-    link_write1(addr, v);
+    wrn(addr, &v, 1);
 }
 
 static void label(uint32_t k, const char *name)
@@ -97,10 +112,10 @@ static void load_channel(uint32_t k, const struct setup *s)
     wr(FPGA_CH(k, FPGA_CH_CODE_LEN), s->code_len);         /* first: a length write zeroes the code phase */
     show(k, "CH_CODE_LEN", rd(FPGA_CH(k, FPGA_CH_CODE_LEN)));
     wr(FPGA_CH(k, FPGA_CODE_WR_ADDR), 0);
-    link_write(FPGA_CH(k, FPGA_CODE_WR_DATA), s->code, s->n_code, 0);
+    wrn(FPGA_CH(k, FPGA_CODE_WR_DATA), s->code, s->n_code);
     show(k, "CODE_WR_ADDR", rd(FPGA_CH(k, FPGA_CODE_WR_ADDR)));
     wr(FPGA_CH(k, FPGA_CODE_WR_ADDR), FPGA_CODE_WR_DATA_CODE);
-    link_write(FPGA_CH(k, FPGA_CODE_WR_DATA), s->data, s->n_data, 0);
+    wrn(FPGA_CH(k, FPGA_CODE_WR_DATA), s->data, s->n_data);
     show(k, "CODE_WR_ADDR_DATA", rd(FPGA_CH(k, FPGA_CODE_WR_ADDR)));
 
     wr(FPGA_CH(k, FPGA_CARR_STEP), s->carr_step);
@@ -125,11 +140,11 @@ static void run(uint32_t k_ca, uint32_t k_pilot, uint32_t n_sums)
     wr(FPGA_CTRL, FPGA_CTRL_RESET);                     /* counters and registers; the RAMs keep */
 
     wr(FPGA_PB_ADDR(0), 0);
-    link_write(FPGA_PB_DATA(0), sample_words0, sizeof sample_words0 / sizeof sample_words0[0], 0);
+    wrn(FPGA_PB_DATA(0), sample_words0, sizeof sample_words0 / sizeof sample_words0[0]);
     console_puts("PB_ADDR0 ");
     console_hex(rd(FPGA_PB_ADDR(0)));
     wr(FPGA_PB_ADDR(1), 0);
-    link_write(FPGA_PB_DATA(1), sample_words1, sizeof sample_words1 / sizeof sample_words1[0], 0);
+    wrn(FPGA_PB_DATA(1), sample_words1, sizeof sample_words1 / sizeof sample_words1[0]);
     console_puts("\nPB_ADDR1 ");
     console_hex(rd(FPGA_PB_ADDR(1)));
     console_puts("\n");

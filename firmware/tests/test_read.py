@@ -99,9 +99,9 @@ def test_the_failure_count_covers_every_read_frame():
     assert link.read(R.ID, 1) == (OK, [5]) and link.read_failures() == 3
     # a frame sent once counts as well, and a passed frame counts nothing
     script.reply([1], damage=(1, 4)).hang().reply([6])
-    assert link.read_frame(R.ID, 1)[0] == BAD_CRC and link.read_failures() == 4
-    assert link.read_frame(R.ID, 1)[0] == TIMEOUT and link.read_failures() == 5
-    assert link.read_frame(R.ID, 1) == (OK, [6]) and link.read_failures() == 5
+    assert link.diag_read_frame(R.ID, 1)[0] == BAD_CRC and link.read_failures() == 4
+    assert link.diag_read_frame(R.ID, 1)[0] == TIMEOUT and link.read_failures() == 5
+    assert link.diag_read_frame(R.ID, 1) == (OK, [6]) and link.read_failures() == 5
     script.done()
 
 
