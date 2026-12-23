@@ -6,7 +6,7 @@
 #include "fpga_link.h"
 #include "frame_vectors.h"
 
-#define MAX_DATA (4u * LINK_MAX_WORDS + 3u)
+#define MAX_DATA (4u * FPGA_CMD_MAX_WORDS + 3u)
 struct call { uint8_t head[5]; uint32_t n_bytes; int write; uint8_t data[MAX_DATA]; };
 static struct call calls[32];
 static int n_calls;
@@ -117,16 +117,16 @@ int main(void)
     /* the two CRCs and the header against the reference code */
     assert(link_crc8((const uint8_t *)"123456789", 9) == VEC_CRC8_CHECK);
     assert(link_crc16(0xFFFFu, (const uint8_t *)"123456789", 9) == VEC_CRC16_CHECK);
-    assert(LINK_VERSION_EXPECTED == VEC_VERSION);
+    assert(FPGA_VERSION_ALL == VEC_VERSION);
     link_header(head, 0x81, 0x0101, 256);
     assert(memcmp(head, long_head, 5) == 0 && head[3] == 0);
 
     /* every write vector: the bytes link_write sends are the reference frame */
     for (unsigned v = 0; v < sizeof write_vectors / sizeof write_vectors[0]; v++) {
         const struct vec *x = &write_vectors[v];
-        link_init(fake_xfer, x->cmd & LINK_CMD_QUAD);
+        link_init(fake_xfer, x->cmd & FPGA_CMD_QUAD);
         script(NULL, 0);
-        link_write(x->addr, x->words, x->n, x->cmd & LINK_CMD_INCR);
+        link_write(x->addr, x->words, x->n, x->cmd & FPGA_CMD_INCR);
         assert(n_calls == 1 && calls[0].write && calls[0].n_bytes == x->n_bytes - 5u);
         assert(memcmp(calls[0].head, x->bytes, 5) == 0);
         assert(memcmp(calls[0].data, x->bytes + 5, x->n_bytes - 5u) == 0);
@@ -140,8 +140,8 @@ int main(void)
         int result;
 
         playing = x;
-        link_init(vector_xfer, x->cmd & LINK_CMD_QUAD);
-        result = link_read_frame(x->addr, got, x->n, x->cmd & LINK_CMD_INCR);
+        link_init(vector_xfer, x->cmd & FPGA_CMD_QUAD);
+        result = link_read_frame(x->addr, got, x->n, x->cmd & FPGA_CMD_INCR);
         if (v == VEC_UNDERRUN) {
             assert(result == LINK_BAD_CRC);
         } else {
@@ -199,7 +199,7 @@ int main(void)
     reply_kind[0] = FLIPPED; reply_kind[1] = UNDERRUN;
     assert(link_read(0x0000, w, 2, 1) == LINK_OK);
     assert(n_calls == 3 && link_read_failures() == 2);
-    assert(w[0] == 0x50474E53u && w[1] == LINK_VERSION_EXPECTED);
+    assert(w[0] == 0x50474E53u && w[1] == FPGA_VERSION_ALL);
     script((const uint32_t[]){1}, 1);
     reply_kind[0] = FLIPPED;
     assert(link_read_frame(0x0000, w, 1, 0) == LINK_BAD_CRC && link_read_failures() == 2);
@@ -209,7 +209,7 @@ int main(void)
     script((const uint32_t[]){0x50474E53u, 0x001F0500u}, 2);
     assert(link_read(0x0000, w, 2, 1) == LINK_OK);
     expect_call(0, 0x41, 0x0000, 2, 0);
-    assert(w[0] == 0x50474E53u && w[1] == LINK_VERSION_EXPECTED);
+    assert(w[0] == 0x50474E53u && w[1] == FPGA_VERSION_ALL);
     script((const uint32_t[]){7}, 1);
     assert(link_read(0x0100, w, 1, 0) == LINK_OK);
     expect_call(0, 0x01, 0x0100, 1, 0);
@@ -308,9 +308,9 @@ int main(void)
     assert(n_calls == 0);
 
     /* the CH_CTRL word: enable, the integration restart, the sample input in bits 3:2 */
-    assert(CH_CTRL_WORD(1, 0, 0) == 1u && CH_CTRL_WORD(1, 1, 0) == 5u && CH_CTRL_WORD(0, 1, 1) == 6u);
-    assert(R_PB_ADDR(0) == 0x0100u && R_PB_DATA(0) == 0x0101u);
-    assert(R_PB_ADDR(1) == 0x0110u && R_PB_DATA(1) == 0x0111u);
+    assert(FPGA_CH_CTRL_WORD(1, 0, 0) == 1u && FPGA_CH_CTRL_WORD(1, 1, 0) == 5u && FPGA_CH_CTRL_WORD(0, 1, 1) == 6u);
+    assert(FPGA_PB_ADDR(0) == 0x0100u && FPGA_PB_DATA(0) == 0x0101u);
+    assert(FPGA_PB_ADDR(1) == 0x0110u && FPGA_PB_DATA(1) == 0x0111u);
 
     /* the measurement latch of channel 1, bracketed by MEAS_SEQ; read again when a strobe lands */
     script((const uint32_t[]){9, /* torn */ 1, 2, 3, 4, 5, 6, 10,

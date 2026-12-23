@@ -56,36 +56,36 @@ static void run_channel(uint32_t k, uint32_t n_sums)
     uint32_t n = 0, dropped = 0, polls = 0, pending, status = 0, last = 0;
     uint32_t failures = link_read_failures();
 
-    wr(R_CTRL, CTRL_RESET);                     /* counters and registers; the RAMs keep */
+    wr(FPGA_CTRL, FPGA_CTRL_RESET);                     /* counters and registers; the RAMs keep */
 
-    wr(CH(k, C_CODE_LEN), CODE_LEN_CHIPS);      /* first: a length write zeroes the code phase */
-    show(k, "CH_CODE_LEN", rd(CH(k, C_CODE_LEN)));
-    wr(CH(k, C_CODE_WR_ADDR), 0);
-    link_write(CH(k, C_CODE_WR_DATA), code_words, 16, 0);
-    show(k, "CODE_WR_ADDR", rd(CH(k, C_CODE_WR_ADDR)));
-    link_write(CH(k, C_CODE_WR_DATA), code_words + 16, 16, 0);
-    wr(CH(k, C_CODE_WR_ADDR), CODE_WR_DATA_CODE);
-    link_write(CH(k, C_CODE_WR_DATA), data_words, sizeof data_words / sizeof data_words[0], 0);
-    show(k, "CODE_WR_ADDR_DATA", rd(CH(k, C_CODE_WR_ADDR)));
+    wr(FPGA_CH(k, FPGA_CH_CODE_LEN), CODE_LEN_CHIPS);      /* first: a length write zeroes the code phase */
+    show(k, "CH_CODE_LEN", rd(FPGA_CH(k, FPGA_CH_CODE_LEN)));
+    wr(FPGA_CH(k, FPGA_CODE_WR_ADDR), 0);
+    link_write(FPGA_CH(k, FPGA_CODE_WR_DATA), code_words, 16, 0);
+    show(k, "CODE_WR_ADDR", rd(FPGA_CH(k, FPGA_CODE_WR_ADDR)));
+    link_write(FPGA_CH(k, FPGA_CODE_WR_DATA), code_words + 16, 16, 0);
+    wr(FPGA_CH(k, FPGA_CODE_WR_ADDR), FPGA_CODE_WR_DATA_CODE);
+    link_write(FPGA_CH(k, FPGA_CODE_WR_DATA), data_words, sizeof data_words / sizeof data_words[0], 0);
+    show(k, "CODE_WR_ADDR_DATA", rd(FPGA_CH(k, FPGA_CODE_WR_ADDR)));
 
-    wr(R_PB_ADDR(0), 0);
-    link_write(R_PB_DATA(0), sample_words, sizeof sample_words / sizeof sample_words[0], 0);
-    show(k, "PB_ADDR", rd(R_PB_ADDR(0)));
-    wr(R_INPUT_FMT, 0);                         /* input 0: real samples, sign and magnitude */
+    wr(FPGA_PB_ADDR(0), 0);
+    link_write(FPGA_PB_DATA(0), sample_words, sizeof sample_words / sizeof sample_words[0], 0);
+    show(k, "PB_ADDR", rd(FPGA_PB_ADDR(0)));
+    wr(FPGA_INPUT_FMT, 0);                         /* input 0: real samples, sign and magnitude */
 
-    wr(CH(k, C_CARR_STEP), CARR_STEP_WORD);
-    wr(CH(k, C_CODE_STEP), CODE_STEP_WORD);
-    wr(CH(k, C_CARR_PHASE), 0);
-    wr(CH(k, C_CODE_PHASE_FRAC), CODE_FRAC_WORD);
-    wr(CH(k, C_CODE_CHIP), CODE_CHIP_WORD);
-    wr(CH(k, C_CTRL), CH_CTRL_WORD(1, 0, 0));   /* enabled, on input 0 */
-    wr(R_CTRL, CTRL_ENABLE | CTRL_SOURCE_PLAYBACK);
-    wr(R_PLAYBACK_LEN, N_SAMPLES);
-    wr(R_PLAYBACK_CTRL, 1);                     /* playback runs from this write */
+    wr(FPGA_CH(k, FPGA_CARR_STEP), CARR_STEP_WORD);
+    wr(FPGA_CH(k, FPGA_CODE_STEP), CODE_STEP_WORD);
+    wr(FPGA_CH(k, FPGA_CARR_PHASE), 0);
+    wr(FPGA_CH(k, FPGA_CODE_PHASE_FRAC), CODE_FRAC_WORD);
+    wr(FPGA_CH(k, FPGA_CODE_CHIP), CODE_CHIP_WORD);
+    wr(FPGA_CH(k, FPGA_CH_CTRL), FPGA_CH_CTRL_WORD(1, 0, 0));   /* enabled, on input 0 */
+    wr(FPGA_CTRL, FPGA_CTRL_ENABLE | FPGA_CTRL_SOURCE_PLAYBACK);
+    wr(FPGA_PLAYBACK_LEN, N_SAMPLES);
+    wr(FPGA_PLAYBACK_CTRL, 1);                     /* playback runs from this write */
 
     /* Nothing is printed until playback is done: a console line outlasts many dumps. */
     for (;;) {
-        pending = rd(R_DUMP_PENDING);
+        pending = rd(FPGA_DUMP_PENDING);
         if (pending & (1u << k)) {
             /* a torn read, or a dump that landed after the burst, leaves the bit set: the
                next round reads again */
@@ -104,8 +104,8 @@ static void run_channel(uint32_t k, uint32_t n_sums)
                 }
             }
         }
-        status = rd(R_STATUS);
-        if ((status & STATUS_PB_DONE) && !pending && !rd(R_DUMP_PENDING)) {
+        status = rd(FPGA_STATUS);
+        if ((status & FPGA_STATUS_PB_DONE) && !pending && !rd(FPGA_DUMP_PENDING)) {
             break;
         }
         if (++polls == MAX_POLLS) {
@@ -126,8 +126,8 @@ static void run_channel(uint32_t k, uint32_t n_sums)
         puts_("\n");
     }
     show(k, "DUMPS_DROPPED", dropped);
-    show(k, "DUMP_MISSED", rd(CH(k, C_DUMP_MISSED)));
-    show(k, "SAMPLE_CNT_LO", rd(R_SAMPLE_CNT_LO));
+    show(k, "DUMP_MISSED", rd(FPGA_CH(k, FPGA_DUMP_MISSED)));
+    show(k, "SAMPLE_CNT_LO", rd(FPGA_SAMPLE_CNT_LO));
     show(k, "STATUS", status);
     show(k, "POLLS", polls);
     show(k, "LINK_STATUS", link_status());
@@ -152,25 +152,25 @@ int main(void)
         puthex(pass++);
         puts_("\n");
         link_options("nucleo-evn-playback");
-        id = rd(R_ID);
-        version = rd(R_VERSION);
+        id = rd(FPGA_ID);
+        version = rd(FPGA_VERSION);
         puts_("ID ");
         puthex(id);
         puts_("\nVERSION ");
         puthex(version);
         puts_("\n");
-        if (id == LINK_ID_EXPECTED && version == LINK_VERSION_EXPECTED) {
-            n_channels = rd(R_N_CHANNELS);
+        if (id == FPGA_ID_VALUE && version == FPGA_VERSION_ALL) {
+            n_channels = rd(FPGA_N_CHANNELS);
             puts_("N_CHANNELS ");
             puthex(n_channels);
             puts_("\n");
-            n_sums = rd(R_N_SUMS);   /* 8, or 6 from an image built ca */
+            n_sums = rd(FPGA_N_SUMS);   /* 8, or 6 from an image built ca */
             puts_("N_SUMS ");
             puthex(n_sums);
             puts_("\nCODE_LEN_MAX ");
-            puthex(rd(R_CODE_LEN_MAX));
+            puthex(rd(FPGA_CODE_LEN_MAX));
             puts_("\nBUILD_ID ");
-            puthex(rd(R_BUILD_ID));
+            puthex(rd(FPGA_BUILD_ID));
             puts_("\n");
             if (n_channels < 1u || n_channels > 32u) {
                 /* 0 is also what a read gives that failed on every try */

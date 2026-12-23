@@ -108,6 +108,10 @@ $(call objects,$(TARGET)/playback.c): $(BUILD)/data.h
 $(call objects,$(TARGET)/playback_l5.c): $(BUILD)/data_$(PILOT).h
 data: $(BUILD)/data.h $(BUILD)/data_$(PILOT).h
 
+# The register header is committed; this writes it again from the model's map.
+regs:
+	$(PYTHON) tools/gen_regmap.py
+
 # Host test of the register layer, which touches no hardware: it is held to frames written
 # from the model's reference code. The second target runs it under the address and
 # undefined-behavior sanitizers, where an out-of-bounds access stops the run.
@@ -139,5 +143,5 @@ clean:
 
 -include $(wildcard $(BUILD)/obj/*.d)
 
-.PHONY: all paths third-party-check data vectors test test-sanitize clean \
+.PHONY: all paths third-party-check data vectors regs test test-sanitize clean \
         flash-id flash-playback flash-playback-l5 flash-corrupt

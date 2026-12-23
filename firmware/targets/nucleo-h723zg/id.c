@@ -42,15 +42,15 @@ int main(void)
         puthex(pass++);
         puts_("\n");
 
-        (void)link_read(R_ID, idver, 2, 1);     /* one burst: ID then VERSION */
-        report("ID      ", idver[0], LINK_ID_EXPECTED);
-        report("VERSION ", idver[1], LINK_VERSION_EXPECTED);
+        (void)link_read(FPGA_ID, idver, 2, 1);     /* one burst: ID then VERSION */
+        report("ID      ", idver[0], FPGA_ID_VALUE);
+        report("VERSION ", idver[1], FPGA_VERSION_ALL);
 
-        report("ID again", link_read1(R_ID), LINK_ID_EXPECTED);   /* single word, fixed address */
+        report("ID again", link_read1(FPGA_ID), FPGA_ID_VALUE);   /* single word, fixed address */
 
         scratch = 0x00001234u ^ (pass << 8);
-        link_write1(R_PB_ADDR(0), scratch);
-        back = link_read1(R_PB_ADDR(0));
+        link_write1(FPGA_PB_ADDR(0), scratch);
+        back = link_read1(FPGA_PB_ADDR(0));
         report("PB_ADDR ", back, scratch);
         report("LINK_STATUS", link_status(), 0);
         report("LINK_STATUS2", link_status2(), 0);

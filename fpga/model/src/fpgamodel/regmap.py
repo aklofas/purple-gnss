@@ -42,6 +42,9 @@ MEAS_SEQ = 0x0E  # measurement strobes since reset: read before and after the ME
 # 15:0 frames rejected by their header, 23:16 request overruns (a write word or a header
 # refused, a read's header included), 31:24 read underruns
 LINK_STATUS = 0x0F
+LINK_STATUS_REJECTED_MASK = 0xFFFF
+LINK_STATUS_OVERRUN_SHIFT = 16
+LINK_STATUS_UNDERRUN_SHIFT = 24
 # what the build is
 CODE_LEN_MAX = 0x10  # chips of code memory per code: the largest CH_CODE_LEN
 N_SUMS = 0x11  # correlator sums per dump: 6, or 8 in a build with the data code
@@ -53,6 +56,7 @@ N_INPUTS = 0x14  # sample inputs: 2
 # bit i set: input i carries complex samples of one bit per part; clear: real sign and magnitude
 INPUT_FMT = 0x15
 LINK_STATUS2 = 0x16  # 15:0 write frames whose header was taken and whose last word did not land
+LINK_STATUS2_LOST_MASK = 0xFFFF
 # DUMP_ACK + k, write-only: clears slot k's pending bit if the word is the count of the dump in
 # its holding registers; a dump that arrives on the clock of the write stays pending
 DUMP_ACK = 0x40
@@ -107,12 +111,15 @@ IPD = 0x16  # the data code's prompt sums, in a build with N_SUMS = 8
 QPD = 0x17
 DUMP_BLOCK_END = 0x2F  # every offset after the build's last sum up to here reads DUMP_TAIL
 DUMP_BURST = DUMP_HEAD  # an auto-increment read from here: DUMP_HEAD, the sums, DUMP_TAIL
+DUMP_TAIL_SLOT_SHIFT = 24  # DUMP_TAIL: the slot's number from this bit up, the count's low half
 MEAS_CODE_PHASE_FRAC = 0x30
 MEAS_CODE_CHIP = 0x31
 MEAS_CARR_PHASE = 0x32
 MEAS_DUMP_CNT = 0x33
 MEAS_SAMPLE_LO = 0x34
 MEAS_SAMPLE_HI = 0x35
+MEAS_BURST = MEAS_CODE_PHASE_FRAC  # an auto-increment read from here: the six latched words
+MEAS_BURST_WORDS = 6
 CH_CODE_LEN = 0x36  # chips per code period, CH_CODE_LEN_MIN to CODE_LEN_MAX; only while disabled
 CH_CODE_LEN_MIN = 4
 CODE_WR_DATA_CODE = 0x200  # the CODE_WR_ADDR bit that selects the data code's memory
@@ -169,7 +176,7 @@ def dump_tail(n_sums: int) -> int:
 def dump_tail_word(k: int, dump_cnt: int) -> int:
     """The DUMP_TAIL word of slot k at a dump count: the slot's number in bits 31:24, zero
     in bits 23:16, the count's low half."""
-    return (k << 24) | (dump_cnt & 0xFFFF)
+    return (k << DUMP_TAIL_SLOT_SHIFT) | (dump_cnt & 0xFFFF)
 
 
 def dump_burst_words(n_sums: int) -> int:
@@ -192,3 +199,10 @@ CMD_READ = CMD_SIGNATURE
 CMD_WRITE = 0x80 | CMD_SIGNATURE
 CMD_INCR = 0x40
 CMD_QUAD = 0x20
+# the three flag bits under one kind of name: CMD_WRITE is a write's whole command byte, the
+# flag is bit 7 alone
+CMD_WRITE_FLAG = 0x80
+CMD_INCR_FLAG = CMD_INCR
+CMD_QUAD_FLAG = CMD_QUAD
+CMD_DUMMY_CLOCKS = 8  # SCK cycles between a read's header and its first data bit
+CMD_MAX_WORDS = 256  # words of one frame; the header's count byte is the number modulo 256
