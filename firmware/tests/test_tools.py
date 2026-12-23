@@ -3,6 +3,7 @@ passes, and the ways a console must not pass."""
 
 import sys
 
+import numpy as np
 import pytest
 from conftest import FIRMWARE
 
@@ -10,7 +11,10 @@ sys.path.insert(0, str(FIRMWARE / "tools"))
 
 import check
 import check_l5
+import check_service
 import console
+import gen_service
+import schedule
 
 BUILD_ID = 0x1B859A70
 ROW = (1, 2, 0, 1, 0)  # QUAD PRESCALER SSHIFT IOSPEED HEADER_ALT
@@ -281,3 +285,392 @@ def test_an_identity_console_without_a_session_fails():
 
 def test_an_identity_console_without_a_whole_pass_fails():
     assert not console.judge("\n".join(id_console(passes=0)), 3.0)
+
+
+# ---- the service program: its schedule, its data and its checker ----
+
+M32 = 0xFFFFFFFF
+# slot, count, carr0, code0 -> the mix and the pair, computed once with wrapping arithmetic
+SCHEDULE_VECTORS = [
+    ((0, 1, 0x28313131, 0x1BF08EB0), 0xC93C1E04, (0x2832B231, 0x1BF0958B)),
+    ((3, 60000, 0x00CB2957, 0x175F0D7A), 0x54EFECC6, (0x00CC5AD7, 0x175F18CC)),
+    ((9, 0xFFFFFFFF, 0xFFFFF000, 0x6A7B0000), 0xC474013E, (0xFFFE3F80, 0x6A7AE580)),
+]
+
+
+def test_the_schedule_is_32_bit_arithmetic():
+    for (slot, count, carr0, code0), h, pair in SCHEDULE_VECTORS:
+        assert schedule.mix(slot, count) == h
+        assert schedule.step_pair(slot, count, carr0, code0) == pair
+
+
+def test_no_scheduled_step_leaves_its_high_word():
+    travel = 0
+    for period in (11_000, 15_000, 37_500, 75_000, 150_000):
+        for s in schedule.slots(period, 5, 5):
+            low, hi = s.code0 & M32, s.code0 >> 32
+            unit = low >> 24
+            nominal = schedule.period_samples(s.code_len, s.code0)
+            # the whole samples of a period that the rounded step makes a hair shorter
+            assert 0 <= period * (1_000_000 + 40 * s.k) - nominal * 1_000_000 <= 1_000_000
+            for count in range(1, 10_001):
+                h = schedule.mix(s.k, count)
+                code = low + (((h >> 12) & 0xFF) - 0x80) * unit  # no wrap
+                assert 0 <= code <= M32
+                assert s.pair(count) == (schedule.step_pair(s.k, count, s.carr0, low)[0], hi << 32 | code)
+            # the period moves by the code step's travel, 7.6 parts per million at most
+            ends = [schedule.period_samples(s.code_len, hi << 32 | low + d * unit) for d in (-128, 127)]
+            travel = max(travel, ends[0] - ends[1])
+            assert s.code0 < 1 << 34
+    assert travel <= 3  # samples, at the longest period: far inside the in-time margin of 12
+
+
+def test_a_slot_has_its_kind_s_code_and_input():
+    slots = schedule.slots(37_500, 5, 5)
+    assert [s.k for s in slots] == list(range(10))
+    assert [(s.code_len, s.input, len(s.code), len(s.data)) for s in slots] == [(1023, 0, 32, 32)] * 5 + [(10230, 1, 320, 320)] * 5
+    assert len({s.code for s in slots}) == 10 and len({(s.carr0, s.carr_phase) for s in slots}) == 10
+    assert all(s.code_chip < 4 * s.code_len for s in slots)
+    assert schedule.slots(37_500, 5, 5) == slots
+    # a shorter code is the head of the same code
+    short = schedule.slots(4000, 2, 2, short_len=64, long_len=128)
+    assert [(s.code_len, s.input, len(s.code), len(s.data)) for s in short] == [(64, 0, 2, 2)] * 2 + [(128, 1, 4, 4)] * 2
+    assert short[0].code == slots[0].code[:2]
+
+
+def test_a_period_under_the_long_codes_floor_is_refused():
+    schedule.slots(11_000, 5, 5)
+    with pytest.raises(ValueError, match="11000"):
+        schedule.slots(10_999, 5, 5)
+    schedule.slots(10_999, 5, 0)  # the short code alone has its own floor
+    with pytest.raises(ValueError, match="1100"):
+        schedule.slots(1099, 5, 0)
+    with pytest.raises(ValueError, match="slots"):
+        schedule.slots(37_500, 20, 13)
+    # four samples a chip of the long code: slot 8's step is 0xFFFFDB00, at the top of its
+    # low word, and the schedule would carry into the high one
+    with pytest.raises(ValueError, match="slot 8's code step would leave its low word"):
+        schedule.slots(40_907, 5, 5)
+    schedule.slots(40_907, 5, 3)
+
+
+def test_the_generator_writes_the_slots_the_checker_reads(tmp_path, monkeypatch):
+    monkeypatch.setattr(gen_service, "BUILD", tmp_path)
+    gen_service.main(["4000", "--short", "2", "--long", "2", "--short-len", "64", "--long-len", "128"])
+    slots = schedule.slots(4000, 2, 2, short_len=64, long_len=128)
+    assert check_service.read_slots(tmp_path / "service_slots.json") == (4000, slots)
+    header = (tmp_path / "service_data.h").read_text()
+    assert "#define SERVICE_PERIOD_SAMPLES 4000u" in header and "#define SERVICE_N_SLOTS 4" in header
+    assert "#define SERVICE_CODE_LEN_MAX 128u" in header
+    s = slots[3]
+    row = (
+        f"{{.input = 1u, .code_len = 128u, .code = service_code_3, .data_code = service_data_3, "
+        f".code_step_hi = 0x{s.code0 >> 32:08X}u, .carr_step = 0x{s.carr0:08X}u, "
+        f".code_step = 0x{s.code0 & M32:08X}u, .carr_phase = 0x{s.carr_phase:08X}u, "
+        f".code_frac = 0x{s.code_frac:08X}u, .code_chip = 0x{s.code_chip:08X}u, .integ = 1u}},"
+    )
+    assert row in header
+    assert "static const uint32_t service_code_3[4] = {\n    " + ", ".join(f"0x{w:08X}u" for w in s.code) in header
+
+
+SROW = (1, 7, 0, 1, 0, 1, 0, 1)  # QUAD PRESCALER SSHIFT IOSPEED HEADER_ALT CLOCK MOVER KERNEL
+SPERIOD = 2000
+SSLOTS = schedule.slots(SPERIOD, 2, 2, short_len=64, long_len=128)
+PER_SEC = 10  # dumps of every slot in a "second" of the made-up console
+STARTS = [1000 + 777 * k for k in range(4)]  # CH_START_SAMPLE of each slot
+STREAMS = [check_service.model_stream(s, 60) for s in SSLOTS]
+
+
+def service_row(**changes) -> check_service.Row:
+    row = {"options": SROW, "seconds": 3, "set_read": 0, "bulk": 0, "standin": 1,
+           "build_id": BUILD_ID, "channels": 10}  # fmt: skip
+    return check_service.Row(**(row | changes))
+
+
+def s_line(sec: int, k: int, count: int | None = None, crc: int | None = None, gaps: int = 0, marks: int = 0) -> str:
+    count = sec * PER_SEC if count is None else count
+    crc = STREAMS[k][count - 1] if crc is None else crc
+    return " ".join(["S", *map(word, (sec, k, count, crc, gaps, marks))])
+
+
+def t_line(sec: int, over: int = 0) -> str:
+    return (f"T {word(sec)} lat {word(310)} {word(420)} {word(900)} {word(1200)} pass {word(1500)} "
+            f"link {word(412)} busy {word(398)} standin {word(5200)} over {word(over)} tpms {word(260_000)}")  # fmt: skip
+
+
+def l_line(sec: int, status: int = 0, status2: int = 0, read_failures: int = 0, repeats: int = 0) -> str:
+    return " ".join(["L", *map(word, (sec, status, status2, read_failures, repeats, 0, 0, 30, 0, 0x8000_0000))])
+
+
+def q_line(sec: int, done: int = 0, failed: int = 0, moved: int = 0) -> str:
+    return " ".join(["Q", *map(word, (sec, done, failed, moved))])
+
+
+def m_line(sec: int, seq: int, k: int, sample: int, latch=None) -> str:
+    latch = latch or check_service.model_latches(SSLOTS[k], STARTS[k], [sample])[0]
+    return " ".join(["M", *map(word, (sec, seq, k, *latch, sample & M32, sample >> 32))])
+
+
+def service_console(seconds: int = 3, set_read: int = 0) -> list[str]:
+    """The console of a run that holds: PER_SEC dumps of every slot in each second and, with
+    the set read, one set a second."""
+    shape = (SPERIOD, seconds, set_read, 0, 1, 4, BUILD_ID, 10)
+    lines = [
+        check_service.options_line(SROW),
+        "SERVICE " +        " ".join(f"{name} {word(v)}" for name, v in zip(check_service.FORMS["SERVICE"][::2], shape, strict=True)),
+        *(" ".join(["C", *map(word, (s.k, STARTS[s.k], 0, s.code_len, s.input))]) for s in SSLOTS),
+    ]
+    for sec in range(1, seconds + 1):
+        lines += [s_line(sec, s.k) for s in SSLOTS]
+        if set_read:
+            sample = 3000 + sec * PER_SEC * SPERIOD - 4321
+            lines += [m_line(sec, sec, s.k, sample) for s in SSLOTS]
+        lines += [t_line(sec), l_line(sec), q_line(sec, done=sec * set_read)]
+    return [*lines, f"END {word(seconds)}"]
+
+
+def judge_service(lines: list[str], **row) -> check_service.Verdict:
+    return check_service.judge("\n".join(lines) + "\n", SPERIOD, SSLOTS, service_row(**row), jobs=1)
+
+
+def test_a_made_up_console_of_the_model_holds():
+    v = judge_service(service_console())
+    assert (v.holds, v.unmarked_mismatch, v.no_verdict, v.reasons, v.status) == (True, False, False, [], 0)
+    # the flash tool's lines before the run and its color codes do not matter, nor what
+    # comes after the run's end
+    lines = ["Flash written and verified!", "\x1b[32m" + service_console()[0], *service_console()[1:], "garbage"]
+    assert judge_service(lines).status == 0
+    assert judge_service(lines).line() == "HOLDS"
+
+
+def test_the_model_s_streams_come_from_ten_processes_too():
+    text = "\n".join(service_console()) + "\n"
+    assert check_service.judge(text, SPERIOD, SSLOTS, service_row()).status == 0
+
+
+def test_a_wrong_crc_without_a_mark_is_an_unmarked_mismatch():
+    good = service_console()
+    for sec, k in ((1, 0), (2, 3), (3, 1)):
+        v = judge_service(replaced(good, s_line(sec, k), s_line(sec, k, crc=STREAMS[k][sec * PER_SEC - 1] ^ 1)))
+        assert (v.holds, v.unmarked_mismatch, v.status) == (False, True, 2)
+        assert v.reasons == [f"slot {k}: the CRC through dump {sec * PER_SEC} is not the model's, and no mark came before"]
+        assert v.line() == "UNMARKED MISMATCH " + v.reasons[0]
+    # the model's CRC of another count is wrong as well
+    v = judge_service(replaced(good, s_line(2, 2), s_line(2, 2, count=21, crc=STREAMS[2][19])))
+    assert v.unmarked_mismatch
+
+
+def marked(lines: list[str], k: int, at: int, crc: int | None = None) -> list[str]:
+    """The console with slot k marked at count `at`: its K line, and from there on S lines
+    with a mark and a CRC the model does not have."""
+    out = []
+    for line in lines:
+        f = line.split()
+        if f[0] == "S" and int(f[2], 16) == k and (count := int(f[3], 16)) >= at:
+            if count - PER_SEC < at:
+                out.append("K " + " ".join(map(word, (k, at, STREAMS[k][at - 1] if crc is None else crc))))
+            out.append(s_line(int(f[1], 16), k, crc=None if count == at else 0xDEADBEEF, marks=1))
+        else:
+            out.append(line)
+    return out
+
+
+def test_a_marked_slot_is_compared_up_to_its_mark():
+    v = judge_service(marked(service_console(), 1, 14))
+    assert (v.holds, v.unmarked_mismatch, v.no_verdict, v.status) == (False, False, False, 1)
+    assert v.reasons == ["slot 1: marked at dump 14"]
+    assert v.line() == "DOES NOT HOLD slot 1: marked at dump 14"
+    # a mark at the very count a second ends with: that second's line is still compared
+    assert judge_service(marked(service_console(), 2, 20)).status == 1
+    bad = replaced(marked(service_console(), 2, 20), s_line(2, 2, marks=1), s_line(2, 2, crc=5, marks=1))
+    assert judge_service(bad).unmarked_mismatch
+    # the CRC through the mark must be the model's
+    v = judge_service(marked(service_console(), 1, 14, crc=STREAMS[1][13] ^ 0x100))
+    assert (v.unmarked_mismatch, v.status) == (True, 2)
+    # and so must every line before the mark
+    before = replaced(marked(service_console(), 1, 14), s_line(1, 1), s_line(1, 1, crc=7))
+    assert judge_service(before).unmarked_mismatch
+    # a verdict comes after its dump: a line may show a later count and no mark yet
+    late = marked(service_console(), 3, 9)
+    late = replaced(late, s_line(1, 3, crc=0xDEADBEEF, marks=1), s_line(1, 3, crc=0xDEADBEEF))
+    assert judge_service(late).status == 1
+
+
+def test_a_gap_a_mark_an_overload_or_a_moved_counter_does_not_hold():
+    good = service_console()
+    cases = {
+        "second 2: 1 overloads": replaced(good, t_line(2), t_line(2, over=1)),
+        "second 3: LINK_STATUS 0x00000001": replaced(good, l_line(3), l_line(3, status=1)),
+        "second 1: LINK_STATUS2 0x00000002": replaced(good, l_line(1), l_line(1, status2=2, repeats=2)),
+        "second 2: 3 read frames failed their check": replaced(good, l_line(2), l_line(2, read_failures=3)),
+        "second 3: 1 requests failed": replaced(good, q_line(3), q_line(3, done=4, failed=1)),
+        "second 3: 2 requests met a moved counter": replaced(good, q_line(3), q_line(3, moved=2)),
+    }
+    for reason, lines in cases.items():
+        v = judge_service(lines)
+        assert (v.holds, v.unmarked_mismatch, v.no_verdict, v.status) == (False, False, False, 1), reason
+        assert v.reasons == [reason]
+    # a gap: the slot is marked at the last dump before it, and the lines after count it
+    lines = marked(good, 0, 23)
+    lines = replaced(lines, s_line(3, 0, crc=0xDEADBEEF, marks=1), s_line(3, 0, crc=0xDEADBEEF, gaps=2, marks=1))
+    v = judge_service(lines)
+    assert v.status == 1 and v.reasons == ["slot 0: marked at dump 23", "slot 0: 2 dumps lost"]
+
+
+def test_a_torn_or_missing_line_is_no_verdict():
+    good = service_console()
+    torn = {
+        "a short line": replaced(good, s_line(2, 1), s_line(2, 1)[:-13]),
+        "a field cut short": replaced(good, s_line(2, 1), s_line(2, 1)[:-3]),
+        "a field with a character too many": replaced(good, s_line(2, 1), s_line(2, 1) + "0"),
+        "a field in small letters": replaced(good, l_line(2), l_line(2).replace("0x80000000", "0x8000000a")),
+        "a field that is no number": replaced(good, t_line(1), t_line(1).replace("0x", "0y", 1)),
+        "two lines run together": replaced(good, l_line(2), l_line(2) + q_line(2)),
+        "a slot's line missing": replaced(good, s_line(3, 2), None),
+        "a slot's line twice": replaced(good, s_line(3, 2), s_line(3, 2) + "\n" + s_line(3, 2)),
+        "the time line missing": replaced(good, t_line(2), None),
+        "the counters' line missing": replaced(good, l_line(3), None),
+        "the requests' line missing": replaced(good, q_line(1), None),
+        "a second missing": [x for x in good if x.split()[1] != word(2) or x[0] not in "STLQ"],
+        "the end missing": good[:-1],
+        "the end of another second": [*good[:-1], f"END {word(2)}"],
+        "no run at all": ["pass 0x00000001", "end pass"],
+        "the run's first line missing": good[1:],
+        "the slots' line missing": replaced(good, good[1], None),
+        "a slot's start missing": replaced(good, good[3], None),
+        "a line of another program": [*good[:5], "ch 0 SLOT 0x00000000", *good[5:]],
+        "a refusal": [*good[:2], "REFUSED N_CHANNELS 0x00000001", f"END {word(0)}"],
+        "a count that went back": replaced(good, s_line(3, 0), s_line(3, 0, count=15)),
+        "a mark without its line": replaced(good, s_line(3, 0), s_line(3, 0, marks=1)),
+        "a mark counted before its dump": replaced(marked(good, 1, 25), s_line(2, 1), s_line(2, 1, marks=1)),
+        "a gap without a mark": replaced(good, s_line(3, 0), s_line(3, 0, gaps=1)),
+        "two marks' lines for one slot": [*marked(good, 1, 14)[:-1], f"K {word(1)} {word(15)} {word(0)}", good[-1]],
+        "a latch where no set read was asked for": [*good[:-1], m_line(3, 1, 0, 50_000), good[-1]],
+    }
+    for name, lines in torn.items():
+        v = judge_service(lines)
+        assert (v.holds, v.unmarked_mismatch, v.no_verdict, v.status) == (False, False, True, 2), name
+        assert len(v.reasons) == 1 and v.line().startswith("NO VERDICT "), name
+
+
+def brute_latches(s, n_samples: int) -> list[tuple]:
+    """The channel's state after each of 0 to n_samples samples of the constant input, a
+    sample at a time."""
+    from fpgamodel.channel import Channel
+
+    ch = Channel(np.array(s.code, dtype=np.uint64), code_len=s.code_len, data_bits=np.array(s.data, dtype=np.uint64))
+    ch.sample_iq = bool(s.input)
+    ch.set_steps(s.carr0, s.code0)
+    ch.set_phase(s.carr_phase, s.code_frac, s.code_chip)
+    ch.enabled = True
+    out = []
+    for _ in range(n_samples + 1):
+        m = ch.measurement()
+        out.append((m.code_frac, m.chip_q, m.carr_phase, m.epoch))
+        d = ch.step(0)
+        if d is not None:
+            ch.set_steps(*s.pair(d.epoch))
+    return out
+
+
+def test_latches_are_compared_at_meas_sample_less_the_start_sample():
+    s = SSLOTS[2]
+    brute = brute_latches(s, 9001)
+    samples = [STARTS[2], STARTS[2] + 1, STARTS[2] + 4567, STARTS[2] + 9000, STARTS[2] + 9001]
+    got = check_service.model_latches(s, STARTS[2], samples)
+    assert got == [brute[n - STARTS[2]] for n in samples]
+    assert got[0] == (s.code_frac, s.code_chip, s.carr_phase, 0) and got[3][3] >= 4
+    # a latch at the very sample that completes a dump, and the one before
+    ends = [n for n in range(1, 9001) if brute[n][3] != brute[n - 1][3]]
+    assert len(ends) >= 4
+    assert check_service.model_latches(s, 0, ends) == [brute[n] for n in ends]
+    assert check_service.model_latches(s, 0, [n - 1 for n in ends]) == [brute[n - 1] for n in ends]
+
+    good = service_console(set_read=1)
+    assert judge_service(good, set_read=1).status == 0
+    # the latch of the model at MEAS_SAMPLE itself is not the slot's
+    sample = 3000 + 2 * PER_SEC * SPERIOD - 4321
+    wrong = check_service.model_latches(SSLOTS[1], 0, [sample])[0]
+    v = judge_service(replaced(good, m_line(2, 2, 1, sample), m_line(2, 2, 1, sample, latch=wrong)), set_read=1)
+    assert (v.unmarked_mismatch, v.status) == (True, 2)
+    assert v.reasons == ["slot 1: the latch of set 2 is not the model's, and no mark came before"]
+    for i in range(4):  # each of the four latch words is compared
+        latch = list(check_service.model_latches(SSLOTS[1], STARTS[1], [sample])[0])
+        latch[i] ^= 1
+        lines = replaced(good, m_line(2, 2, 1, sample), m_line(2, 2, 1, sample, latch=latch))
+        assert judge_service(lines, set_read=1).unmarked_mismatch, i
+    # after its mark a slot's latches are not compared
+    lines = marked(good, 1, 14)
+    lines = replaced(lines, m_line(2, 2, 1, sample), m_line(2, 2, 1, sample, latch=wrong))
+    assert judge_service(lines, set_read=1).status == 1
+    # a set read that was asked for and never came
+    v = judge_service(service_console(), set_read=1)
+    assert v.no_verdict
+    v = judge_service([x for x in good if x[0] != "M"], set_read=1)
+    assert v.status == 1 and v.reasons == ["no measurement set was read"]
+
+
+def test_the_options_line_must_be_the_row_asked_for():
+    good = service_console()
+    assert check_service.options_line(SROW) == (
+        "OPTIONS nucleo-evn-service QUAD 0x00000001 PRESCALER 0x00000007 SSHIFT 0x00000000 "
+        "IOSPEED 0x00000001 HEADER_ALT 0x00000000 CLOCK 0x00000001 MOVER 0x00000000 KERNEL 0x00000001"
+    )
+    for i in range(len(SROW)):
+        other = tuple(v ^ (j == i) for j, v in enumerate(SROW))
+        v = judge_service(good, options=other)
+        assert v.no_verdict and "OPTIONS" in v.reasons[0], i
+    for change in ({"seconds": 4}, {"set_read": 1}, {"bulk": 1}, {"standin": 0}, {"build_id": 5}, {"channels": 4}):
+        assert judge_service(good, **change).no_verdict, change
+    # what the row does not name is not asked for
+    assert judge_service(good, seconds=None, build_id=None, channels=None).status == 0
+    # the slots the console names are the generator's
+    lines = replaced(good, good[1], good[1].replace(f"period {word(SPERIOD)}", f"period {word(SPERIOD + 1)}"))
+    assert judge_service(lines).no_verdict
+    lines = replaced(good, good[2], good[2].replace(word(64), word(65)))
+    assert judge_service(lines).no_verdict
+
+
+def test_a_cached_stream_is_the_model_s(tmp_path):
+    s = SSLOTS[3]
+    assert check_service.model_stream(s, 25, cache=tmp_path) == STREAMS[3][:25]
+    files = list(tmp_path.iterdir())
+    assert len(files) == 1
+    assert check_service.model_stream(s, 10, cache=tmp_path) == STREAMS[3][:10]
+    assert check_service.model_stream(s, 40, cache=tmp_path) == STREAMS[3][:40]  # longer: replayed
+    assert list(tmp_path.iterdir()) == files
+    assert check_service.model_stream(SSLOTS[2], 5, cache=tmp_path) == STREAMS[2][:5]
+    assert len(list(tmp_path.iterdir())) == 2
+    # the stream is the CRC of the count and the eight sums, high byte first
+    import struct
+    import zlib
+
+    from fpgamodel.channel import Channel
+
+    ch = Channel(np.array(s.code, dtype=np.uint64), code_len=s.code_len, data_bits=np.array(s.data, dtype=np.uint64))
+    ch.sample_iq = True
+    ch.set_steps(s.carr0, s.code0)
+    ch.set_phase(s.carr_phase, s.code_frac, s.code_chip)
+    ch.enabled = True
+    d = ch.run(np.zeros(3000, dtype=np.int64), max_dumps=1)[0]
+    assert d.epoch == 1 and (d.ip, d.qp) != (0, 0)
+    words = struct.pack(">I8i", 1, d.ie, d.qe, d.ip, d.qp, d.il, d.ql, d.ipd, d.qpd)
+    assert STREAMS[3][0] == zlib.crc32(words)
+
+
+def test_the_service_checker_s_exit_status(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(gen_service, "BUILD", tmp_path)
+    gen_service.main([str(SPERIOD), "--short", "2", "--long", "2", "--short-len", "64", "--long-len", "128"])
+    log = tmp_path / "row.log"
+    args = [str(log), "--slots", str(tmp_path / "service_slots.json"), "--cache", str(tmp_path / "cache"),
+            "--options", *map(str, SROW), "--seconds", "3", "--build-id", f"{BUILD_ID:X}", "--channels", "10"]  # fmt: skip
+    for lines, status, last in (
+        (service_console(), 0, "HOLDS"),
+        (marked(service_console(), 1, 14), 1, "DOES NOT HOLD slot 1: marked at dump 14"),
+        (replaced(service_console(), s_line(1, 0), s_line(1, 0, crc=1)), 2, "UNMARKED MISMATCH"),
+        (service_console()[:-1], 2, "NO VERDICT"),
+    ):
+        log.write_text("\n".join(lines) + "\n")
+        assert check_service.main(args) == status
+        assert capsys.readouterr().out.splitlines()[-1].startswith(last)
+    assert (tmp_path / "cache").is_dir()
