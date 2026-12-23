@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
-# One image's playback rows: matrix.sh LABEL, rows as "QUAD PRESCALER SSHIFT [N [IOSPEED]]" on
-# stdin. BENCH names the row script (default tools/bench.sh; tools/bench_l5.sh for the
-# two-band program), which writes each row's log under build/<LABEL>/ by its own program's
-# name. Every row runs; exit status 0 only when there was at least one and all of them passed.
+# One image's rows: matrix.sh LABEL, with a row a line on stdin. BENCH names the row script
+# and with it what a row is: "QUAD PRESCALER SSHIFT [N [IOSPEED]]" for tools/bench.sh (the
+# default) and tools/bench_l5.sh, the two playback programs; "ROW [VAR=value ...]" for
+# tools/service_row.sh. An empty line and a line that begins with # are skipped. Each row's
+# files go under build/<LABEL>/, named by the row script. Every row runs; exit status 0 only
+# when there was at least one and all of them passed.
 cd "$(dirname "$0")/.."
 L=$1; mkdir -p "build/$L" || exit 1
 rows=0; failed=0
-while read -r Q P S N IO; do
-    [ -z "$Q" ] && continue
+while read -r row; do
+    case $row in ""|"#"*) continue ;; esac
     rows=$((rows + 1))
-    LOGDIR=build/$L ${BENCH:-tools/bench.sh} $Q $P $S $N $IO || failed=$((failed + 1))
+    # shellcheck disable=SC2086
+    LOGDIR=build/$L ${BENCH:-tools/bench.sh} $row < /dev/null || failed=$((failed + 1))
     lsusb | grep -E '0403:6010|0483:374e' | tr '\n' ' '; echo
 done
 echo "$L: $((rows - failed)) of $rows rows passed"

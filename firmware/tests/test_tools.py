@@ -1,6 +1,10 @@
 """The checkers that judge a console on the bench, on consoles written here: one that
 passes, and the ways a console must not pass."""
 
+import os
+import re
+import stat
+import subprocess
 import sys
 
 import numpy as np
@@ -716,3 +720,130 @@ def test_the_service_checker_s_exit_status(tmp_path, monkeypatch, capsys):
         assert check_service.main(args) == status
         assert capsys.readouterr().out.splitlines()[-1].startswith(last)
     assert (tmp_path / "cache").is_dir()
+
+
+ROW_SCRIPTS = ("bench.sh", "bench_l5.sh", "service_row.sh", "matrix.sh", "load.sh")
+
+
+@pytest.mark.parametrize("script", ROW_SCRIPTS)
+def test_a_row_script_names_no_fixed_port_or_path(script):
+    # the console is found by paths.py and everything else from the script's own place (a
+    # home directory is refused in every source, by test_sources.py)
+    text = (FIRMWARE / "tools" / script).read_text()
+    assert not re.search(r"/dev/(?!null)|ttyACM|ttyUSB|/tmp/|~/|by-id", text)
+    assert 'cd "$(dirname "$0")/.."' in text
+
+
+def stubs(tmp_path, verdict: str, status: int, flash: str = "verified successfully"):
+    """A make and an interpreter that stand in for the board: each writes down how it was
+    called; the checker's stand-in prints `verdict` and exits `status`."""
+    calls = tmp_path / "calls"
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    make = bin_ / "make"
+    make.write_text(f'#!/bin/sh\necho "make $*" >> {calls}\n[ "$1" = flash-service ] && echo "{flash}"\nexit 0\n')
+    python = bin_ / "python-stub"
+    python.write_text(
+        "#!/bin/sh\n"
+        f'echo "python $*" >> {calls}\n'
+        'case $1 in\n'
+        '  tools/readcon.py) [ "$3" = /dev/null ] || echo console > "$3" ;;\n'
+        f'  tools/check_service.py) echo "a reason of its own"; echo "{verdict}"; exit {status} ;;\n'
+        "esac\n"
+    )
+    for script in (make, python):
+        script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    env = dict(os.environ, PATH=f"{bin_}:{os.environ['PATH']}", PYTHON=str(python), LOGDIR=str(tmp_path / "rows"),
+               CHANNELS="10", BUILD_ID="1b859a70")  # fmt: skip
+    return calls, env
+
+
+def run_service_row(env, *args):
+    return subprocess.run(["bash", str(FIRMWARE / "tools" / "service_row.sh"), *args],
+                          capture_output=True, text=True, env=env, timeout=60, check=False)  # fmt: skip
+
+
+@pytest.mark.parametrize(("verdict", "status"), [
+    ("HOLDS", 0),
+    ("DOES NOT HOLD slot 3: 2 commits not shown in time", 1),
+    ("UNMARKED MISMATCH slot 0 second 4", 2),
+    ("NO VERDICT no END line", 2),
+])  # fmt: skip
+def test_service_row_exit_statuses(tmp_path, verdict, status):
+    calls, env = stubs(tmp_path, verdict, status)
+    run = run_service_row(env, "B4", "KERNEL=1", "QUAD=1", "CLOCK=pll", "PRESCALER=7", "SECONDS=5")
+    assert run.returncode == status, run.stdout + run.stderr
+    # one line: the row, what was built, the checker's verdict line
+    wanted = ("QUAD=1 PRESCALER=7 SSHIFT=0 IOSPEED=1 HEADER_ALT=0 CLOCK=pll MOVER=blocking KERNEL=1 "
+              "PERIOD_SAMPLES=37500 SECONDS=5 SET_READ=0 BULK=0 STANDIN=1")  # fmt: skip
+    assert run.stdout == f"B4 {wanted}: {verdict}\n"
+    made, reset, read, checked = "", "", "", ""
+    for line in calls.read_text().splitlines():
+        made = line if line.startswith("make flash-service") else made
+        reset = line if line == "make reset" else reset
+        read = line if line.startswith("python tools/readcon.py") else read
+        checked = line if line.startswith("python tools/check_service.py") else checked
+    assert made.endswith(wanted) and reset
+    # recorded for the run and ten seconds more, and that record judged as the row built
+    console = tmp_path / "rows" / "B4.console"
+    assert read == f"python tools/readcon.py 15 {console}"
+    assert checked == (f"python tools/check_service.py {console} --options 1 7 0 1 0 1 0 1 --seconds 5 "
+                       "--set 0 --bulk 0 --standin 1 --build-id 1b859a70 --channels 10")  # fmt: skip
+    # the board is started again while the record runs
+    order = [line.split()[1] for line in calls.read_text().splitlines()]
+    assert order.index("reset") > order.index("tools/readcon.py") < order.index("tools/check_service.py")
+    log = (tmp_path / "rows" / "B4.log").read_text()
+    assert "a reason of its own" in log and verdict in log
+
+
+def test_service_row_takes_make_s_defaults_for_what_a_row_leaves_out(tmp_path):
+    calls, env = stubs(tmp_path, "HOLDS", 0)
+    run = run_service_row(env, "C", "MOVER=dma")
+    defaults = dict(re.findall(r"^([A-Z_]+) \?= (\S+)$", (FIRMWARE / "Makefile").read_text(), re.MULTILINE))
+    names = ("QUAD", "PRESCALER", "SSHIFT", "IOSPEED", "HEADER_ALT", "CLOCK", "MOVER", "KERNEL",
+             "PERIOD_SAMPLES", "SECONDS", "SET_READ", "BULK", "STANDIN")  # fmt: skip
+    wanted = " ".join(f"{name}={'dma' if name == 'MOVER' else defaults[name]}" for name in names)
+    assert run.stdout == f"C {wanted}: HOLDS\n" and run.returncode == 0
+    text = calls.read_text()
+    assert "python tools/readcon.py 70 " in text
+    assert "--options 0 14 0 1 0 0 1 0 --seconds 60 --set 0 --bulk 0 --standin 1 " in text
+
+
+def test_service_row_gives_no_verdict_without_a_verified_flash(tmp_path):
+    calls, env = stubs(tmp_path, "HOLDS", 0, flash="Error: no target")
+    run = run_service_row(env, "A1")
+    assert run.returncode == 2 and run.stdout.startswith("A1 ") and "NO VERDICT (flash not verified" in run.stdout
+    assert "check_service" not in calls.read_text()
+
+
+def test_service_row_gives_no_verdict_when_the_checker_fails(tmp_path):
+    # a checker that died prints no verdict line: its exit status 1 is not "does not hold"
+    _, env = stubs(tmp_path, "Traceback (most recent call last):", 1)
+    run = run_service_row(env, "A1", "SECONDS=1")
+    assert run.returncode == 2 and "NO VERDICT (the checker gave no verdict" in run.stdout
+
+
+@pytest.mark.parametrize("args", [("A1", "FOO=1"), ("A1", "CLOCK=hse"), ("A1", "MOVER=irq"), ("A1", "SECONDS=x"), ()])
+def test_service_row_refuses_what_it_does_not_know(tmp_path, args):
+    calls, env = stubs(tmp_path, "HOLDS", 0)
+    run = run_service_row(env, *args)
+    assert run.returncode == 2 and run.stdout.strip()
+    assert not calls.exists()
+
+
+def test_the_matrix_takes_service_rows(tmp_path):
+    # a file of rows, each a name and its variables; a line that begins with # is a remark
+    bench = tmp_path / "row.sh"
+    bench.write_text('#!/bin/sh\necho "row $* in $LOGDIR"\ncase $1 in B*) exit 1 ;; esac\nexit 0\n')
+    bench.chmod(bench.stat().st_mode | stat.S_IEXEC)
+    rows = "# the kernel's rows\nA1 KERNEL=0 QUAD=1\n\nB1 KERNEL=1 QUAD=1 CLOCK=pll PRESCALER=7 SET_READ=1 BULK=1 SECONDS=600\nA2 KERNEL=0\n"
+    try:
+        run = subprocess.run(["bash", str(FIRMWARE / "tools" / "matrix.sh"), "label-of-a-test"], input=rows,
+                             capture_output=True, text=True, env=dict(os.environ, BENCH=str(bench)), timeout=60, check=False)  # fmt: skip
+    finally:
+        (FIRMWARE / "build" / "label-of-a-test").rmdir()
+    out = run.stdout
+    assert run.returncode == 1 and "label-of-a-test: 2 of 3 rows passed" in out
+    assert "row A1 KERNEL=0 QUAD=1 in build/label-of-a-test" in out
+    assert "row B1 KERNEL=1 QUAD=1 CLOCK=pll PRESCALER=7 SET_READ=1 BULK=1 SECONDS=600 in" in out
+    assert "the kernel's rows" not in out
