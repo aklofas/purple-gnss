@@ -1,0 +1,620 @@
+/*
+ * The dump service on the pins' constant samples. Every slot of the image the program is
+ * built for runs a code of its own; after each dump the program commits a step pair that
+ * is a function of the slot and the dump's count alone (service.h), so a run can be
+ * replayed through the model dump for dump. The console carries, per slot and second, the
+ * count and a CRC-32 over every dump handed out, and what went wrong: dumps lost, commits
+ * not shown in time (tools/check_service.py reads it).
+ *
+ * This file calls no kernel and no device function: the shell around it owns the loop.
+ */
+#include <math.h>
+#include <string.h>
+#include "board.h"
+#include "fpga_regs.h"
+#include "service.h"
+#include "service_data.h"
+
+/* The run: its seconds, with a measurement set read at each strobe, with a playback memory
+   written beside the service, with the stand-in for a loop's arithmetic. */
+#ifndef SERVICE_SECONDS
+#define SERVICE_SECONDS 60
+#endif
+#ifndef SERVICE_SET_READ
+#define SERVICE_SET_READ 0
+#endif
+#ifndef SERVICE_BULK
+#define SERVICE_BULK 0
+#endif
+#ifndef SERVICE_STANDIN
+#define SERVICE_STANDIN 1
+#endif
+/* A second of the run, the time between two checks of the link counters and between two
+   set reads, in microseconds, and the strobe's period in samples (5 Hz at 37.5 MHz, read
+   at twice that): a simulation runs a shorter second. */
+#ifndef SERVICE_SECOND_US
+#define SERVICE_SECOND_US 1000000u
+#endif
+#ifndef SERVICE_CHECK_US
+#define SERVICE_CHECK_US 1000u
+#endif
+#ifndef SERVICE_SET_US
+#define SERVICE_SET_US 100000u
+#endif
+#ifndef SERVICE_MEAS_SAMPLES
+#define SERVICE_MEAS_SAMPLES 7500000u
+#endif
+
+#define N SERVICE_N_SLOTS
+#define PAST 8          /* dumps whose CRC is kept: a verdict comes up to four commits late */
+#define SETS 8          /* measurement sets printed in a second */
+#define BINS 256        /* of the latency histogram: a millisecond in all */
+#define BULK_WORDS 256u
+
+struct slot {
+    uint32_t count, crc, gaps, marks;   /* of the dumps handed out; crc is zlib's */
+    uint32_t past_count[PAST], past_crc[PAST], n_past;
+    uint32_t verdicts;                  /* the count of the last commit judged */
+    /* the first mark: the last dump the model can vouch for, and the CRC through it */
+    int marked, mark_out;
+    uint32_t mark_count, mark_crc;
+    int started, start_out;
+    uint32_t start[2];                  /* CH_START_SAMPLE */
+};
+
+/* what a second gathers */
+struct figures {
+    uint32_t lat_min, lat_max, n_lat;
+    uint16_t bins[BINS];
+    link_ticks pass_max, work, standin;
+    uint32_t n_sets, set_seq[SETS];
+    struct link_meas sets[SETS][N];
+};
+
+/* a second set aside for printing */
+struct report {
+    uint32_t sec;
+    int last;
+    struct {
+        uint32_t count, crc, gaps, marks, mark_count, mark_crc, start[2];
+        int mark, start_new;
+    } slot[N];
+    struct figures f;
+    uint32_t status, status2, read_failures, captures, requests[3];
+    struct link_service_counts counts;
+    uint64_t ratio;
+};
+
+enum { PROGRAM_SLOT, READ_START, WRITE_MEAS_PERIOD, RUN, HALT };
+
+static struct slot slot_[N];
+static struct figures now_;
+static struct report shown_;
+static uint32_t crc_table_[256];
+static struct link_service_cfg cfg_;
+static int (*capture_)(link_ticks *t);
+static uint32_t captures_, work_, sec_;
+static uint64_t ratio_;
+static link_ticks second_ticks_, set_ticks_, bin_ticks_, second_due_, set_due_;
+static int running_, pending_report_, done_;
+/* the traffic: one request at a time */
+static struct link_request request_;
+static int phase_, request_out_, bulk_data_, halt_status_;
+static uint32_t slot_next_, words_[2], requests_[3], set_seq_;
+static struct link_meas set_[FPGA_N_SLOTS];
+#if SERVICE_BULK
+static uint32_t bulk_[BULK_WORDS];
+#endif
+#if SERVICE_STANDIN
+static double standin_freq_, standin_code_;
+static volatile uint64_t standin_sum_;
+#endif
+
+static link_ticks ticks(uint32_t us)
+{
+    return (link_ticks)((uint64_t)us * board_transport.ticks_per_ms / 1000u);
+}
+
+static uint32_t crc_word(uint32_t crc, uint32_t word)
+{
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        crc = crc_table_[(crc ^ (word >> shift)) & 0xFFu] ^ (crc >> 8);
+    }
+    return crc;
+}
+
+#if SERVICE_STANDIN
+/* The arithmetic of one loop update on the prompt sums, in doubles: a division, an
+   arctangent and the filters' products. Its result goes nowhere but a checksum. */
+static void standin(const struct link_dump *d)
+{
+    const double ip = d->sums[2], qp = d->sums[3];
+    const double phase = ip != 0.0 ? atan(qp / ip) : 0.0;
+    double word;
+    uint64_t bits;
+
+    standin_freq_ += 0.0123 * phase;
+    word = standin_freq_ + 0.456 * phase;
+    standin_code_ = 0.97 * standin_code_ + word * (1.0 / 1540.0);
+    word += standin_code_;
+    memcpy(&bits, &word, sizeof bits);
+    standin_sum_ = ((standin_sum_ << 1) | (standin_sum_ >> 63)) ^ bits;
+}
+#endif
+
+/* The slot's dumps equal the model's through dump `count` and may not after it. */
+static void mark(struct slot *s, uint32_t count, uint32_t crc)
+{
+    s->marks++;
+    if (!s->marked || count < s->mark_count) {
+        s->marked = 1;
+        s->mark_count = count;
+        s->mark_crc = crc;
+    }
+}
+
+static void on_dump(void *ctx, int k, const struct link_dump *d, uint32_t lost,
+                    uint32_t *carr_step, uint32_t *code_step, uint32_t *period_samples)
+{
+    struct slot *s = &slot_[k];
+    const struct link_slot_cfg *c = &service_slots[k];
+    uint32_t crc = ~s->crc;
+
+    (void)ctx;
+    work_++;
+    if (s->count == 0u && d->count != 1u) {
+        lost += d->count - 1u;      /* the slot's first dumps were gone before the first read */
+    }
+    if (lost) {
+        /* the pair of a lost dump never went out: the model vouches for the dumps up to
+           the last one before the gap */
+        s->gaps += lost;
+        mark(s, s->count, s->crc);
+    }
+    crc = crc_word(crc, d->count);
+    for (int i = 0; i < 8; i++) {
+        crc = crc_word(crc, (uint32_t)d->sums[i]);
+    }
+    s->count = d->count;
+    s->crc = ~crc;
+    s->past_count[s->n_past % PAST] = s->count;
+    s->past_crc[s->n_past++ % PAST] = s->crc;
+
+    service_step_pair((uint32_t)k, d->count, c->carr_step, c->code_step, carr_step, code_step);
+    *period_samples = (uint32_t)(((uint64_t)c->code_len << 34)
+                                 / (((uint64_t)c->code_step_hi << 32) | *code_step));
+#if SERVICE_STANDIN
+    {
+        const link_ticks t = board_now();
+
+        standin(d);
+        now_.standin += board_now() - t;
+    }
+#endif
+}
+
+static void on_verdict(void *ctx, int k, uint32_t count, int in_time, link_ticks latency)
+{
+    struct slot *s = &slot_[k];
+    const uint32_t bin = latency / bin_ticks_;
+
+    (void)ctx;
+    now_.bins[bin < BINS ? bin : BINS - 1u]++;
+    now_.n_lat++;
+    if (latency < now_.lat_min) {
+        now_.lat_min = latency;
+    }
+    if (latency > now_.lat_max) {
+        now_.lat_max = latency;
+    }
+    s->verdicts = count;
+    if (!in_time) {
+        /* a pair that lands late shows from the second dump after its own */
+        uint32_t crc = 0;
+
+        for (uint32_t i = 0; i < PAST; i++) {
+            if (s->past_count[i] == count) {
+                crc = s->past_crc[i];
+            }
+        }
+        mark(s, count, crc);
+    }
+}
+
+static int capture(link_ticks *t)
+{
+    const int got = capture_(t);
+
+    captures_ += (uint32_t)got;
+    return got;
+}
+
+/* ---- the traffic beside the dumps ---- */
+
+static int set_due(void)
+{
+    return SERVICE_SET_READ && (int32_t)(board_now() - set_due_) >= 0;
+}
+
+static struct link_request *next_request(void *ctx)
+{
+    struct link_request *r = &request_;
+
+    (void)ctx;
+    if (request_out_) {
+        return 0;
+    }
+    switch (phase_) {
+    case PROGRAM_SLOT:
+        r->kind = LINK_REQ_SLOT;
+        link_slot_begin(&r->slot, (int)slot_next_, &service_slots[slot_next_]);
+        break;
+    case READ_START:
+        r->kind = LINK_REQ_READ;
+        r->addr = FPGA_CH(slot_next_, FPGA_CH_START_SAMPLE_LO);
+        r->words = words_;
+        r->n = 2;
+        r->incr = 1;
+        break;
+    case WRITE_MEAS_PERIOD:
+        /* the strobes begin once every slot runs: a latch has a slot's samples to count */
+        words_[0] = SERVICE_MEAS_SAMPLES;
+        r->kind = LINK_REQ_WRITE;
+        r->addr = FPGA_MEAS_PERIOD;
+        r->words = words_;
+        r->n = 1;
+        r->incr = 0;
+        break;
+    case RUN:
+        if (set_due()) {
+            r->kind = LINK_REQ_SET;
+            link_set_begin(&r->set, cfg_.slots, set_);
+            break;
+        }
+#if SERVICE_BULK
+        /* input 0's playback memory, which nothing plays: its address, then a block */
+        words_[0] = 0;
+        r->kind = LINK_REQ_WRITE;
+        r->addr = bulk_data_ ? FPGA_PB_DATA0 : FPGA_PB_ADDR0;
+        r->words = bulk_data_ ? bulk_ : words_;
+        r->n = bulk_data_ ? BULK_WORDS : 1u;
+        r->incr = 0;
+        bulk_data_ = !bulk_data_;
+        break;
+#else
+        return 0;
+#endif
+    default:
+        return 0;
+    }
+    work_++;
+    request_out_ = 1;
+    return r;
+}
+
+static void request_done(void *ctx, struct link_request *r, int status)
+{
+    (void)ctx;
+    request_out_ = 0;
+    requests_[status == LINK_OK ? 0 : status == LINK_MOVED ? 2 : 1]++;
+    switch (phase_) {
+    case PROGRAM_SLOT:
+        /* a slot that did not come up ends the run: service_second reports it */
+        phase_ = status == LINK_OK ? READ_START : HALT;
+        halt_status_ = status;
+        break;
+    case READ_START:
+        if (status != LINK_OK) {
+            break;      /* asked again */
+        }
+        slot_[slot_next_].start[0] = words_[0];
+        slot_[slot_next_].start[1] = words_[1];
+        slot_[slot_next_].started = 1;
+        if (++slot_next_ < (uint32_t)N) {
+            phase_ = PROGRAM_SLOT;
+            break;
+        }
+        phase_ = SERVICE_SET_READ ? WRITE_MEAS_PERIOD : RUN;
+        running_ = 1;
+        second_due_ = board_now() + second_ticks_;
+        break;
+    case WRITE_MEAS_PERIOD:
+        phase_ = RUN;
+        set_due_ = board_now();
+        break;
+    case RUN:
+        if (r->kind != LINK_REQ_SET) {
+            break;
+        }
+        set_due_ = board_now() + set_ticks_;
+        /* each strobe's set once; before the first strobe the latches hold nothing */
+        if (status == LINK_OK && r->set.seq != set_seq_ && r->set.seq != 0u && now_.n_sets < SETS) {
+            set_seq_ = r->set.seq;
+            now_.set_seq[now_.n_sets] = set_seq_;
+            memcpy(now_.sets[now_.n_sets++], set_, sizeof now_.sets[0]);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+int service_traffic_waiting(void)
+{
+    return request_out_ || phase_ < RUN || (phase_ == RUN && (SERVICE_BULK || set_due()));
+}
+
+/* ---- the run ---- */
+
+static void refused(const char *name, uint32_t have)
+{
+    console_puts("REFUSED ");
+    console_puts(name);
+    console_putc(' ');
+    console_hex(have);
+    console_puts("\n");
+}
+
+/* 1 when the image has room for the program's slots; else the word that is too small is
+   printed. */
+static int fits(const struct link_session *s)
+{
+    if (s->n_channels < (uint32_t)N) {
+        refused("N_CHANNELS", s->n_channels);
+    } else if (s->n_sums != 8u) {
+        refused("N_SUMS", s->n_sums);       /* every slot's data sums are compared */
+    } else if (s->n_inputs < 2u) {
+        refused("N_INPUTS", s->n_inputs);
+    } else if (s->code_len_max < SERVICE_CODE_LEN_MAX) {
+        refused("CODE_LEN_MAX", s->code_len_max);
+    } else {
+        return 1;
+    }
+    return 0;
+}
+
+static void field(const char *name, uint32_t v)
+{
+    console_puts(name);
+    console_hex(v);
+}
+
+static void line(const char *name, const uint32_t *v, uint32_t n)
+{
+    console_puts(name);
+    for (uint32_t i = 0; i < n; i++) {
+        console_putc(' ');
+        console_hex(v[i]);
+    }
+    console_puts("\n");
+}
+
+int service_setup(const struct link_session *s, int (*irq_level)(void), int (*irq_capture)(link_ticks *t))
+{
+    static const uint32_t input_fmt = 2u, enable = FPGA_CTRL_ENABLE;  /* input 1 is complex */
+    int status;
+
+    if (!fits(s)) {
+        return -1;
+    }
+    memset(slot_, 0, sizeof slot_);
+    memset(&now_, 0, sizeof now_);
+    now_.lat_min = UINT32_MAX;
+    memset(requests_, 0, sizeof requests_);
+    captures_ = work_ = sec_ = set_seq_ = slot_next_ = 0;
+    running_ = pending_report_ = done_ = request_out_ = bulk_data_ = 0;
+    phase_ = PROGRAM_SLOT;
+    for (uint32_t i = 0; i < 256u; i++) {
+        uint32_t c = i;
+
+        for (int bit = 0; bit < 8; bit++) {
+            c = (c >> 1) ^ ((c & 1u) ? 0xEDB88320u : 0u);
+        }
+        crc_table_[i] = c;
+    }
+#if SERVICE_BULK
+    for (uint32_t i = 0; i < BULK_WORDS; i++) {
+        bulk_[i] = service_mix(i, 0x51CEu);
+    }
+#endif
+    second_ticks_ = ticks(SERVICE_SECOND_US);
+    set_ticks_ = ticks(SERVICE_SET_US);
+    bin_ticks_ = board_transport.ticks_per_ms / BINS;
+
+    field("SERVICE period ", SERVICE_PERIOD_SAMPLES);
+    field(" seconds ", SERVICE_SECONDS);
+    field(" set ", SERVICE_SET_READ);
+    field(" bulk ", SERVICE_BULK);
+    field(" standin ", SERVICE_STANDIN);
+    field(" slots ", N);
+    field(" build ", s->build_id);
+    field(" channels ", s->n_channels);
+    console_puts("\n");
+
+    capture_ = irq_capture;
+    cfg_ = (struct link_service_cfg){
+        .slots = N == 32 ? 0xFFFFFFFFu : (1u << (N & 31)) - 1u,
+        .handler = {.dump = on_dump, .verdict = on_verdict},
+        .margin_samples = 12, .margin_ticks = 4, .margin_ppm = 50,
+        .check_period = ticks(SERVICE_CHECK_US),
+        .request_words_max = 64,
+        .irq_level = irq_level, .irq_capture = irq_capture ? capture : 0,
+        .next_request = next_request, .request_done = request_done,
+    };
+    link_service_init(&cfg_, s);
+    link_service_set_ratio(ratio_);
+    /* The samples run before the first slot does, so each slot starts where its own
+       enable lands and the slots' periods lie apart. */
+    status = link_write(FPGA_INPUT_FMT, &input_fmt, 1, 0);
+    if (status == LINK_OK) {
+        status = link_write(FPGA_CTRL, &enable, 1, 0);
+    }
+    if (status != LINK_OK) {
+        refused("WRITE", (uint32_t)status);
+        return -1;
+    }
+    return 0;
+}
+
+void service_ratio(uint64_t ticks_per_sample_q32)
+{
+    ratio_ = ticks_per_sample_q32;
+    link_service_set_ratio(ratio_);
+}
+
+int service_pass(void)
+{
+    const link_ticks start = board_now();
+    const uint32_t work = work_;
+    const int status = link_service_pass();
+    const link_ticks took = board_now() - start;
+
+    if (took > now_.pass_max) {
+        now_.pass_max = took;
+    }
+    if (work_ != work) {
+        now_.work += took;      /* a pass that took a dump or sent a request's frame */
+    }
+    return status;
+}
+
+int service_second(void)
+{
+    struct report *r = &shown_;
+    struct link_counters c = {0, 0, 0, 0};
+
+    if (phase_ == HALT && !done_) {
+        /* no run: the line names the slot and what its programming returned */
+        const uint32_t v[2] = {slot_next_, (uint32_t)halt_status_};
+
+        line("SLOT_FAILED", v, 2);
+        done_ = 1;
+        return 0;
+    }
+    if (!running_ || done_ || pending_report_ || (int32_t)(board_now() - second_due_) < 0) {
+        return 0;
+    }
+    second_due_ += second_ticks_;
+    r->sec = ++sec_;
+    r->last = sec_ == (uint32_t)SERVICE_SECONDS;
+    for (int k = 0; k < N; k++) {
+        struct slot *s = &slot_[k];
+
+        r->slot[k].count = s->count;
+        r->slot[k].crc = s->crc;
+        r->slot[k].gaps = s->gaps;
+        r->slot[k].marks = s->marks;
+        /* A mark is printed once no older commit can still be judged late and move it
+           back; the run's end prints what stands. */
+        r->slot[k].mark = s->marked && !s->mark_out && (s->mark_count <= s->verdicts || r->last);
+        if (r->slot[k].mark) {
+            s->mark_out = 1;
+            r->slot[k].mark_count = s->mark_count;
+            r->slot[k].mark_crc = s->mark_crc;
+        }
+        r->slot[k].start_new = s->started && !s->start_out;
+        s->start_out = s->started;
+        r->slot[k].start[0] = s->start[0];
+        r->slot[k].start[1] = s->start[1];
+    }
+    r->f = now_;
+    memset(&now_, 0, sizeof now_);
+    now_.lat_min = UINT32_MAX;
+    /* the link's counters as the two words the FPGA keeps them in; all ones for a read
+       that failed, which no run can hold with */
+    if (link_counters(&c) == LINK_OK) {
+        r->status = c.rejected | ((uint32_t)c.overruns << FPGA_LINK_STATUS_OVERRUN_SHIFT)
+                  | ((uint32_t)c.underruns << FPGA_LINK_STATUS_UNDERRUN_SHIFT);
+        r->status2 = c.write_lost;
+    } else {
+        r->status = r->status2 = 0xFFFFFFFFu;
+    }
+    r->read_failures = link_read_failures();
+    r->counts = *link_service_counts();
+    r->captures = captures_;
+    r->ratio = ratio_;
+    memcpy(r->requests, requests_, sizeof r->requests);
+    pending_report_ = 1;
+    return 1;
+}
+
+/* The upper edge of the histogram bin that holds the num/den quantile of the second's
+   latencies, in ticks, and no more than the longest. */
+static uint32_t quantile(const struct figures *f, uint32_t num, uint32_t den)
+{
+    const uint32_t want = (uint32_t)(((uint64_t)f->n_lat * num + den - 1u) / den);
+    uint32_t seen = 0;
+
+    for (uint32_t bin = 0; bin < BINS; bin++) {
+        seen += f->bins[bin];
+        if (seen >= want && (bin + 1u) * bin_ticks_ < f->lat_max) {
+            return (bin + 1u) * bin_ticks_;
+        }
+    }
+    return f->lat_max;      /* the last bin holds everything longer */
+}
+
+void service_print(void)
+{
+    const struct report *r = &shown_;
+    const struct figures *f = &r->f;
+
+    if (!pending_report_) {
+        return;
+    }
+    for (uint32_t k = 0; k < (uint32_t)N; k++) {
+        if (r->slot[k].start_new) {
+            const uint32_t v[5] = {k, r->slot[k].start[0], r->slot[k].start[1],
+                                   service_slots[k].code_len, service_slots[k].input};
+            line("C", v, 5);
+        }
+        if (r->slot[k].mark) {
+            const uint32_t v[3] = {k, r->slot[k].mark_count, r->slot[k].mark_crc};
+            line("K", v, 3);
+        }
+    }
+    for (uint32_t k = 0; k < (uint32_t)N; k++) {
+        const uint32_t v[6] = {r->sec, k, r->slot[k].count, r->slot[k].crc, r->slot[k].gaps, r->slot[k].marks};
+        line("S", v, 6);
+    }
+    for (uint32_t i = 0; i < f->n_sets; i++) {
+        for (uint32_t k = 0; k < (uint32_t)N; k++) {
+            const struct link_meas *m = &f->sets[i][k];
+            const uint32_t v[9] = {r->sec, f->set_seq[i], k, m->code_frac, m->code_chip, m->carr_phase,
+                                   m->dump_cnt, (uint32_t)m->sample, (uint32_t)(m->sample >> 32)};
+            line("M", v, 9);
+        }
+    }
+    field("T ", r->sec);
+    field(" lat ", f->n_lat ? f->lat_min : 0u);
+    field(" ", quantile(f, 1, 2));
+    field(" ", quantile(f, 99, 100));
+    field(" ", f->lat_max);
+    field(" pass ", f->pass_max);
+    /* without a kernel the link's share and the processor's are one: the passes that had
+       work, of the second */
+    field(" link ", (uint32_t)((uint64_t)f->work * 1000u / second_ticks_));
+    field(" busy ", (uint32_t)((uint64_t)f->work * 1000u / second_ticks_));
+    field(" standin ", f->standin);
+    field(" over ", r->counts.overloads);
+    field(" tpms ", board_transport.ticks_per_ms);
+    console_puts("\n");
+    {
+        const uint32_t l[10] = {r->sec, r->status, r->status2, r->read_failures, r->counts.repeats,
+                                r->counts.torn, r->counts.seen, r->captures,
+                                (uint32_t)(r->ratio >> 32), (uint32_t)r->ratio};
+        const uint32_t q[4] = {r->sec, r->requests[0], r->requests[1], r->requests[2]};
+        line("L", l, 10);
+        line("Q", q, 4);
+    }
+    if (r->last) {
+        line("END", &r->sec, 1);
+        done_ = 1;
+    }
+    pending_report_ = 0;
+}
+
+int service_done(void)
+{
+    return done_;
+}

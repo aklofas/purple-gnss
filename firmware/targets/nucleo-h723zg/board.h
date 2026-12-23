@@ -37,4 +37,11 @@ uint8_t *board_frame(void);
 int board_link_rated(void);
 link_ticks board_now(void);
 
+/* The DUMP_IRQ line, on a board that reads it: its level; 1 and the instant of a rise
+   captured since the call before, by the transport's clock; and a wait until the line is
+   high or `timeout` ticks have passed. */
+int board_irq_level(void);
+int board_irq_capture(link_ticks *t);
+void board_irq_wait(link_ticks timeout);
+
 #endif
