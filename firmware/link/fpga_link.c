@@ -365,42 +365,6 @@ uint32_t link_read_failures(void)
     return read_failures_;
 }
 
-/* A dump replaces the holding registers the moment it lands, its count with them. The burst
-   is the count, the build's sums and the tail (the slot's number in bits 31:24, zero in
-   bits 23:16, the count's low half): a tail that is not this slot's for this count means the
-   read mixed two dumps or was no dump of this slot. A whole dump is acknowledged with its
-   count, which clears the pending bit only if that dump is still the one in the registers: a
-   newer one stays pending and is read by the next call. A write has no reply, so a count
-   that comes again was acknowledged in vain: it is acknowledged again and not handed out a
-   second time. A burst that fails its frame check was read again by link_read; one that
-   never passes is no dump, and nothing is acknowledged. The burst's length comes from the build's N_SUMS, since a burst two words
-   short of a build with eight sums would end on a sum. */
-int link_read_dump(int k, uint32_t n_sums, uint32_t last, struct dump *d)
-{
-    uint32_t w[LINK_MAX_SUMS + 2];
-
-    if (n_sums != 6 && n_sums != 8) {
-        return LINK_DUMP_BAD_SUMS;
-    }
-    if (link_read(FPGA_CH(k, FPGA_DUMP_BURST), w, n_sums + 2, 1) != LINK_OK) {
-        return LINK_DUMP_LINK;
-    }
-    if (w[n_sums + 1] != (((uint32_t)k << 24) | (w[0] & 0xFFFFu))) {
-        return LINK_DUMP_TORN;
-    }
-    (void)link_write(FPGA_DUMP_ACK_ADDR(k), &w[0], 1, 0);
-    if (w[0] == last) {
-        return LINK_DUMP_SEEN;
-    }
-    d->count = w[0];
-    d->ie = (int32_t)w[1]; d->qe = (int32_t)w[2];
-    d->ip = (int32_t)w[3]; d->qp = (int32_t)w[4];
-    d->il = (int32_t)w[5]; d->ql = (int32_t)w[6];
-    d->ipd = n_sums == 8 ? (int32_t)w[7] : 0;
-    d->qpd = n_sums == 8 ? (int32_t)w[8] : 0;
-    return LINK_DUMP_OK;
-}
-
 void link_read_measurement(int k, struct measurement *m)
 {
     uint32_t w[6] = {0}, seq;

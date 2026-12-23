@@ -230,6 +230,7 @@ static int slot_frame(struct link_slot_job *j, uint32_t words_max)
         return status == LINK_OK && link_counters_moved(&j->before, &after) ? LINK_MOVED : status;
     }
     case SLOT_ENABLE:
+        link_service_void_slot_(j->k);
         return put(base + FPGA_CH_CTRL, enable);
     case SLOT_ENABLED:    /* a write is never repeated blindly: an enable that does not show
                              is reported */

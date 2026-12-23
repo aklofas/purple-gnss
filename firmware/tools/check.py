@@ -140,6 +140,7 @@ def check(lines: list[str], expected: dict, n_channels: int, build_id: int, opti
             "DUMP_MISSED": (ch.get("DUMP_MISSED"), 0),
             "SAMPLE_CNT_LO": (ch.get("SAMPLE_CNT_LO"), expected["n_samples"]),
             "dumps the program had no room for": (ch.get("DUMPS_DROPPED"), 0),
+            "dumps lost between two that were taken": (ch.get("DUMPS_LOST"), 0),
             "LINK_STATUS (rejected frames, overruns, underruns)": (ch.get("LINK_STATUS"), 0),
             "LINK_STATUS2 (write frames whose last word did not land)": (ch.get("LINK_STATUS2"), 0),
             "read frames that failed their check": (ch.get("READ_FAILURES"), 0),

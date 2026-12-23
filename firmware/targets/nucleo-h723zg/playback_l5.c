@@ -19,6 +19,7 @@
  * Lanes and clock come from the make command line. Wiring and console as in id.c.
  */
 #include "board.h"
+#include "fpga_service.h"
 #include "report.h"
 #ifndef PILOT_DATA_H
 #define PILOT_DATA_H "data_l5.h"
@@ -72,9 +73,9 @@ static void load_channel(uint32_t k, const struct link_slot_cfg *cfg)
 /* One run: the C/A channel on slot k_ca, the pilot channel on slot k_pilot (NONE: not run). */
 static void run(uint32_t k_ca, uint32_t k_pilot, uint32_t n_sums)
 {
-    static struct dump dumps[2][MAX_DUMPS];
+    static struct link_dump dumps[2][MAX_DUMPS];
     const uint32_t slot[2] = {k_ca, k_pilot};
-    uint32_t n[2] = {0, 0}, dropped[2] = {0, 0}, last[2] = {0, 0};
+    uint32_t n[2] = {0, 0}, dropped[2] = {0, 0}, lost[2] = {0, 0};
     uint32_t polls = 0, pending, status = 0, mask = 0;
     uint32_t failures = link_read_failures(), link_status, link_status2;
 
@@ -110,18 +111,15 @@ static void run(uint32_t k_ca, uint32_t k_pilot, uint32_t n_sums)
         for (uint32_t i = 0; i < 2; i++) {
             /* a torn read, or a dump that landed after the burst, leaves the bit set: the
                next round reads again */
-            struct dump d;
+            struct link_dump d;
+            uint32_t before = 0;
             int result;
             if (slot[i] == NONE || !(pending & (1u << slot[i]))) {
                 continue;
             }
-            result = link_read_dump((int)slot[i], n_sums, last[i], &d);
-            if (result == LINK_DUMP_BAD_SUMS) {
-                show(slot[i], "BAD_N_SUMS", n_sums);
-                return;
-            }
-            if (result == LINK_DUMP_OK) {
-                last[i] = d.count;
+            result = link_take_dump((int)slot[i], &d, &before);
+            if (result == LINK_OK || result == LINK_GAP) {
+                lost[i] += before;
                 if (n[i] < MAX_DUMPS) {
                     dumps[i][n[i]++] = d;
                 } else {
@@ -133,7 +131,7 @@ static void run(uint32_t k_ca, uint32_t k_pilot, uint32_t n_sums)
         if ((status & FPGA_STATUS_PB_DONE) && !pending && !(rd(FPGA_DUMP_PENDING) & mask)) {
             break;
         }
-        if (++polls == MAX_POLLS) {
+        if (++polls == MAX_POLLS || link_session_over()) {
             console_puts("TIMEOUT_PENDING ");
             console_hex(pending);
             console_puts("\n");
@@ -147,17 +145,17 @@ static void run(uint32_t k_ca, uint32_t k_pilot, uint32_t n_sums)
             continue;
         }
         for (uint32_t j = 0; j < n[i]; j++) {
-            const struct dump *d = &dumps[i][j];
-            const int32_t sums[8] = {d->ie, d->qe, d->ip, d->qp, d->il, d->ql, d->ipd, d->qpd};
+            const struct link_dump *d = &dumps[i][j];
             label(k, "dump");
             console_hex(d->count);
             for (uint32_t m = 0; m < n_sums; m++) {
                 console_putc(' ');
-                console_hex((uint32_t)sums[m]);
+                console_hex((uint32_t)d->sums[m]);
             }
             console_puts("\n");
         }
         show(k, "DUMPS_DROPPED", dropped[i]);
+        show(k, "DUMPS_LOST", lost[i]);
         show(k, "DUMP_MISSED", rd(FPGA_CH(k, FPGA_DUMP_MISSED)));
     }
     console_puts("SAMPLE_CNT_LO ");
@@ -199,6 +197,7 @@ int main(void)
         console_puts("\n");
         if (open_session(&session) && session.code_len_max == 10230u && session.n_sums == 8u
             && session.n_inputs == 2u) {
+            link_service_reset(&session);
             /* the image this program's data is for */
             if (session.n_channels == 1) {
                 run(0, NONE, session.n_sums);

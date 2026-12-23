@@ -14,7 +14,6 @@
 #include "fpga_regs.h"
 #include "link_transport.h"
 
-#define LINK_MAX_SUMS      8u     /* sums per dump in a build with the data code */
 /* the bytes of the longest frame after its header: 256 words, the CRC-16, the closing byte */
 #define LINK_FRAME_BYTES   (4u * FPGA_CMD_MAX_WORDS + 3u)
 
@@ -71,24 +70,9 @@ struct link_slot_job {
     struct link_counters before;
 };
 
-struct dump {
-    uint32_t count;     /* DUMP_CNT: 1 for the first dump after a reset */
-    int32_t ie, qe, ip, qp, il, ql;
-    int32_t ipd, qpd;   /* the data code's prompt sums; 0 from a build with six sums */
-};
-
 struct measurement {
     uint32_t code_frac, code_chip, carr_phase, dump_cnt;
     uint64_t sample;
-};
-
-enum {
-    LINK_DUMP_OK = 0,      /* *d holds a new dump, acknowledged by its count */
-    LINK_DUMP_TORN = 1,    /* head and tail disagree: nothing in *d, nothing acknowledged, read again */
-    LINK_DUMP_SEEN = 2,    /* the count taken last came again: acknowledged again, nothing in *d */
-    LINK_DUMP_BAD_SUMS = 3, /* n_sums is neither 6 nor 8: nothing was read */
-    LINK_DUMP_LINK = 4      /* the burst failed its frame check on every try: nothing in *d,
-                               nothing acknowledged */
 };
 
 uint8_t link_crc8(const uint8_t *p, uint32_t n);                 /* polynomial 0x07 from 0xFF */
@@ -113,9 +97,6 @@ int link_read(uint16_t addr, uint32_t *words, uint32_t n, int incr);
 int link_write(uint16_t addr, const uint32_t *words, uint32_t n, int incr);
 /* read frames that failed their check or ran out of time since link_init */
 uint32_t link_read_failures(void);
-/* n_sums: the build's N_SUMS; last: the count of the dump taken last from this slot, 0 for
-   none since the reset */
-int link_read_dump(int k, uint32_t n_sums, uint32_t last, struct dump *d);
 void link_read_measurement(int k, struct measurement *m);
 /* Begin a session: wait for the FPGA's identity (ID and VERSION right, looked at every
    10 ms for open_timeout_ms at most), write a soft reset and make sure that it landed, read
