@@ -5,6 +5,9 @@
 #
 # CMSIS_CORE holds Include/core_cm7.h, CMSIS_DEVICE holds Include/stm32h7xx.h and
 # Source/Templates, FREERTOS_KERNEL holds tasks.c. Every build prints the three it used.
+#
+# The playback programs are built with samples of the recordings: PYRX_CAPTURES names their
+# directory, and PYTHON an interpreter that has pyrx and fpgamodel.
 CMSIS_CORE ?= third_party/cmsis-core
 CMSIS_DEVICE ?= third_party/cmsis-device-h7
 FREERTOS_KERNEL ?= third_party/freertos-kernel
@@ -15,16 +18,33 @@ override FREERTOS_KERNEL := $(abspath $(FREERTOS_KERNEL))
 BUILD ?= build
 TARGET = targets/nucleo-h723zg
 KERNEL_PORT = ARM_CM7/r0p1
+PYTHON ?= python3
+FLASH_TOOL ?= STM32_Programmer_CLI
+export FIRMWARE_BUILD := $(abspath $(BUILD))
+
+# Link options, e.g. make flash-playback QUAD=1 PRESCALER=2 (four data lanes, 64 MHz / 3).
+QUAD ?= 0
+PRESCALER ?= 14
+SSHIFT ?= 0
+IOSPEED ?= 1
+# HEADER_ALT=1 sends the header's count and check byte as two alternate bytes; the default
+# sends them as the low half of a 32-bit address (see link.h).
+HEADER_ALT ?= 0
+# The pilot signal of the two-band playback program, l5 or e5a: each has its own data files.
+PILOT ?= l5
 
 CC = arm-none-eabi-gcc
 SIZE = arm-none-eabi-size
+HOST_CC ?= cc
 
 # No fused multiply-add: a product and a sum round as the host's do.
 ARCH = -mcpu=cortex-m7 -mthumb -mfpu=fpv5-d16 -mfloat-abi=hard
 CFLAGS = $(ARCH) -O2 -g -std=c11 -Wall -Wextra -Werror -ffp-contract=off \
          -ffunction-sections -fdata-sections -MMD -MP \
          -DSTM32H723xx -DUSE_PWR_LDO_SUPPLY \
-         -I$(CMSIS_CORE)/Include -I$(CMSIS_DEVICE)/Include -I$(TARGET)
+         -I$(CMSIS_CORE)/Include -I$(CMSIS_DEVICE)/Include -I$(TARGET) -Ilink -I$(BUILD) \
+         -DLINK_QUAD=$(QUAD) -DOSPI_PRESCALER=$(PRESCALER)u -DOSPI_SSHIFT=$(SSHIFT) \
+         -DLINK_IO_SPEED=$(IOSPEED) -DOSPI_HEADER_ALT=$(HEADER_ALT)
 KERNEL_CFLAGS = -I$(FREERTOS_KERNEL)/include -I$(FREERTOS_KERNEL)/portable/GCC/$(KERNEL_PORT)
 # Without the compiler's start files: their _start would pull in exit and the C library's
 # streams. A linker warning fails the build.
@@ -37,32 +57,33 @@ DEVICE_SOURCES = $(CMSIS_DEVICE)/Source/Templates/system_stm32h7xx.c \
 KERNEL_SOURCES = $(FREERTOS_KERNEL)/tasks.c $(FREERTOS_KERNEL)/queue.c $(FREERTOS_KERNEL)/list.c \
                  $(FREERTOS_KERNEL)/portable/GCC/$(KERNEL_PORT)/port.c
 
-OPTIONS = $(CMSIS_CORE) $(CMSIS_DEVICE) $(FREERTOS_KERNEL)
+PROGRAMS = id playback playback_l5 corrupt
 
-all: third-party-check
+all: $(PROGRAMS:%=$(BUILD)/%.elf)
 
 paths:
 	@echo "CMSIS_CORE=$(CMSIS_CORE)"
 	@echo "CMSIS_DEVICE=$(CMSIS_DEVICE)"
 	@echo "FREERTOS_KERNEL=$(FREERTOS_KERNEL)"
 
-# Rebuild when an option or a path changes.
-$(BUILD)/options: FORCE | $(BUILD)/obj
-	@echo "$(OPTIONS)" | cmp -s - $@ || echo "$(OPTIONS)" > $@
-FORCE:
-
-$(BUILD)/obj:
-	mkdir -p $@
+# Rebuild when an option or a path changes: each stamp file is rewritten, while make reads
+# this file, only when its text is no longer the one asked for.
+stamp = $(shell mkdir -p $(BUILD)/obj; echo "$(2)" | cmp -s - $(BUILD)/$(1) || echo "$(2)" > $(BUILD)/$(1))
+$(call stamp,options,$(CMSIS_CORE) $(CMSIS_DEVICE) $(FREERTOS_KERNEL) \
+    $(QUAD) $(PRESCALER) $(SSHIFT) $(IOSPEED) $(HEADER_ALT) $(PILOT))
+$(call stamp,captures,$(PYRX_CAPTURES))
 
 # objects(sources): the object files of a list of sources, one directory for all.
 objects = $(addprefix $(BUILD)/obj/,$(addsuffix .o,$(basename $(notdir $(1)))))
 
 # compile(source, extra flags): the rule for one object.
 define compile
-$(call objects,$(1)): $(1) $(BUILD)/options | $(BUILD)/obj paths
+$(call objects,$(1)): $(1) $(BUILD)/options | paths
 	$$(CC) $$(CFLAGS) $(2) -c $$< -o $$@
 endef
-$(foreach source,$(DEVICE_SOURCES),$(eval $(call compile,$(source),)))
+$(foreach source,$(DEVICE_SOURCES) link/fpga_link.c,$(eval $(call compile,$(source),)))
+$(foreach program,id playback corrupt,$(eval $(call compile,$(TARGET)/$(program).c,)))
+$(eval $(call compile,$(TARGET)/playback_l5.c,'-DPILOT_DATA_H="data_$(PILOT).h"'))
 $(foreach source,$(KERNEL_SOURCES) $(TARGET)/kernel_check.c,$(eval $(call compile,$(source),$$(KERNEL_CFLAGS))))
 
 # link(program, sources): the rule for one program.
@@ -72,6 +93,43 @@ $(BUILD)/$(1).elf: $(call objects,$(2)) $(TARGET)/h723zg.ld
 	$$(SIZE) $$@
 endef
 $(eval $(call link,kernel_check,$(TARGET)/kernel_check.c $(KERNEL_SOURCES) $(DEVICE_SOURCES)))
+$(foreach program,$(PROGRAMS),$(eval $(call link,$(program),$(TARGET)/$(program).c link/fpga_link.c $(DEVICE_SOURCES))))
+
+# The playback programs are built with the samples they play and the words they load: a
+# header is made again when its generator, the model or the recordings' directory changes.
+MODEL = $(wildcard ../fpga/model/src/fpgamodel/*.py)
+$(BUILD)/data.h: tools/gen_data.py tools/paths.py $(MODEL) $(BUILD)/captures
+	$(PYTHON) tools/gen_data.py
+$(BUILD)/data_l5.h: tools/gen_data_l5.py tools/paths.py $(MODEL) $(BUILD)/captures
+	$(PYTHON) tools/gen_data_l5.py L5
+$(BUILD)/data_e5a.h: tools/gen_data_l5.py tools/paths.py $(MODEL) $(BUILD)/captures
+	$(PYTHON) tools/gen_data_l5.py E5A
+$(call objects,$(TARGET)/playback.c): $(BUILD)/data.h
+$(call objects,$(TARGET)/playback_l5.c): $(BUILD)/data_$(PILOT).h
+data: $(BUILD)/data.h $(BUILD)/data_$(PILOT).h
+
+# Host test of the register layer, which touches no hardware: it is held to frames written
+# from the model's reference code. The second target runs it under the address and
+# undefined-behavior sanitizers, where an out-of-bounds access stops the run.
+$(BUILD)/frame_vectors.h: tests/host/gen_vectors.py $(MODEL)
+	$(PYTHON) tests/host/gen_vectors.py $@
+vectors: $(BUILD)/frame_vectors.h
+HOST_CFLAGS = -std=c11 -Wall -Wextra -Werror -ffp-contract=off -Ilink -I$(BUILD)
+SANITIZE = -g -fsanitize=address,undefined -fno-sanitize-recover=all
+test: $(BUILD)/frame_vectors.h
+	$(HOST_CC) $(HOST_CFLAGS) -o $(BUILD)/fpga_link_test tests/host/fpga_link_test.c link/fpga_link.c
+	$(BUILD)/fpga_link_test
+test-sanitize: $(BUILD)/frame_vectors.h
+	$(HOST_CC) $(HOST_CFLAGS) $(SANITIZE) -o $(BUILD)/fpga_link_test_san tests/host/fpga_link_test.c link/fpga_link.c
+	$(BUILD)/fpga_link_test_san
+
+# Flash over the on-board ST-LINK.
+flash-id: $(BUILD)/id.elf
+flash-playback: $(BUILD)/playback.elf
+flash-playback-l5: $(BUILD)/playback_l5.elf
+flash-corrupt: $(BUILD)/corrupt.elf
+flash-%:
+	$(FLASH_TOOL) -c port=SWD -w $< -v -rst
 
 # The three third-party trees compile and link together under the firmware's own flags.
 third-party-check: $(BUILD)/kernel_check.elf
@@ -81,4 +139,5 @@ clean:
 
 -include $(wildcard $(BUILD)/obj/*.d)
 
-.PHONY: all paths third-party-check clean FORCE
+.PHONY: all paths third-party-check data vectors test test-sanitize clean \
+        flash-id flash-playback flash-playback-l5 flash-corrupt

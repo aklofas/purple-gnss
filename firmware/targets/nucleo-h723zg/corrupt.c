@@ -1,0 +1,183 @@
+/*
+ * NUCLEO-H723ZG program that sends the FPGA a selection of the frames a healthy master never
+ * sends and prints the link's two counter words before and after each with what a
+ * pass must show (register map 0x0500, VERSION 0x001F0500). Lanes and clock come from the
+ * make command line; wiring and console as in id.c. Every frame goes through the transfer
+ * function itself, under the register layer.
+ * At a clock the link cannot carry, ID and VERSION do not read and the program stops there.
+ */
+#include "link.h"
+
+#define TARGET R_PLAYBACK_LEN   /* a read-write register nothing else in the program uses */
+#define RATED (OSPI_PRESCALER >= 2u)   /* CLK at or under the 25 MHz the slave is rated for */
+
+static uint32_t fails;
+
+static void line(const char *name, uint32_t got, uint32_t want)
+{
+    puts_(name);
+    putc_(' ');
+    puthex(got);
+    if (got == want) {
+        puts_(" ok\n");
+    } else {
+        puts_(" FAIL, expected ");
+        puthex(want);
+        puts_("\n");
+        fails++;
+    }
+}
+
+/* the two counter words against the values before the frame plus what the frame must add */
+static void counters(const char *what, uint32_t s1, uint32_t s2, uint32_t add1, uint32_t add2)
+{
+    puts_(what);
+    puts_("\n");
+    line("  LINK_STATUS ", link_status(), s1 + add1);
+    line("  LINK_STATUS2", link_status2(), (s2 + add2) & 0xFFFFu);
+}
+
+static uint8_t lanes(void)
+{
+    return LINK_QUAD ? LINK_CMD_QUAD : 0;
+}
+
+/* a one-word write of `value` to TARGET as the bytes of its frame */
+static void write_frame(uint8_t head[5], uint8_t data[6], uint32_t value)
+{
+    uint16_t crc;
+
+    link_header(head, (uint8_t)(LINK_CMD_SIGNATURE | LINK_CMD_WRITE | lanes()), TARGET, 1);
+    data[0] = (uint8_t)(value >> 24); data[1] = (uint8_t)(value >> 16);
+    data[2] = (uint8_t)(value >> 8); data[3] = (uint8_t)value;
+    crc = link_crc16(link_crc16(0xFFFFu, head, 5), data, 4);
+    data[4] = (uint8_t)(crc >> 8); data[5] = (uint8_t)crc;
+}
+
+static void run(void)
+{
+    uint8_t head[5], data[8];
+    uint32_t s1, s2;
+
+    link_write1(R_CTRL, CTRL_RESET);
+    link_write1(TARGET, 0x600D0001u);
+    line("TARGET written", link_read1(TARGET), 0x600D0001u);
+    counters("after a soft reset and a good write: both words zero", 0, 0, 0, 0);
+
+    /* 1. a write whose check byte is wrong: rejected by its header, counted in LINK_STATUS
+          bits 15:0 and nowhere else, nothing written */
+    s1 = link_status(); s2 = link_status2();
+    write_frame(head, data, 0xBAD00001u);
+    head[4] ^= 0x01u;
+    ospi_xfer(head, data, 6, 1);
+    line("TARGET after a write with a wrong check byte", link_read1(TARGET), 0x600D0001u);
+    counters("a write with a wrong check byte: +1 rejected frame", s1, s2, 1, 0);
+
+    /* 2. a read whose check byte is wrong: the slave stays off the lanes, the master's
+          check fails on the closing byte, one more rejected frame */
+    s1 = link_status(); s2 = link_status2();
+    link_header(head, (uint8_t)(LINK_CMD_SIGNATURE | lanes()), R_ID, 1);
+    head[4] ^= 0x80u;
+    ospi_xfer(head, data, 7, 0);
+    line("closing byte of a read nobody answered is not a complement",
+         (uint32_t)(data[6] != (uint8_t)~data[5]), 1);
+    counters("a read with a wrong check byte: +1 rejected frame", s1, s2, 1, 0);
+
+    /* 3. a write whose CRC-16 is wrong in one bit: its one word does not land, counted in
+          LINK_STATUS2 and nowhere else */
+    s1 = link_status(); s2 = link_status2();
+    write_frame(head, data, 0xBAD00002u);
+    data[5] ^= 0x01u;
+    ospi_xfer(head, data, 6, 1);
+    line("TARGET after a write with a wrong CRC-16", link_read1(TARGET), 0x600D0001u);
+    counters("a write with a wrong CRC-16: +1 in LINK_STATUS2", s1, s2, 0, 1);
+
+    /* 4. a write cut short inside its CRC-16: the same */
+    s1 = link_status(); s2 = link_status2();
+    write_frame(head, data, 0xBAD00003u);
+    ospi_xfer(head, data, 5, 1);
+    line("TARGET after a write cut short", link_read1(TARGET), 0x600D0001u);
+    counters("a write cut short in its CRC-16: +1 in LINK_STATUS2", s1, s2, 0, 1);
+
+    /* 5. a write in the frame format before this one (command 0x96, the address, one word,
+          seven bytes in all): rejected at the command byte */
+    s1 = link_status(); s2 = link_status2();
+    head[0] = (uint8_t)(0x96u | lanes());
+    head[1] = (uint8_t)(TARGET >> 8); head[2] = (uint8_t)TARGET;
+    head[3] = 0xBAu; head[4] = 0xD0u;
+    data[0] = 0x00u; data[1] = 0x04u;
+    ospi_xfer(head, data, 2, 1);
+    line("TARGET after a write in the old format", link_read1(TARGET), 0x600D0001u);
+    counters("a write in the old frame format: +1 rejected frame", s1, s2, 1, 0);
+
+    /* 6. the link still works, and a good write is counted nowhere */
+    s1 = link_status(); s2 = link_status2();
+    link_write1(TARGET, 0x600D0002u);
+    line("TARGET after a good write", link_read1(TARGET), 0x600D0002u);
+    line("ID", link_read1(R_ID), LINK_ID_EXPECTED);
+    counters("a good write and two good reads: nothing", s1, s2, 0, 0);
+
+    /* 7. a read of eight words, sent once (the register layer's count of failed reads does
+          not see it). At a clock the slave's first word cannot meet, the slave sends zeros
+          and the complement of its CRC-16: the master's check fails on the CRC, not on the
+          closing byte, and LINK_STATUS bits 31:24 count it. That outcome is only printed
+          above the rated clock; at a rated clock the read must pass, begin with ID and
+          count nothing. */
+    s1 = link_status();
+    {
+        static uint32_t burst[8];
+        int result = link_read_frame(R_ID, burst, 8, 1);
+        uint32_t after = link_status();
+        puts_("a read of eight words: ");
+        puts_(result == LINK_OK ? "passed" : result == LINK_BAD_CRC ? "failed on the CRC-16"
+                                                                    : "failed on the closing byte");
+        puts_("\n  LINK_STATUS before ");
+        puthex(s1);
+        puts_(" after ");
+        puthex(after);
+        puts_("\n");
+        if (RATED) {
+            line("  the read passed at a rated clock", (uint32_t)(result == LINK_OK), 1);
+            line("  its first word, ID", result == LINK_OK ? burst[0] : 0, LINK_ID_EXPECTED);
+            line("  LINK_STATUS after it", after, s1);
+        }
+    }
+    line("read frames that did not pass their check", link_read_failures(), 0);
+    puts_(fails ? "corrupt: FAIL\n" : "corrupt: PASS\n");
+}
+
+int main(void)
+{
+    uart_init();
+    led_init();
+    ospi_init();
+    link_init(ospi_xfer, LINK_QUAD);
+    link_banner("nucleo-evn-corrupt");
+
+    uint32_t pass = 0;
+    for (;;) {
+        uint32_t id, version;
+
+        puts_("pass ");
+        puthex(pass++);
+        puts_("\n");
+        fails = 0;
+        link_init(ospi_xfer, LINK_QUAD);   /* the read failures count from here */
+        id = link_read1(R_ID);
+        version = link_read1(R_VERSION);
+        puts_("ID ");
+        puthex(id);
+        puts_("\nVERSION ");
+        puthex(version);
+        puts_("\n");
+        if (id == LINK_ID_EXPECTED && version == LINK_VERSION_EXPECTED) {
+            run();
+        } else {
+            puts_("corrupt: FAIL (ID or VERSION)\n");
+        }
+        puts_("end pass\n");
+
+        GPIOB->ODR ^= GPIO_ODR_OD0;
+        delay_ms(3000);
+    }
+}

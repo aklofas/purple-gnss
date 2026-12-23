@@ -1,6 +1,7 @@
 """What the firmware tests share: the tree's paths, `make`, and the skips for a host without
-the cross compiler or without the third-party checkouts."""
+the cross compiler, the third-party checkouts or the recordings."""
 
+import os
 import shutil
 import subprocess
 import sys
@@ -13,13 +14,17 @@ THIRD_PARTY = ("cmsis-core", "cmsis-device-h7", "freertos-kernel")
 sys.path.insert(0, str(REPO / "fpga"))
 
 from tb.conftest import env_switch, skip_or_fail  # noqa: F401
+from tb.support import PILOT_RECORDING, RECORDING
+
+BUILD = FIRMWARE / "build"
 
 
 def make(*args: str) -> subprocess.CompletedProcess:
     """Run make in firmware/ and keep its output; the caller judges the exit status."""
     return subprocess.run(
-        ["make", "-C", str(FIRMWARE), *args], capture_output=True, text=True, check=False
-    )
+        ["make", "-C", str(FIRMWARE), f"PYTHON={sys.executable}", *args],
+        capture_output=True, text=True, check=False,
+    )  # fmt: skip
 
 
 def needs_cross() -> None:
@@ -31,3 +36,11 @@ def needs_submodules() -> None:
     for name in THIRD_PARTY:
         if not any((FIRMWARE / "third_party" / name).glob("*")):
             skip_or_fail(f"firmware/third_party/{name} is not checked out (git submodule update --init)")
+
+
+def needs_captures() -> None:
+    """The playback programs are built with samples of the two recordings."""
+    captures = os.environ.get("PYRX_CAPTURES")
+    for recording in (RECORDING, PILOT_RECORDING):
+        if not (captures and (Path(captures) / recording).is_file()):
+            skip_or_fail(f"PYRX_CAPTURES does not name the directory holding {recording}")
