@@ -3,8 +3,9 @@ console.py SECONDS [LINES]. Prints the number of whole passes and how many of th
 then every other line with how often it came (lines count by their whole text, so each value
 of the changing PB_ADDR has its own), then PASS or FAIL; with LINES, the first that many lines
 as read come before all that. Exit status 0 when there was at least one whole pass and every
-whole pass was clean: its seven report lines, each ok. The pass under way when the reading
-begins and the one its end cuts are not judged."""
+whole pass was clean: the session it opened with the image's shape, then its seven report
+lines, each ok. The pass under way when the reading begins and the one its end cuts are not
+judged."""
 import collections
 import itertools
 import sys
@@ -12,6 +13,7 @@ import time
 
 from paths import console_port
 
+SESSION = ("SESSION", "N_CHANNELS", "N_SUMS", "N_INPUTS", "CODE_LEN_MAX", "BUILD_ID")
 REPORTS = ("ID      ", "VERSION ", "ID again", "PB_ADDR ", "LINK_STATUS", "LINK_STATUS2", "READ_FAILURES")
 
 
@@ -22,9 +24,14 @@ def whole_passes(lines):
 
 
 def clean(report):
-    return len(report) == len(REPORTS) and all(
-        line.startswith(name + " = ") and line.endswith("  ok")
-        for line, name in zip(report, REPORTS, strict=True)
+    opened, reports = report[: len(SESSION)], report[len(SESSION) :]
+    return (
+        len(report) == len(SESSION) + len(REPORTS)
+        and all(line.startswith(name + " 0x") for line, name in zip(opened, SESSION, strict=True))
+        and all(
+            line.startswith(name + " = ") and line.endswith("  ok")
+            for line, name in zip(reports, REPORTS, strict=True)
+        )
     )
 
 

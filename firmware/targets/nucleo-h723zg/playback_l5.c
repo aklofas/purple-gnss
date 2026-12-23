@@ -207,7 +207,7 @@ int main(void)
 
     uint32_t pass = 0;
     for (;;) {
-        uint32_t id, version, n_channels, n_sums, code_len_max, n_inputs;
+        struct link_session session;
         uint32_t failures = link_read_failures();
 
         console_puts("pass ");
@@ -219,41 +219,15 @@ int main(void)
         console_puts("\nCA_PRN ");
         console_hex(CA_PRN);
         console_puts("\n");
-        id = rd(FPGA_ID);
-        version = rd(FPGA_VERSION);
-        console_puts("ID ");
-        console_hex(id);
-        console_puts("\nVERSION ");
-        console_hex(version);
-        console_puts("\n");
-        if (id == FPGA_ID_VALUE && version == FPGA_VERSION_ALL) {
-            n_channels = rd(FPGA_N_CHANNELS);
-            n_sums = rd(FPGA_N_SUMS);
-            code_len_max = rd(FPGA_CODE_LEN_MAX);
-            n_inputs = rd(FPGA_N_INPUTS);
-            console_puts("N_CHANNELS ");
-            console_hex(n_channels);
-            console_puts("\nCODE_LEN_MAX ");
-            console_hex(code_len_max);
-            console_puts("\nN_SUMS ");
-            console_hex(n_sums);
-            console_puts("\nN_INPUTS ");
-            console_hex(n_inputs);
-            console_puts("\nBUILD_ID ");
-            console_hex(rd(FPGA_BUILD_ID));
-            console_puts("\n");
-            if (n_channels < 1u || n_channels > 32u) {
-                /* 0 is also what a read gives that failed on every try */
-                console_puts("FAIL: N_CHANNELS is not 1 to 32\n");
-            } else if (code_len_max == 10230u && n_sums == 8u && n_inputs == 2u) {
-                /* the image this program's data is for */
-                if (n_channels == 1) {
-                    run(0, NONE, n_sums);
-                    run(NONE, 0, n_sums);
-                } else {
-                    run(0, n_channels - 1, n_sums);
-                    run(n_channels - 1, 0, n_sums);
-                }
+        if (open_session(&session) && session.code_len_max == 10230u && session.n_sums == 8u
+            && session.n_inputs == 2u) {
+            /* the image this program's data is for */
+            if (session.n_channels == 1) {
+                run(0, NONE, session.n_sums);
+                run(NONE, 0, session.n_sums);
+            } else {
+                run(0, session.n_channels - 1, session.n_sums);
+                run(session.n_channels - 1, 0, session.n_sums);
             }
         }
         console_puts("PASS_READ_FAILURES ");

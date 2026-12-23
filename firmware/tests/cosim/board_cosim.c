@@ -49,9 +49,13 @@ static int finish(link_ticks timeout)
     return LINK_OK;
 }
 
+/* No frame takes time here; a caller that waits by asking for the time gets a tick, a
+   microsecond, per question. */
 link_ticks board_now(void)
 {
-    return 0;
+    static link_ticks now;
+
+    return now++;
 }
 
 const struct link_transport board_transport = {

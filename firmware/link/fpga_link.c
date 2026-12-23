@@ -1,5 +1,6 @@
 #include "fpga_link.h"
 #include "fpga_link_diag.h"
+#include "link_private.h"
 
 const struct link_config LINK_CONFIG_DEFAULT = {
     .read_tries = 4,
@@ -11,11 +12,16 @@ const struct link_config LINK_CONFIG_DEFAULT = {
     .set_tries = 3,
 };
 
-static const struct link_transport *transport_;
-static const struct link_config *config_;
+const struct link_transport *link_transport_;
+const struct link_config *link_config_;
 static uint8_t *frame_;   /* a frame's data: words, CRC-16, closing byte; the caller's */
 static uint8_t lanes_;    /* FPGA_CMD_QUAD or 0 */
 static uint32_t read_failures_;
+/* the session: over until the next link_open once this many read frames in a row had no
+   answer */
+static uint32_t unanswered_;
+static int over_;
+static uint32_t session_number_;
 
 /* Both CRCs take the bytes in wire order and each byte's high bit first, without
    reflection or a final inversion. One table lookup per byte: entry b is the CRC register
@@ -112,11 +118,35 @@ static void header(uint8_t head[5], uint8_t cmd, uint16_t addr, uint32_t n)
 void link_init(const struct link_transport *transport, uint8_t *frame, int quad,
                const struct link_config *config)
 {
-    transport_ = transport;
+    link_transport_ = transport;
     frame_ = frame;
-    config_ = config;
+    link_config_ = config;
     lanes_ = quad ? FPGA_CMD_QUAD : 0;
     read_failures_ = 0;
+    unanswered_ = 0;
+    over_ = 0;
+    session_number_ = 0;
+}
+
+void link_session_resume_(void)
+{
+    unanswered_ = 0;
+    over_ = 0;
+}
+
+void link_session_end_(void)
+{
+    over_ = 1;
+}
+
+uint32_t link_session_take_number_(void)
+{
+    return ++session_number_;
+}
+
+int link_session_over(void)
+{
+    return over_;
 }
 
 #ifdef LINK_DEBUG
@@ -129,9 +159,9 @@ static int busy_;
    the longest frame gets its time and a short one that hangs is given up early. */
 static link_ticks frame_ticks(uint32_t n_words)
 {
-    uint64_t us = (uint64_t)config_->frame_base_us + (uint64_t)config_->frame_word_us * n_words;
+    uint64_t us = (uint64_t)link_config_->frame_base_us + (uint64_t)link_config_->frame_word_us * n_words;
 
-    return (link_ticks)(us * transport_->ticks_per_ms / 1000u);
+    return (link_ticks)(us * link_transport_->ticks_per_ms / 1000u);
 }
 
 /* One frame through the transport, bounded in time. */
@@ -146,8 +176,8 @@ static int frame_run(const uint8_t head[5], uint32_t n_bytes, int write, uint32_
     }
     busy_ = 1;
 #endif
-    transport_->start(head, frame_, n_bytes, write);
-    status = transport_->finish(frame_ticks(n_words));
+    link_transport_->start(head, frame_, n_bytes, write);
+    status = link_transport_->finish(frame_ticks(n_words));
 #ifdef LINK_DEBUG
     busy_ = 0;
 #endif
@@ -156,13 +186,13 @@ static int frame_run(const uint8_t head[5], uint32_t n_bytes, int write, uint32_
 
 /* The closing byte is checked first: lanes at rest give a CRC that can pass by chance, and
    never a byte that is the complement of the one before it. */
-static int read_frame(uint16_t addr, uint32_t *words, uint32_t n, int incr)
+static int read_once(uint8_t lanes, uint16_t addr, uint32_t *words, uint32_t n, int incr)
 {
     uint8_t head[5];
     uint16_t crc;
     int status;
 
-    header(head, (uint8_t)(FPGA_CMD_SIGNATURE | lanes_ | (incr ? FPGA_CMD_INCR : 0)), addr, n);
+    header(head, (uint8_t)(FPGA_CMD_SIGNATURE | lanes | (incr ? FPGA_CMD_INCR : 0)), addr, n);
     status = frame_run(head, 4u * n + 3u, 0, n);
     if (status == LINK_OK && frame_[4u * n + 2u] != (uint8_t)~frame_[4u * n + 1u]) {
         status = LINK_BAD_CLOSE;
@@ -174,7 +204,6 @@ static int read_frame(uint16_t addr, uint32_t *words, uint32_t n, int incr)
         }
     }
     if (status != LINK_OK) {
-        read_failures_++;
         return status;
     }
     for (uint32_t i = 0; i < n; i++) {
@@ -182,6 +211,31 @@ static int read_frame(uint16_t addr, uint32_t *words, uint32_t n, int incr)
                  | ((uint32_t)frame_[4u * i + 2u] << 8) | frame_[4u * i + 3u];
     }
     return LINK_OK;
+}
+
+/* One read frame on the session's lanes, counted. A frame that fails its CRC was answered:
+   somebody is there. One whose closing byte is wrong, or that ran out of time, was not, and
+   enough of those in a row end the session. */
+static int read_frame(uint16_t addr, uint32_t *words, uint32_t n, int incr)
+{
+    int status = read_once(lanes_, addr, words, n, incr);
+
+    if (status != LINK_OK) {
+        read_failures_++;
+    }
+    if (status == LINK_BAD_CLOSE || status == LINK_TIMEOUT) {
+        if (++unanswered_ >= link_config_->unanswered_limit) {
+            over_ = 1;
+        }
+    } else {
+        unanswered_ = 0;
+    }
+    return status;
+}
+
+int link_probe_(uint16_t addr, uint32_t *word)
+{
+    return read_once(0, addr, word, 1, 0);
 }
 
 /* No register reacts to a read, so a frame that failed is simply sent again: up to the try
@@ -192,15 +246,21 @@ int link_read(uint16_t addr, uint32_t *words, uint32_t n, int incr)
     if (n == 0 || (incr && (uint32_t)addr + n > 0x10000u)) {
         return LINK_BAD_ARG;
     }
+    if (over_) {
+        return LINK_SESSION_OVER;
+    }
     while (n) {
         uint32_t chunk = n > FPGA_CMD_MAX_WORDS ? FPGA_CMD_MAX_WORDS : n;
-        link_ticks budget = config_->read_tries * frame_ticks(chunk);
-        link_ticks began = transport_->now();
+        link_ticks budget = link_config_->read_tries * frame_ticks(chunk);
+        link_ticks began = link_transport_->now();
         int result = LINK_OK;
 
-        for (uint32_t t = 0; t < config_->read_tries; t++) {
+        for (uint32_t t = 0; t < link_config_->read_tries; t++) {
             result = read_frame(addr, words, chunk, incr);
-            if (result == LINK_OK || (link_ticks)(transport_->now() - began) >= budget) {
+            if (over_) {
+                return LINK_SESSION_OVER;
+            }
+            if (result == LINK_OK || (link_ticks)(link_transport_->now() - began) >= budget) {
                 break;
             }
         }
@@ -222,6 +282,9 @@ int link_write(uint16_t addr, const uint32_t *words, uint32_t n, int incr)
 {
     if (n == 0 || (incr && (uint32_t)addr + n > 0x10000u)) {
         return LINK_BAD_ARG;
+    }
+    if (over_) {
+        return LINK_SESSION_OVER;
     }
     while (n) {
         uint32_t chunk = n > FPGA_CMD_MAX_WORDS ? FPGA_CMD_MAX_WORDS : n;

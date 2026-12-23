@@ -34,6 +34,7 @@ int main(void)
 
     uint32_t pass = 0;
     for (;;) {
+        struct link_session session;
         uint32_t idver[2] = {0, 0};
         uint32_t scratch, back = 0, failures, link_status, link_status2;
         int status;
@@ -41,6 +42,7 @@ int main(void)
         console_puts("pass ");
         console_hex(pass++);
         console_puts("\n");
+        (void)open_session(&session);   /* without one, every report below says so */
 
         failures = link_read_failures();
         status = link_read(FPGA_ID, idver, 2, 1);  /* one burst: ID then VERSION */

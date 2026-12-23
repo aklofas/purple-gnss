@@ -19,6 +19,32 @@ uint32_t report_failures(void)
     return failures_;
 }
 
+static void value(const char *name, uint32_t v)
+{
+    console_puts(name);
+    console_putc(' ');
+    console_hex(v);
+    console_puts("\n");
+}
+
+int open_session(struct link_session *s)
+{
+    int status = link_open(s);
+
+    if (status != LINK_OK) {
+        value("OPEN_FAILED", (uint32_t)status);
+        failures_++;
+        return 0;
+    }
+    value("SESSION", s->number);
+    value("N_CHANNELS", s->n_channels);
+    value("N_SUMS", s->n_sums);
+    value("N_INPUTS", s->n_inputs);
+    value("CODE_LEN_MAX", s->code_len_max);
+    value("BUILD_ID", s->build_id);
+    return 1;
+}
+
 uint32_t rd(uint16_t addr)
 {
     uint32_t v = 0;

@@ -135,41 +135,18 @@ int main(void)
 
     uint32_t pass = 0;
     for (;;) {
-        uint32_t id, version, n_channels, n_sums;
+        struct link_session session;
         uint32_t failures = link_read_failures();
 
         console_puts("pass ");
         console_hex(pass++);
         console_puts("\n");
         board_options("nucleo-evn-playback");
-        id = rd(FPGA_ID);
-        version = rd(FPGA_VERSION);
-        console_puts("ID ");
-        console_hex(id);
-        console_puts("\nVERSION ");
-        console_hex(version);
-        console_puts("\n");
-        if (id == FPGA_ID_VALUE && version == FPGA_VERSION_ALL) {
-            n_channels = rd(FPGA_N_CHANNELS);
-            console_puts("N_CHANNELS ");
-            console_hex(n_channels);
-            console_puts("\n");
-            n_sums = rd(FPGA_N_SUMS);   /* 8, or 6 from an image built ca */
-            console_puts("N_SUMS ");
-            console_hex(n_sums);
-            console_puts("\nCODE_LEN_MAX ");
-            console_hex(rd(FPGA_CODE_LEN_MAX));
-            console_puts("\nBUILD_ID ");
-            console_hex(rd(FPGA_BUILD_ID));
-            console_puts("\n");
-            if (n_channels < 1u || n_channels > 32u) {
-                /* 0 is also what a read gives that failed on every try */
-                console_puts("FAIL: N_CHANNELS is not 1 to 32\n");
-            } else {
-                run_channel(0, n_sums);
-                if (n_channels > 1u) {
-                    run_channel(n_channels - 1, n_sums);
-                }
+        if (open_session(&session)) {
+            /* N_SUMS is 8, or 6 from an image built ca */
+            run_channel(0, session.n_sums);
+            if (session.n_channels > 1u) {
+                run_channel(session.n_channels - 1, session.n_sums);
             }
         }
         console_puts("PASS_READ_FAILURES ");
