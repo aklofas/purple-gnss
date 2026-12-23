@@ -83,6 +83,7 @@ def check(runs: list[dict], expected: dict, n_channels: int) -> list[tuple[str, 
                 f"{name} CODE_WR_ADDR after the data code": (ch.get("CODE_WR_ADDR"), 0x200 + n_code[i]),
                 f"{name} DUMP_MISSED": (ch.get("DUMP_MISSED"), 0),
                 f"{name} dumps the program had no room for": (ch.get("DUMPS_DROPPED"), 0),
+                f"{name} dumps lost between two that were taken": (ch.get("DUMPS_LOST"), 0),
                 f"{name} number of dumps": (len(ch["dumps"]), len(want[i])),
                 f"{name} dumps equal the model's": (ch["dumps"], want[i]),
             }

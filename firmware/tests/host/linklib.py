@@ -19,6 +19,7 @@ from ctypes import (
     byref,
     c_char_p,
     c_int,
+    c_int32,
     c_uint8,
     c_uint16,
     c_uint32,
@@ -64,6 +65,10 @@ class Session(Structure):
                                         "code_len_max", "build_id", "input_fmt")),
         ("baseline", Counters),
     ]  # fmt: skip
+
+
+class Dump(Structure):
+    _fields_ = [("count", c_uint32), ("sums", c_int32 * 8)]  # ie qe ip qp il ql ipd qpd
 
 
 class SlotCfg(Structure):
@@ -123,6 +128,11 @@ def load() -> ctypes.CDLL:
     lib.link_host_set_stop.argtypes, lib.link_host_set_stop.restype = [STOP], None
     lib.link_open.argtypes, lib.link_open.restype = [POINTER(Session)], c_int
     lib.link_session_over.restype = c_int
+    lib.link_service_reset.argtypes, lib.link_service_reset.restype = [POINTER(Session)], None
+    lib.link_pending.argtypes, lib.link_pending.restype = [POINTER(c_uint32)], c_int
+    lib.link_take_dump.argtypes = [c_int, POINTER(Dump), POINTER(c_uint32)]
+    lib.link_take_dump.restype = c_int
+    lib.link_commit.argtypes, lib.link_commit.restype = [c_int, c_uint32, c_uint32], c_int
     lib.link_slot_begin.argtypes = [POINTER(SlotJob), c_int, POINTER(SlotCfg)]
     lib.link_slot_begin.restype = None
     lib.link_slot_step.argtypes, lib.link_slot_step.restype = [POINTER(SlotJob), c_uint32], c_int
@@ -328,6 +338,8 @@ class Registers(Script):
         fault = self.faults.pop(len(self.frames) - 1, None)
         if fault:
             return fault
+        if self.steps:  # what a test scripted comes before the registers' own answer
+            return self.steps.pop(0)
         if self.silent:
             return Step("raw", level=0x00)
         addrs = [f.addr + i if f.incr else f.addr for i in range(f.n)]
@@ -395,6 +407,22 @@ class Link:
     def open(self) -> tuple[int, Session]:
         s = Session()
         return self.lib.link_open(byref(s)), s
+
+    def serve(self) -> Session:
+        """Open a session and reset the service for it."""
+        status, s = self.open()
+        assert status == OK
+        self.lib.link_service_reset(byref(s))
+        return s
+
+    def pending(self, fill: int = 0xA5A5A5A5) -> tuple[int, int]:
+        mask = c_uint32(fill)
+        return self.lib.link_pending(byref(mask)), mask.value
+
+    def take_dump(self, k: int, fill: int = 0x77) -> tuple[int, Dump, int]:
+        """(status, the dump, the dumps lost before it): untouched fields keep `fill`."""
+        d, lost = Dump(fill, (c_int32 * 8)(*([fill] * 8))), c_uint32(fill)
+        return self.lib.link_take_dump(k, byref(d), byref(lost)), d, lost.value
 
     def counters(self, fill: int = 0) -> tuple[int, Counters]:
         c = Counters(fill, fill, fill, fill)

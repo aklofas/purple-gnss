@@ -15,6 +15,7 @@
  * Wiring and console as in id.c.
  */
 #include "board.h"
+#include "fpga_service.h"
 #include "report.h"
 #include "data.h"
 
@@ -43,8 +44,8 @@ static void show(uint32_t k, const char *name, uint32_t v)
 
 static void run_channel(uint32_t k, uint32_t n_sums)
 {
-    static struct dump dumps[MAX_DUMPS];
-    uint32_t n = 0, dropped = 0, polls = 0, pending, status = 0, last = 0;
+    static struct link_dump dumps[MAX_DUMPS];
+    uint32_t n = 0, dropped = 0, lost = 0, polls = 0, pending, status = 0;
     uint32_t failures = link_read_failures(), link_status, link_status2;
     const struct link_slot_cfg cfg = {
         .input = 0, .code_len = CODE_LEN_CHIPS, .code = code_words,
@@ -73,14 +74,11 @@ static void run_channel(uint32_t k, uint32_t n_sums)
         if (pending & (1u << k)) {
             /* a torn read, or a dump that landed after the burst, leaves the bit set: the
                next round reads again */
-            struct dump d;
-            int result = link_read_dump((int)k, n_sums, last, &d);
-            if (result == LINK_DUMP_BAD_SUMS) {
-                show(k, "BAD_N_SUMS", n_sums);
-                return;
-            }
-            if (result == LINK_DUMP_OK) {
-                last = d.count;
+            struct link_dump d;
+            uint32_t before = 0;
+            int result = link_take_dump((int)k, &d, &before);
+            if (result == LINK_OK || result == LINK_GAP) {
+                lost += before;
                 if (n < MAX_DUMPS) {
                     dumps[n++] = d;
                 } else {
@@ -92,7 +90,7 @@ static void run_channel(uint32_t k, uint32_t n_sums)
         if ((status & FPGA_STATUS_PB_DONE) && !pending && !rd(FPGA_DUMP_PENDING)) {
             break;
         }
-        if (++polls == MAX_POLLS) {
+        if (++polls == MAX_POLLS || link_session_over()) {
             show(k, "TIMEOUT_PENDING", pending);
             break;
         }
@@ -100,16 +98,15 @@ static void run_channel(uint32_t k, uint32_t n_sums)
 
     for (uint32_t i = 0; i < n; i++) {
         label(k, "dump");
-        const int32_t sums[8] = {dumps[i].ie, dumps[i].qe, dumps[i].ip, dumps[i].qp, dumps[i].il,
-                                 dumps[i].ql, dumps[i].ipd, dumps[i].qpd};
         console_hex(dumps[i].count);
         for (uint32_t j = 0; j < n_sums; j++) {
             console_putc(' ');
-            console_hex((uint32_t)sums[j]);
+            console_hex((uint32_t)dumps[i].sums[j]);
         }
         console_puts("\n");
     }
     show(k, "DUMPS_DROPPED", dropped);
+    show(k, "DUMPS_LOST", lost);
     show(k, "DUMP_MISSED", rd(FPGA_CH(k, FPGA_DUMP_MISSED)));
     show(k, "SAMPLE_CNT_LO", rd(FPGA_SAMPLE_CNT_LO));
     show(k, "STATUS", status);
@@ -136,6 +133,7 @@ int main(void)
         console_puts("\n");
         board_options("nucleo-evn-playback");
         if (open_session(&session)) {
+            link_service_reset(&session);
             /* N_SUMS is 8, or 6 from an image built ca */
             run_channel(0, session.n_sums);
             if (session.n_channels > 1u) {

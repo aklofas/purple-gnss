@@ -20,4 +20,7 @@ void link_session_resume_(void);          /* frames go out again, nothing unansw
 void link_session_end_(void);             /* every call returns LINK_SESSION_OVER */
 uint32_t link_session_take_number_(void); /* one higher than the last since link_init */
 
+/* slot k was programmed: its dump counts begin again */
+void link_service_void_slot_(int k);
+
 #endif
