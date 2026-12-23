@@ -853,7 +853,8 @@ def _navigation_text(lines: list[str], body: int, path) -> io.StringIO:
     after a spare one off in one of them (the accuracy as the health word, or a group
     delay as the accuracy), drops a record, or refuses the file. Without them, every
     record reads the same. For the same reason a GPS fit interval left blank, as one that
-    is not known may be, is given as the zero that says so.
+    is not known may be, is given as the zero that says so: a GPS record with the blank
+    and numbers in the spare fields after it is one that parser drops.
 
     An exponent written with a lowercase d, which RINEX 3.05 (6.8) allows beside E, e and
     D, becomes a D: that parser reads a record with one as empty.
