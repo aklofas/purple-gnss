@@ -1918,8 +1918,8 @@ def _outage_run(seconds, unhealthy, no_base_phase, bad_code_at):
 def test_an_outage_counts_on_while_a_restarted_ambiguity_has_no_state():
     # as above, but the base has no phase of G02 at 1 and 2 s: the flag at 1 s ends the
     # ambiguity and none begins until 3 s, on a base code 60 m off. The two seconds without
-    # a state count as the three before and after them: the outage ends at 6 s as it would
-    # have without the flag, and the satellite is back in the solution there
+    # a state count as the three after them do: the outage ends at 6 s as it would have
+    # without the flag, and the satellite is back in the solution there
     seen = _outage_run(10, unhealthy=range(1, 6), no_base_phase=(1, 2), bad_code_at=3)
     assert [outc for _, outc in seen[:7]] == [0, None, None, 3, 4, 5, 0]
     assert [ns for ns, _ in seen] == [6] + [5] * 5 + [6] * 4
@@ -1932,6 +1932,11 @@ def test_an_outage_count_is_dropped_when_no_ambiguity_begins_in_time():
     seen = _outage_run(14, unhealthy=range(8, 13), no_base_phase=range(1, 8), bad_code_at=8)
     assert [outc for _, outc in seen[8:14]] == [0, 1, 2, 3, 4, 5]
     assert [ns for ns, _ in seen[8:]] == [5] * 6
+    # the count is kept through five epochs and dropped on the sixth: an ambiguity that
+    # begins at 5 s takes it over, one that begins at 6 s starts at zero
+    for back, count in ((5, 5), (6, 0)):
+        seen = _outage_run(14, range(1, 13), no_base_phase=range(1, back), bad_code_at=back)
+        assert seen[back][1] == count
 
 
 @pytest.mark.parametrize("change_limit", [0.0, 0.03])
