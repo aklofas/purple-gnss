@@ -11,6 +11,7 @@
 #include <math.h>
 #include <string.h>
 #include "board.h"
+#include "clock_ratio.h"
 #include "fpga_regs.h"
 #include "service.h"
 #include "service_data.h"
@@ -85,7 +86,11 @@ struct report {
     uint64_t ratio;
 };
 
-enum { PROGRAM_SLOT, READ_START, WRITE_MEAS_PERIOD, RUN, HALT };
+/* where the run is, and what the request under way asked for */
+enum { MEASURE, PROGRAM_SLOT, READ_START, WRITE_MEAS_PERIOD, RUN, HALT };
+enum { STAMP, STAMP_AGAIN, SLOT, START, MEAS_PERIOD, SET, BULK };
+/* edges of the event input without a second stamp before the measurement is given up */
+#define MEASURE_EDGES 20u
 
 static struct slot slot_[N];
 static struct figures now_;
@@ -99,8 +104,16 @@ static link_ticks second_ticks_, set_ticks_, bin_ticks_, second_due_, set_due_;
 static int running_, pending_report_, done_;
 /* the traffic: one request at a time */
 static struct link_request request_;
-static int phase_, request_out_, bulk_data_, halt_status_;
+static int phase_, asked_, request_out_, bulk_data_;
 static uint32_t slot_next_, words_[2], requests_[3], set_seq_;
+static const char *halt_name_;
+static uint32_t halt_words_[2], halt_n_;
+/* the clocks' ratio from the event input's stamps: the ticks between two edges, or 0 when
+   the shell gives the ratio; the four words of a stamp, the first three read */
+static struct link_ratio stamp_;
+static uint32_t edge_ticks_, stamp_words_[4];
+static int stamp_half_;
+static link_ticks stamp_due_, measure_end_;
 static struct link_meas set_[FPGA_N_SLOTS];
 #if SERVICE_BULK
 static uint32_t bulk_[BULK_WORDS];
@@ -231,9 +244,39 @@ static int capture(link_ticks *t)
 
 /* ---- the traffic beside the dumps ---- */
 
+static int due(link_ticks at)
+{
+    return (int32_t)(board_now() - at) >= 0;
+}
+
 static int set_due(void)
 {
-    return SERVICE_SET_READ && (int32_t)(board_now() - set_due_) >= 0;
+    return SERVICE_SET_READ && due(set_due_);
+}
+
+/* A stamp is read while the ratio is measured for the first time and during the run, not
+   while the slots are programmed; its second half follows its first at once. */
+static int stamp_due(void)
+{
+    return edge_ticks_ && (stamp_half_ || ((phase_ == MEASURE || phase_ == RUN) && due(stamp_due_)));
+}
+
+static void read_request(struct link_request *r, uint16_t addr, uint32_t *words, uint32_t n)
+{
+    r->kind = LINK_REQ_READ;
+    r->addr = addr;
+    r->words = words;
+    r->n = n;
+    r->incr = 1;
+}
+
+static void write_request(struct link_request *r, uint16_t addr, uint32_t *words, uint32_t n)
+{
+    r->kind = LINK_REQ_WRITE;
+    r->addr = addr;
+    r->words = words;
+    r->n = n;
+    r->incr = 0;
 }
 
 static struct link_request *next_request(void *ctx)
@@ -241,50 +284,43 @@ static struct link_request *next_request(void *ctx)
     struct link_request *r = &request_;
 
     (void)ctx;
-    if (request_out_) {
+    if (request_out_ || phase_ == HALT) {
         return 0;
     }
-    switch (phase_) {
-    case PROGRAM_SLOT:
+    if (stamp_due()) {
+        /* the event's number and its sample count, then the number again: an edge that
+           lands between the two reads shows in it */
+        asked_ = stamp_half_ ? STAMP_AGAIN : STAMP;
+        read_request(r, FPGA_EVT_SEQ, stamp_half_ ? stamp_words_ + 3 : stamp_words_, stamp_half_ ? 1u : 3u);
+    } else if (phase_ == PROGRAM_SLOT) {
+        asked_ = SLOT;
         r->kind = LINK_REQ_SLOT;
         link_slot_begin(&r->slot, (int)slot_next_, &service_slots[slot_next_]);
-        break;
-    case READ_START:
-        r->kind = LINK_REQ_READ;
-        r->addr = FPGA_CH(slot_next_, FPGA_CH_START_SAMPLE_LO);
-        r->words = words_;
-        r->n = 2;
-        r->incr = 1;
-        break;
-    case WRITE_MEAS_PERIOD:
+    } else if (phase_ == READ_START) {
+        asked_ = START;
+        read_request(r, FPGA_CH(slot_next_, FPGA_CH_START_SAMPLE_LO), words_, 2);
+    } else if (phase_ == WRITE_MEAS_PERIOD) {
         /* the strobes begin once every slot runs: a latch has a slot's samples to count */
+        asked_ = MEAS_PERIOD;
         words_[0] = SERVICE_MEAS_SAMPLES;
-        r->kind = LINK_REQ_WRITE;
-        r->addr = FPGA_MEAS_PERIOD;
-        r->words = words_;
-        r->n = 1;
-        r->incr = 0;
-        break;
-    case RUN:
-        if (set_due()) {
-            r->kind = LINK_REQ_SET;
-            link_set_begin(&r->set, cfg_.slots, set_);
-            break;
-        }
+        write_request(r, FPGA_MEAS_PERIOD, words_, 1);
+    } else if (phase_ == RUN && set_due()) {
+        asked_ = SET;
+        r->kind = LINK_REQ_SET;
+        link_set_begin(&r->set, cfg_.slots, set_);
 #if SERVICE_BULK
+    } else if (phase_ == RUN) {
         /* input 0's playback memory, which nothing plays: its address, then a block */
+        asked_ = BULK;
         words_[0] = 0;
-        r->kind = LINK_REQ_WRITE;
-        r->addr = bulk_data_ ? FPGA_PB_DATA0 : FPGA_PB_ADDR0;
-        r->words = bulk_data_ ? bulk_ : words_;
-        r->n = bulk_data_ ? BULK_WORDS : 1u;
-        r->incr = 0;
+        if (bulk_data_) {
+            write_request(r, FPGA_PB_DATA0, bulk_, BULK_WORDS);
+        } else {
+            write_request(r, FPGA_PB_ADDR0, words_, 1);
+        }
         bulk_data_ = !bulk_data_;
-        break;
-#else
-        return 0;
 #endif
-    default:
+    } else {
         return 0;
     }
     work_++;
@@ -292,18 +328,61 @@ static struct link_request *next_request(void *ctx)
     return r;
 }
 
+/* The run ends without seconds: service_second prints the line. */
+static void halt(const char *name, uint32_t a, uint32_t b, uint32_t n)
+{
+    phase_ = HALT;
+    halt_name_ = name;
+    halt_words_[0] = a;
+    halt_words_[1] = b;
+    halt_n_ = n;
+}
+
+static void stamp_done(int status)
+{
+    /* during the run a stamp a second, which is the ratio to a part in ten million; before
+       it one an edge, so that the first ratio comes with the second edge */
+    stamp_due_ = board_now() + (phase_ == RUN ? second_ticks_ : edge_ticks_);
+    if (status == LINK_OK && link_ratio_words(&stamp_, stamp_words_, edge_ticks_)) {
+        service_ratio(stamp_.q32);
+    }
+    if (phase_ != MEASURE) {
+        return;
+    }
+    if (stamp_.valid) {
+        phase_ = PROGRAM_SLOT;
+    } else if (due(measure_end_)) {
+        /* no two stamps: the event input has no edges, or the two clocks' ratio is not
+           one this program can use. No slot is programmed. */
+        halt("RATIO_FAILED", stamp_words_[0], 0, 1);
+    }
+}
+
 static void request_done(void *ctx, struct link_request *r, int status)
 {
     (void)ctx;
     request_out_ = 0;
     requests_[status == LINK_OK ? 0 : status == LINK_MOVED ? 2 : 1]++;
-    switch (phase_) {
-    case PROGRAM_SLOT:
-        /* a slot that did not come up ends the run: service_second reports it */
-        phase_ = status == LINK_OK ? READ_START : HALT;
-        halt_status_ = status;
+    switch (asked_) {
+    case STAMP:
+        stamp_half_ = status == LINK_OK;
+        if (!stamp_half_) {
+            stamp_done(status);
+        }
         break;
-    case READ_START:
+    case STAMP_AGAIN:
+        stamp_half_ = 0;
+        stamp_done(status);
+        break;
+    case SLOT:
+        /* a slot that did not come up ends the run */
+        if (status == LINK_OK) {
+            phase_ = READ_START;
+        } else {
+            halt("SLOT_FAILED", slot_next_, (uint32_t)status, 2);
+        }
+        break;
+    case START:
         if (status != LINK_OK) {
             break;      /* asked again */
         }
@@ -317,15 +396,13 @@ static void request_done(void *ctx, struct link_request *r, int status)
         phase_ = SERVICE_SET_READ ? WRITE_MEAS_PERIOD : RUN;
         running_ = 1;
         second_due_ = board_now() + second_ticks_;
+        stamp_due_ = second_due_;
         break;
-    case WRITE_MEAS_PERIOD:
+    case MEAS_PERIOD:
         phase_ = RUN;
         set_due_ = board_now();
         break;
-    case RUN:
-        if (r->kind != LINK_REQ_SET) {
-            break;
-        }
+    case SET:
         set_due_ = board_now() + set_ticks_;
         /* each strobe's set once; before the first strobe the latches hold nothing */
         if (status == LINK_OK && r->set.seq != set_seq_ && r->set.seq != 0u && now_.n_sets < SETS) {
@@ -341,7 +418,7 @@ static void request_done(void *ctx, struct link_request *r, int status)
 
 int service_traffic_waiting(void)
 {
-    return request_out_ || phase_ < RUN || (phase_ == RUN && (SERVICE_BULK || set_due()));
+    return request_out_ || phase_ < RUN || (phase_ == RUN && (SERVICE_BULK || set_due() || stamp_due()));
 }
 
 /* ---- the run ---- */
@@ -389,9 +466,11 @@ static void line(const char *name, const uint32_t *v, uint32_t n)
     console_puts("\n");
 }
 
-int service_setup(const struct link_session *s, int (*irq_level)(void), int (*irq_capture)(link_ticks *t))
+int service_setup(const struct link_session *s, int (*irq_level)(void), int (*irq_capture)(link_ticks *t),
+                  uint32_t ticks_per_edge)
 {
-    static const uint32_t input_fmt = 2u, enable = FPGA_CTRL_ENABLE;  /* input 1 is complex */
+    /* input 1 is complex; the event input stamps rising edges */
+    static const uint32_t input_fmt = 2u, enable = FPGA_CTRL_ENABLE, evt = FPGA_EVT_ENABLE;
     int status;
 
     if (!fits(s)) {
@@ -402,8 +481,11 @@ int service_setup(const struct link_session *s, int (*irq_level)(void), int (*ir
     now_.lat_min = UINT32_MAX;
     memset(requests_, 0, sizeof requests_);
     captures_ = work_ = sec_ = set_seq_ = slot_next_ = 0;
-    running_ = pending_report_ = done_ = request_out_ = bulk_data_ = 0;
-    phase_ = PROGRAM_SLOT;
+    running_ = pending_report_ = done_ = request_out_ = bulk_data_ = stamp_half_ = 0;
+    memset(&stamp_, 0, sizeof stamp_);
+    edge_ticks_ = ticks_per_edge;
+    ratio_ = 0;
+    phase_ = edge_ticks_ ? MEASURE : PROGRAM_SLOT;
     for (uint32_t i = 0; i < 256u; i++) {
         uint32_t c = i;
 
@@ -449,10 +531,15 @@ int service_setup(const struct link_session *s, int (*irq_level)(void), int (*ir
     if (status == LINK_OK) {
         status = link_write(FPGA_CTRL, &enable, 1, 0);
     }
+    if (status == LINK_OK && edge_ticks_) {
+        status = link_write(FPGA_EVT_CTRL, &evt, 1, 0);
+    }
     if (status != LINK_OK) {
         refused("WRITE", (uint32_t)status);
         return -1;
     }
+    stamp_due_ = board_now();
+    measure_end_ = stamp_due_ + MEASURE_EDGES * edge_ticks_;
     return 0;
 }
 
@@ -484,10 +571,9 @@ int service_second(void)
     struct link_counters c = {0, 0, 0, 0};
 
     if (phase_ == HALT && !done_) {
-        /* no run: the line names the slot and what its programming returned */
-        const uint32_t v[2] = {slot_next_, (uint32_t)halt_status_};
-
-        line("SLOT_FAILED", v, 2);
+        /* no run: SLOT_FAILED with the slot and what its programming returned, or
+           RATIO_FAILED with the event number last read */
+        line(halt_name_, halt_words_, halt_n_);
         done_ = 1;
         return 0;
     }

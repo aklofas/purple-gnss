@@ -179,7 +179,7 @@ int main(void)
 {
     board_init();
     link_init(&board_transport, board_frame(), LINK_QUAD, &LINK_CONFIG_DEFAULT);
-    board_banner("nucleo-evn-playback-l5");
+    board_banner("nucleo-evn-playback-l5", "");
 
     uint32_t pass = 0;
     for (;;) {
@@ -189,7 +189,7 @@ int main(void)
         console_puts("pass ");
         console_hex(pass++);
         console_puts("\n");
-        board_options("nucleo-evn-playback-l5");
+        board_options("nucleo-evn-playback-l5", "");
         console_puts("PILOT_SIGNAL " PILOT_SIGNAL "\nPILOT_PRN ");
         console_hex(PILOT_PRN);
         console_puts("\nCA_PRN ");

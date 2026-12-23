@@ -30,7 +30,7 @@ int main(void)
 {
     board_init();
     link_init(&board_transport, board_frame(), LINK_QUAD, &LINK_CONFIG_DEFAULT);
-    board_banner("nucleo-evn-id");
+    board_banner("nucleo-evn-id", "");
 
     uint32_t pass = 0;
     for (;;) {

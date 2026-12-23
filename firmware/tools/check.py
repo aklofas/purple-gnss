@@ -2,7 +2,7 @@
 build/expected.json (steps 4 and 5 of the EVN README's first test, register map 0x0500
 with checked frames).
 
-    check.py --channels N --build-id HEX --options QUAD PRESCALER SSHIFT IOSPEED HEADER_ALT
+    check.py --channels N --build-id HEX --options QUAD PRESCALER SSHIFT IOSPEED HEADER_ALT CLOCK MOVER
 
 Exit status 0 when the pass came from the program and build the row asks for, the image is
 the one asked for, slot 0 and the image's last slot ran and returned the model's dumps, and the
@@ -19,7 +19,7 @@ from pathlib import Path
 from paths import BUILD, console_port
 
 PROGRAM = "nucleo-evn-playback"
-OPTIONS = ("QUAD", "PRESCALER", "SSHIFT", "IOSPEED", "HEADER_ALT")
+OPTIONS = ("QUAD", "PRESCALER", "SSHIFT", "IOSPEED", "HEADER_ALT", "CLOCK", "MOVER")
 
 
 def signed32(v: int) -> int:

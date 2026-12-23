@@ -32,6 +32,23 @@ IOSPEED ?= 1
 HEADER_ALT ?= 0
 # The pilot signal of the two-band playback program, l5 or e5a: each has its own data files.
 PILOT ?= l5
+# The clock tree: hsi, the 64 MHz the microcontroller boots with, or pll, a 520 MHz core
+# with the OCTOSPI on a 200 MHz clock of its own (make flash-service CLOCK=pll QUAD=1
+# PRESCALER=7 is a 25 MHz link). See targets/nucleo-h723zg/board.c.
+CLOCK ?= hsi
+ifeq ($(filter hsi pll,$(CLOCK)),)
+$(error CLOCK is hsi or pll, not '$(CLOCK)')
+endif
+# The service program: KERNEL 0 is one loop without a kernel; PERIOD_SAMPLES is the code
+# period of its slots in samples; a run lasts SECONDS; SET_READ=1 reads a measurement set
+# at each strobe and BULK=1 writes a playback memory beside the service; STANDIN=0 leaves
+# out the stand-in for a loop's arithmetic.
+KERNEL ?= 0
+PERIOD_SAMPLES ?= 37500
+SECONDS ?= 60
+SET_READ ?= 0
+BULK ?= 0
+STANDIN ?= 1
 
 CC = arm-none-eabi-gcc
 SIZE = arm-none-eabi-size
@@ -44,7 +61,10 @@ CFLAGS = $(ARCH) -O2 -g -std=c11 -Wall -Wextra -Werror -ffp-contract=off \
          -DSTM32H723xx -DUSE_PWR_LDO_SUPPLY \
          -I$(CMSIS_CORE)/Include -I$(CMSIS_DEVICE)/Include -I$(TARGET) -Ilink -I$(BUILD) \
          -DLINK_QUAD=$(QUAD) -DOSPI_PRESCALER=$(PRESCALER)u -DOSPI_SSHIFT=$(SSHIFT) \
-         -DLINK_IO_SPEED=$(IOSPEED) -DOSPI_HEADER_ALT=$(HEADER_ALT)
+         -DLINK_IO_SPEED=$(IOSPEED) -DOSPI_HEADER_ALT=$(HEADER_ALT) \
+         -DBOARD_CLOCK_PLL=$(if $(filter pll,$(CLOCK)),1,0)
+SERVICE_CFLAGS = -DSERVICE_SECONDS=$(SECONDS) -DSERVICE_SET_READ=$(SET_READ) \
+                 -DSERVICE_BULK=$(BULK) -DSERVICE_STANDIN=$(STANDIN)
 KERNEL_CFLAGS = -I$(FREERTOS_KERNEL)/include -I$(FREERTOS_KERNEL)/portable/GCC/$(KERNEL_PORT)
 # Without the compiler's start files: their _start would pull in exit and the C library's
 # streams. A linker warning fails the build.
@@ -59,7 +79,7 @@ KERNEL_SOURCES = $(FREERTOS_KERNEL)/tasks.c $(FREERTOS_KERNEL)/queue.c $(FREERTO
 
 PROGRAMS = id playback playback_l5 corrupt
 
-all: $(PROGRAMS:%=$(BUILD)/%.elf)
+all: $(PROGRAMS:%=$(BUILD)/%.elf) $(BUILD)/service.elf
 
 paths:
 	@echo "CMSIS_CORE=$(CMSIS_CORE)"
@@ -70,8 +90,11 @@ paths:
 # this file, only when its text is no longer the one asked for.
 stamp = $(shell mkdir -p $(BUILD)/obj; echo "$(2)" | cmp -s - $(BUILD)/$(1) || echo "$(2)" > $(BUILD)/$(1))
 $(call stamp,options,$(CMSIS_CORE) $(CMSIS_DEVICE) $(FREERTOS_KERNEL) \
-    $(QUAD) $(PRESCALER) $(SSHIFT) $(IOSPEED) $(HEADER_ALT) $(PILOT))
+    QUAD=$(QUAD) PRESCALER=$(PRESCALER) SSHIFT=$(SSHIFT) IOSPEED=$(IOSPEED) \
+    HEADER_ALT=$(HEADER_ALT) PILOT=$(PILOT) CLOCK=$(CLOCK) KERNEL=$(KERNEL) SECONDS=$(SECONDS) \
+    SET_READ=$(SET_READ) BULK=$(BULK) STANDIN=$(STANDIN) .)
 $(call stamp,captures,$(PYRX_CAPTURES))
+$(call stamp,slots,$(PERIOD_SAMPLES))
 
 # objects(sources): the object files of a list of sources, one directory for all.
 objects = $(addprefix $(BUILD)/obj/,$(addsuffix .o,$(basename $(notdir $(1)))))
@@ -81,20 +104,24 @@ define compile
 $(call objects,$(1)): $(1) $(BUILD)/options | paths
 	$$(CC) $$(CFLAGS) $(2) -c $$< -o $$@
 endef
-BOARD_SOURCES = $(TARGET)/board.c $(TARGET)/ospi.c $(TARGET)/report.c $(wildcard link/*.c)
+BOARD_SOURCES = $(TARGET)/board.c $(TARGET)/ospi.c $(TARGET)/timebase.c $(TARGET)/report.c \
+                $(wildcard link/*.c)
+SERVICE_SOURCES = $(TARGET)/service.c $(TARGET)/service_bare.c
 $(foreach source,$(DEVICE_SOURCES) $(BOARD_SOURCES),$(eval $(call compile,$(source),)))
 $(foreach program,id playback corrupt,$(eval $(call compile,$(TARGET)/$(program).c,)))
 $(eval $(call compile,$(TARGET)/playback_l5.c,'-DPILOT_DATA_H="data_$(PILOT).h"'))
+$(foreach source,$(SERVICE_SOURCES),$(eval $(call compile,$(source),$$(SERVICE_CFLAGS))))
 $(foreach source,$(KERNEL_SOURCES) $(TARGET)/kernel_check.c,$(eval $(call compile,$(source),$$(KERNEL_CFLAGS))))
 
 # link(program, sources): the rule for one program.
 define link
 $(BUILD)/$(1).elf: $(call objects,$(2)) $(TARGET)/h723zg.ld
-	$$(CC) $(call objects,$(2)) $$(LDFLAGS) -Wl,-Map=$(BUILD)/$(1).map -o $$@
+	$$(CC) $(call objects,$(2)) $$(LDFLAGS) -Wl,-Map=$(BUILD)/$(1).map -lm -o $$@
 	$$(SIZE) $$@
 endef
 $(eval $(call link,kernel_check,$(TARGET)/kernel_check.c $(KERNEL_SOURCES) $(DEVICE_SOURCES)))
 $(foreach program,$(PROGRAMS),$(eval $(call link,$(program),$(TARGET)/$(program).c $(BOARD_SOURCES) $(DEVICE_SOURCES))))
+$(eval $(call link,service,$(SERVICE_SOURCES) $(BOARD_SOURCES) $(DEVICE_SOURCES)))
 
 # The playback programs are built with the samples they play and the words they load: a
 # header is made again when its generator, the model or the recordings' directory changes.
@@ -108,6 +135,12 @@ $(BUILD)/data_e5a.h: tools/gen_data_l5.py tools/paths.py $(MODEL) $(BUILD)/captu
 $(call objects,$(TARGET)/playback.c): $(BUILD)/data.h
 $(call objects,$(TARGET)/playback_l5.c): $(BUILD)/data_$(PILOT).h
 data: $(BUILD)/data.h $(BUILD)/data_$(PILOT).h
+
+# The service program is built with its slots: their codes and first steps, and beside the
+# header the same slots for the checker (build/service_slots.json).
+$(BUILD)/service_data.h: tools/gen_service.py tools/schedule.py tools/paths.py $(BUILD)/slots
+	$(PYTHON) tools/gen_service.py $(PERIOD_SAMPLES)
+$(call objects,$(TARGET)/service.c): $(BUILD)/service_data.h
 
 # The register header is committed; this writes it again from the model's map.
 regs:
@@ -132,6 +165,7 @@ flash-id: $(BUILD)/id.elf
 flash-playback: $(BUILD)/playback.elf
 flash-playback-l5: $(BUILD)/playback_l5.elf
 flash-corrupt: $(BUILD)/corrupt.elf
+flash-service: $(BUILD)/service.elf
 flash-%:
 	$(FLASH_TOOL) -c port=SWD -w $< -v -rst
 
@@ -144,4 +178,4 @@ clean:
 -include $(wildcard $(BUILD)/obj/*.d)
 
 .PHONY: all paths third-party-check data regs host-lib host-lib-sanitize clean \
-        flash-id flash-playback flash-playback-l5 flash-corrupt
+        flash-id flash-playback flash-playback-l5 flash-corrupt flash-service

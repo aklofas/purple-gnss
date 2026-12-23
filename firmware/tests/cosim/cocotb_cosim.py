@@ -15,7 +15,9 @@ top level has them with nothing connected.
 
 Every frame is written to the file COSIM_FRAMES names. COSIM_HOLD ("address nth
 nanoseconds") keeps the nth write frame to an address back that long; COSIM_DAMAGE
-("address nth byte bit") flips a bit of its bytes after the header.
+("address nth byte bit") flips a bit of its bytes after the header. COSIM_EDGE is the period
+in nanoseconds of the rising edges on the event input, which the program is told as well;
+with COSIM_EDGES_OFF the input stays low all the same.
 """
 
 import os
@@ -127,6 +129,17 @@ async def program_runs_a_pass(dut):
 async def program_runs_the_service(dut):
     await start(dut)
     dut.pin_valid.value = 1
+    edge = int(os.environ.get("COSIM_EDGE") or 0)
+    if edge and not os.environ.get("COSIM_EDGES_OFF"):
+
+        async def edges():
+            while True:
+                dut.evt_in.value = 1
+                await Timer(edge // 2, unit="ns")
+                dut.evt_in.value = 0
+                await Timer(edge - edge // 2, unit="ns")
+
+        cocotb.start_soon(edges())
     rated = SpiMaster(dut, RATED_NS)
     # a run of forty dumps a slot makes a few thousand
     await serve(dut, lambda n: rated, 40_000)

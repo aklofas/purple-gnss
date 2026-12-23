@@ -8,9 +8,24 @@
 #include <stdint.h>
 #include "link_transport.h"
 
-/* The OCTOSPI's kernel clock is rcc_hclk3, 64 MHz; CLK = 64 MHz / (PRESCALER + 1): 14 gives
-   4.27 MHz, 3 gives 16 MHz, 2 gives 21.3 MHz, 1 gives 32 MHz. */
+/* The OCTOSPI's kernel clock and CLK = kernel clock / (PRESCALER + 1). On the HSI the
+   kernel clock is rcc_hclk3, 64 MHz: 14 gives 4.27 MHz, 3 gives 16 MHz, 2 gives 21.3 MHz,
+   1 gives 32 MHz. Under the PLL it is PLL2's R output, 200 MHz: 49 gives 4 MHz, 15 gives
+   12.5 MHz, 9 gives 20 MHz, 7 gives 25 MHz, each with a clock of even halves. */
+#ifndef BOARD_CLOCK_PLL
+#define BOARD_CLOCK_PLL 0
+#endif
+#if BOARD_CLOCK_PLL
+#define OSPI_KERNEL_MHZ 200u
+#define OSPI_KERNEL_TEXT "200"
+#else
 #define OSPI_KERNEL_MHZ 64u
+#define OSPI_KERNEL_TEXT "64"
+#endif
+/* How a frame's bytes are moved: 0 by the processor's loop. */
+#ifndef OSPI_MOVER_DMA
+#define OSPI_MOVER_DMA 0
+#endif
 #ifndef OSPI_PRESCALER
 #define OSPI_PRESCALER 14u
 #endif

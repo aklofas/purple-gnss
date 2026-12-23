@@ -154,17 +154,37 @@ void led_toggle(void)
 {
 }
 
-void board_banner(const char *program)
+void console_defer(int on)
 {
+    (void)on;
+}
+
+void console_drain(void)
+{
+}
+
+void board_banner(const char *program, const char *more)
+{
+    (void)more;
     console_puts(program);
     console_puts(": host simulation\n");
 }
 
-void board_options(const char *program)
+void board_options(const char *program, const char *more)
 {
     console_puts("OPTIONS ");
     console_puts(program);
-    console_puts(" host simulation\n");
+    console_puts(" host simulation");
+    console_puts(more);
+    console_puts("\n");
+}
+
+/* The simulation drives the event input with an edge every COSIM_EDGE nanoseconds. */
+uint32_t board_event_edges(void)
+{
+    const char *edge = getenv("COSIM_EDGE");
+
+    return edge ? (uint32_t)strtoul(edge, 0, 10) : 0u;
 }
 
 /* The programs wait between passes: on the host one pass is the run. */

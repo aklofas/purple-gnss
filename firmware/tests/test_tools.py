@@ -17,7 +17,7 @@ import gen_service
 import schedule
 
 BUILD_ID = 0x1B859A70
-ROW = (1, 2, 0, 1, 0)  # QUAD PRESCALER SSHIFT IOSPEED HEADER_ALT
+ROW = (1, 2, 0, 1, 0, 1, 0)  # QUAD PRESCALER SSHIFT IOSPEED HEADER_ALT CLOCK MOVER
 
 
 def word(v: int) -> str:
@@ -135,10 +135,10 @@ def test_a_playback_console_with_33_channels_fails():
     assert not judge_playback(playback_console(n_channels=33))
 
 
-def test_the_options_line_names_five_options():
+def test_the_options_line_names_seven_options():
     assert check.options_line("p", ROW) == (
         "OPTIONS p QUAD 0x00000001 PRESCALER 0x00000002 SSHIFT 0x00000000 "
-        "IOSPEED 0x00000001 HEADER_ALT 0x00000000"
+        "IOSPEED 0x00000001 HEADER_ALT 0x00000000 CLOCK 0x00000001 MOVER 0x00000000"
     )
 
 
@@ -209,7 +209,7 @@ def test_a_two_band_console_with_a_missing_dump_row_fails():
 
 def test_a_two_band_console_of_another_build_fails():
     lines = two_band_console()
-    other = check.options_line(check_l5.PROGRAM, (*ROW[:3], 3, ROW[4]))
+    other = check.options_line(check_l5.PROGRAM, (*ROW[:3], 3, *ROW[4:]))
     assert not judge_two_band(replaced(lines, lines[1], other))
 
 

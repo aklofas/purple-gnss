@@ -19,16 +19,22 @@ void board_init(void);
 void console_putc(char c);
 void console_puts(const char *s);   /* a line feed goes out as the console's line end */
 void console_hex(uint32_t v);       /* 0x and eight digits */
+/* For a program that must not wait for the console: after console_defer(1) text is set
+   aside, and each console_drain sends as much of it as the port takes at once. */
+void console_defer(int on);
+void console_drain(void);
 
 void board_delay_ms(uint32_t ms);
 void led_toggle(void);
 
 /* The lines every program prints first: the link's lanes and clock, then every build
    option, so a console log says what ran. */
-void board_banner(const char *program);
+void board_banner(const char *program, const char *more);
 /* The program and its build options in one line: a program that runs in passes prints it
-   in each, for a checker that joins the console after the banner has gone by. */
-void board_options(const char *program);
+   in each, for a checker that joins the console after the banner has gone by. `more` is
+   the line's end: options of the program's own, each as " NAME 0x" and eight digits, or
+   "". */
+void board_options(const char *program, const char *more);
 
 /* The link: its three calls and clock, the buffer of LINK_FRAME_BYTES its frames go
    through, and whether its clock is one the slave is rated for (25 MHz at most). */
@@ -43,5 +49,9 @@ link_ticks board_now(void);
 int board_irq_level(void);
 int board_irq_capture(link_ticks *t);
 void board_irq_wait(link_ticks timeout);
+
+/* Start the edges on the FPGA's event input, one every so many ticks of the transport's
+   clock: that number, or 0 on a board without them. */
+uint32_t board_event_edges(void);
 
 #endif

@@ -119,16 +119,21 @@ def test_a_pass_against_the_simulated_core(program, lanes, judge, expected, para
 
 # ---- the service program ----
 
-SERVICE_LINE = "OPTIONS nucleo-evn-service host simulation"
+SERVICE_LINE = "OPTIONS nucleo-evn-service host simulation KERNEL 0x00000000"
 PERIOD4, PERIOD1 = 4000, 8000  # samples of a code period on four lanes and on one
 # the co-simulation's short codes: two slots of 64 chips on input 0, two of 128 on input 1
 SHORT = ("--short", "2", "--long", "2", "--short-len", "64", "--long-len", "128")
 # name: data lanes, the code period, the generator's slots, the program's options, the
 # core's channels, what the simulation does to one frame
+EDGE_NS = "20000"
+MEASURED = {"SERVICE_RATIO_Q32": None}  # the program measures the ratio it is otherwise given
 SET_READ = {"SERVICE_SET_READ": 1, "SERVICE_MEAS_SAMPLES": 3 * PERIOD4 + 123, "SERVICE_SET_US": 60}
 SERVICE = {
-    # served on the line's rises, as under the kernel
-    "service-4-holds": (4, PERIOD4, SHORT, {"SERVICE_IRQ": 1}, 4, {}),
+    # served on the line's rises, as under the kernel, with the clocks' ratio measured from
+    # event stamps: an edge every 2,000 samples
+    "service-4-holds": (4, PERIOD4, SHORT, {"SERVICE_IRQ": 1} | MEASURED, 4, {"COSIM_EDGE": EDGE_NS}),
+    # the event input is never driven
+    "service-no-edges": (4, PERIOD4, SHORT, MEASURED, 4, {"COSIM_EDGE": EDGE_NS, "COSIM_EDGES_OFF": "1"}),
     "service-1-holds": (1, PERIOD1, SHORT, {}, 4, {}),
     # the step pair after slot 1's fifth dump goes out a period late: the sixth write to
     # its step words, the slot's programming being the first
@@ -164,6 +169,7 @@ def service(name: str) -> SimpleNamespace:
     options = {"LINK_QUAD": int(lanes == 4), "SERVICE_SECONDS": SECONDS,
                "SERVICE_SECOND_US": period * DUMPS_A_SECOND // 100, "SERVICE_CHECK_US": period // 40,
                "SERVICE_RATIO_Q32": "0xA00000000ull", "SERVICE_IRQ": 0} | options  # fmt: skip
+    options = {k: v for k, v in options.items() if v is not None}
     exe = out / "service"
     subprocess.run(
         ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-ffp-contract=off", "-g",
@@ -177,7 +183,7 @@ def service(name: str) -> SimpleNamespace:
     console, frames = out / "console", out / "frames"
     console.unlink(missing_ok=True)
     os.environ |= {"COSIM_PROGRAM": str(exe), "COSIM_CONSOLE": str(console), "COSIM_FRAMES": str(frames),
-                   "COSIM_HOLD": "", "COSIM_DAMAGE": ""} | damage  # fmt: skip
+                   "COSIM_HOLD": "", "COSIM_DAMAGE": "", "COSIM_EDGE": "", "COSIM_EDGES_OFF": ""} | damage  # fmt: skip
     run_cocotb(build("rx_spi", RTL_SOURCES, {"N_CHANNELS": channels}), "rx_spi", "cocotb_cosim",
                "program_runs_the_service")  # fmt: skip
     period, slots = check_service.read_slots(out / "service_slots.json")
@@ -211,10 +217,33 @@ def test_the_service_holds_dump_for_dump(name):
     # on the line's rises the capture is the evidence; a polled program has none
     assert captures > SECONDS * DUMPS_A_SECOND if name == "service-4-holds" else captures == 0
     assert all(f.quad == (name == "service-4-holds") for f in run.frames if f.addr not in (R.ID, R.VERSION))
+    # ten ticks a sample: given to the one-lane program, measured by the other from the
+    # stamps of the event input, first before any slot is programmed and then every second
+    assert all(v[8:10] == [10, 0] for v in run.lines["L"])
+    stamps = [f for f in run.frames if not f.write and f.addr == R.EVT_SEQ]
+    enables = [f for f in run.frames if f.write and f.addr == R.EVT_CTRL]
+    if name == "service-4-holds":
+        assert len(stamps) >= 2 * (SECONDS + 2) and {f.n for f in stamps} == {1, 3}
+        assert [f.data[:4] for f in enables] == [R.EVT_ENABLE.to_bytes(4, "big")]
+        first_slot = next(i for i, f in enumerate(run.frames) if f.write and f.addr >= R.CH_BASE)
+        assert sum(f in stamps for f in run.frames[:first_slot]) >= 4
+    else:
+        assert not stamps and not enables
     # each slot started apart from the others, after the global enable
     starts = [v[2] << 32 | v[1] for v in run.lines["C"]]
     assert starts == sorted(starts) and len(set(starts)) == 4 and starts[0] > 0
     assert [(v[3], v[4]) for v in run.lines["C"]] == [(64, 0), (64, 0), (128, 1), (128, 1)]
+
+
+def test_without_edges_on_the_event_input_no_slot_is_programmed():
+    run = service("service-no-edges")
+    # twenty edge periods without a second stamp: the program says so and ends the run
+    assert "\nRATIO_FAILED 0x00000000\n" in run.text
+    assert "END" not in run.text and "S" not in run.lines and "C" not in run.lines
+    assert run.verdict.no_verdict
+    assert not [f for f in run.frames if f.write and f.addr >= R.CH_BASE]
+    stamps = [f for f in run.frames if not f.write and f.addr == R.EVT_SEQ]
+    assert len(stamps) >= 2 * 15
 
 
 def test_a_commit_held_past_the_wrap_marks_its_slot():
