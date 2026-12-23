@@ -46,30 +46,23 @@ static void run_channel(uint32_t k, uint32_t n_sums)
     static struct dump dumps[MAX_DUMPS];
     uint32_t n = 0, dropped = 0, polls = 0, pending, status = 0, last = 0;
     uint32_t failures = link_read_failures(), link_status, link_status2;
+    const struct link_slot_cfg cfg = {
+        .input = 0, .code_len = CODE_LEN_CHIPS, .code = code_words,
+        .data_code = n_sums == 8u ? data_words : 0,   /* an image built ca has no data code */
+        .carr_step = CARR_STEP_WORD, .code_step = CODE_STEP_WORD,
+        .code_frac = CODE_FRAC_WORD, .code_chip = CODE_CHIP_WORD, .integ = 1,
+    };
 
     wr(FPGA_CTRL, FPGA_CTRL_RESET);                     /* counters and registers; the RAMs keep */
-
-    wr(FPGA_CH(k, FPGA_CH_CODE_LEN), CODE_LEN_CHIPS);      /* first: a length write zeroes the code phase */
-    show(k, "CH_CODE_LEN", rd(FPGA_CH(k, FPGA_CH_CODE_LEN)));
-    wr(FPGA_CH(k, FPGA_CODE_WR_ADDR), 0);
-    wrn(FPGA_CH(k, FPGA_CODE_WR_DATA), code_words, 16);
-    show(k, "CODE_WR_ADDR", rd(FPGA_CH(k, FPGA_CODE_WR_ADDR)));
-    wrn(FPGA_CH(k, FPGA_CODE_WR_DATA), code_words + 16, 16);
-    wr(FPGA_CH(k, FPGA_CODE_WR_ADDR), FPGA_CODE_WR_DATA_CODE);
-    wrn(FPGA_CH(k, FPGA_CODE_WR_DATA), data_words, sizeof data_words / sizeof data_words[0]);
-    show(k, "CODE_WR_ADDR_DATA", rd(FPGA_CH(k, FPGA_CODE_WR_ADDR)));
 
     wr(FPGA_PB_ADDR(0), 0);
     wrn(FPGA_PB_DATA(0), sample_words, sizeof sample_words / sizeof sample_words[0]);
     show(k, "PB_ADDR", rd(FPGA_PB_ADDR(0)));
     wr(FPGA_INPUT_FMT, 0);                         /* input 0: real samples, sign and magnitude */
 
-    wr(FPGA_CH(k, FPGA_CARR_STEP), CARR_STEP_WORD);
-    wr(FPGA_CH(k, FPGA_CODE_STEP), CODE_STEP_WORD);
-    wr(FPGA_CH(k, FPGA_CARR_PHASE), 0);
-    wr(FPGA_CH(k, FPGA_CODE_PHASE_FRAC), CODE_FRAC_WORD);
-    wr(FPGA_CH(k, FPGA_CODE_CHIP), CODE_CHIP_WORD);
-    wr(FPGA_CH(k, FPGA_CH_CTRL), FPGA_CH_CTRL_WORD(1, 0, 0));   /* enabled, on input 0 */
+    show(k, "SLOT", (uint32_t)link_slot_program((int)k, &cfg));   /* enabled, on input 0 */
+    show(k, "CH_CODE_LEN", rd(FPGA_CH(k, FPGA_CH_CODE_LEN)));
+    show(k, "CODE_WR_ADDR", rd(FPGA_CH(k, FPGA_CODE_WR_ADDR)));
     wr(FPGA_CTRL, FPGA_CTRL_ENABLE | FPGA_CTRL_SOURCE_PLAYBACK);
     wr(FPGA_PLAYBACK_LEN, N_SAMPLES);
     wr(FPGA_PLAYBACK_CTRL, 1);                     /* playback runs from this write */

@@ -48,6 +48,29 @@ struct link_session {
     struct link_counters baseline;
 };
 
+/* What a slot is programmed with. `code` and `data_code` hold 32 chips a word, bit i of
+   word w chip 32 w + i, set for a chip of -1: (code_len + 31) / 32 words each. */
+struct link_slot_cfg {
+    uint8_t input;               /* the sample input, under the image's N_INPUTS */
+    uint32_t code_len;           /* chips per code period, 4 to the image's CODE_LEN_MAX */
+    const uint32_t *code;
+    const uint32_t *data_code;   /* NULL: none; only in an image with eight sums */
+    uint32_t code_step_hi, carr_step, code_step;
+    uint32_t carr_phase, code_frac, code_chip;
+    uint32_t integ;              /* code periods per dump, 1 to 20 */
+};
+
+/* A slot's programming under way, a frame at a time. */
+struct link_slot_job {
+    int k;
+    const struct link_slot_cfg *cfg;   /* stays the caller's until the job ends */
+    /* the job's own */
+    int state, result;
+    uint32_t index, word;
+    int data;
+    struct link_counters before;
+};
+
 struct dump {
     uint32_t count;     /* DUMP_CNT: 1 for the first dump after a reset */
     int32_t ie, qe, ip, qp, il, ql;
@@ -105,6 +128,22 @@ int link_open(struct link_session *s);
    one, or no end in time): the FPGA was reset, reloaded or unplugged, and what it held is
    gone. Every read and write then returns LINK_SESSION_OVER until link_open succeeds. */
 int link_session_over(void);
+
+/* Program slot k and enable it, in the order the core asks for: the slot read as disabled,
+   the code length, the code and the data code (the write address read back before each
+   block), the steps, the phases, the integration length, and then the enable on its input,
+   read back. The slot must not have run since the session's reset. LINK_OK: enabled.
+   LINK_STATE: the slot was enabled already, or a word did not read back as written (an
+   enable that does not show is not written again). LINK_MOVED: a link counter moved while
+   the words went out, and nothing was enabled. LINK_BAD_ARG, before any frame: a slot, an
+   input, a code length or an integration length the image does not have, or a data code
+   for an image without one. LINK_SESSION_OVER: no session. Or a read's failure. */
+int link_slot_program(int k, const struct link_slot_cfg *cfg);
+/* The same a frame at a time, for a caller that has other work between frames:
+   link_slot_step sends the job's next frame, with at most words_max code words (1 to 256
+   are sent), and returns LINK_BUSY until the job's result is in, then the result. */
+void link_slot_begin(struct link_slot_job *j, int k, const struct link_slot_cfg *cfg);
+int link_slot_step(struct link_slot_job *j, uint32_t words_max);
 
 /* The slave's counters of what went wrong on the link, from LINK_STATUS and LINK_STATUS2.
    A read's status; `out` is set only with LINK_OK, so a failed read is never a reading in

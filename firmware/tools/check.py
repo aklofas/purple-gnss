@@ -128,14 +128,14 @@ def check(lines: list[str], expected: dict, n_channels: int, build_id: int, opti
         print("FAIL")
         return False
     want = [tuple(d[: 1 + n_sums]) for d in expected["dumps"]]
-    # the data code's memory takes 32 words in an image that has one; an image built ca
-    # drops them and its write address stays
-    data_addr = 0x200 + (32 if n_sums == 8 else 0)
+    # the write address after the last code word: in the data code's memory in an image that
+    # has one, behind the code's 32 words in an image built ca
+    last_addr = 0x200 + 32 if n_sums == 8 else 32
     for k, ch in sorted(channels.items()):
         checks = {
+            "the slot was programmed and enabled": (ch.get("SLOT"), 0),
             "CH_CODE_LEN": (ch.get("CH_CODE_LEN"), 1023),
-            "CODE_WR_ADDR after 16 words": (ch.get("CODE_WR_ADDR"), 16),
-            "CODE_WR_ADDR after the data memory's words": (ch.get("CODE_WR_ADDR_DATA"), data_addr),
+            "CODE_WR_ADDR after the last code word": (ch.get("CODE_WR_ADDR"), last_addr),
             "PB_ADDR after the samples": (ch.get("PB_ADDR"), expected["n_sample_words"]),
             "DUMP_MISSED": (ch.get("DUMP_MISSED"), 0),
             "SAMPLE_CNT_LO": (ch.get("SAMPLE_CNT_LO"), expected["n_samples"]),

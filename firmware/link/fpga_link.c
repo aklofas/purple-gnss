@@ -14,6 +14,7 @@ const struct link_config LINK_CONFIG_DEFAULT = {
 
 const struct link_transport *link_transport_;
 const struct link_config *link_config_;
+struct link_session link_session_;
 static uint8_t *frame_;   /* a frame's data: words, CRC-16, closing byte; the caller's */
 static uint8_t lanes_;    /* FPGA_CMD_QUAD or 0 */
 static uint32_t read_failures_;
@@ -126,6 +127,7 @@ void link_init(const struct link_transport *transport, uint8_t *frame, int quad,
     unanswered_ = 0;
     over_ = 0;
     session_number_ = 0;
+    link_session_ = (struct link_session){0};
 }
 
 void link_session_resume_(void)
@@ -427,11 +429,16 @@ int link_counters(struct link_counters *out)
     if (result != LINK_OK) {
         return result;
     }
+    link_counters_set_(out, status, status2);
+    return LINK_OK;
+}
+
+void link_counters_set_(struct link_counters *out, uint32_t status, uint32_t status2)
+{
     out->rejected = (uint16_t)(status & FPGA_LINK_STATUS_REJECTED_MASK);
     out->overruns = (uint8_t)(status >> FPGA_LINK_STATUS_OVERRUN_SHIFT);
     out->underruns = (uint8_t)(status >> FPGA_LINK_STATUS_UNDERRUN_SHIFT);
     out->write_lost = (uint16_t)(status2 & FPGA_LINK_STATUS2_LOST_MASK);
-    return LINK_OK;
 }
 
 /* Each field wraps at its width, so a reading is compared for equality, never for size.
