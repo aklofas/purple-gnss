@@ -51,14 +51,11 @@ enum {
 
 uint8_t link_crc8(const uint8_t *p, uint32_t n);                 /* polynomial 0x07 from 0xFF */
 uint16_t link_crc16(uint16_t crc, const uint8_t *p, uint32_t n); /* polynomial 0x1021; start 0xFFFF */
-void link_header(uint8_t head[5], uint8_t cmd, uint16_t addr, uint32_t n);   /* n: 1 to 256 */
 
 /* `frame` is the caller's buffer of LINK_FRAME_BYTES, where a mover that needs it reaches
    it; `transport` and `config` are kept by reference. */
 void link_init(const struct link_transport *transport, uint8_t *frame, int quad,
                const struct link_config *config);
-/* one read frame of 1 to 256 words, sent once: LINK_OK and the words, or what failed */
-int link_read_frame(uint16_t addr, uint32_t *words, uint32_t n, int incr);
 /* Any number of words as frames of at most 256, each sent up to read_tries times and for
    no longer than that many frames may take. LINK_OK and the words; LINK_BAD_CLOSE,
    LINK_BAD_CRC or LINK_TIMEOUT, the last failure of the frame that never passed (`words` is
@@ -66,10 +63,12 @@ int link_read_frame(uint16_t addr, uint32_t *words, uint32_t n, int incr);
    burst with auto-increment that would pass address 0xFFFF. A value is data only with
    LINK_OK: zero is a value like any other. */
 int link_read(uint16_t addr, uint32_t *words, uint32_t n, int incr);
-/* any number of words as frames of at most 256 words, each with its CRC-16; with a fixed
-   address every frame goes to the same one */
-void link_write(uint16_t addr, const uint32_t *words, uint32_t n, int incr);
-void link_write1(uint16_t addr, uint32_t value);
+/* Any number of words as frames of at most 256, each with its CRC-16; with a fixed address
+   every frame goes to the same one. LINK_OK when every frame went out; LINK_TIMEOUT from
+   the frame that did not (the frames after it are not sent); LINK_BAD_ARG, before any
+   frame, for no words or for a burst with auto-increment that would pass address 0xFFFF.
+   A write has no reply: whether it landed is in the link's counters. */
+int link_write(uint16_t addr, const uint32_t *words, uint32_t n, int incr);
 /* read frames that failed their check or ran out of time since link_init */
 uint32_t link_read_failures(void);
 /* n_sums: the build's N_SUMS; last: the count of the dump taken last from this slot, 0 for

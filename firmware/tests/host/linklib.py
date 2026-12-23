@@ -68,13 +68,15 @@ def load() -> ctypes.CDLL:
     words = POINTER(c_uint32)
     lib.link_crc8.argtypes, lib.link_crc8.restype = [c_char_p, c_uint32], c_uint8
     lib.link_crc16.argtypes, lib.link_crc16.restype = [c_uint16, c_char_p, c_uint32], c_uint16
-    lib.link_header.argtypes = [POINTER(c_uint8), c_uint8, c_uint16, c_uint32]
+    lib.link_diag_header.argtypes = [POINTER(c_uint8), c_uint8, c_uint16, c_uint32]
+    lib.link_diag_header.restype = c_int
+    lib.link_diag_raw.argtypes = [c_char_p, POINTER(c_uint8), c_uint32, c_int]
+    lib.link_diag_raw.restype = c_int
     lib.link_init.argtypes = [POINTER(Transport), POINTER(c_uint8), c_int, POINTER(Config)]
     lib.link_init.restype = None
-    for name in ("link_read", "link_read_frame"):
+    for name in ("link_read", "link_diag_read_frame", "link_write"):
         getattr(lib, name).argtypes = [c_uint16, words, c_uint32, c_int]
         getattr(lib, name).restype = c_int
-    lib.link_write.argtypes, lib.link_write.restype = [c_uint16, words, c_uint32, c_int], None
     lib.link_read_failures.restype = c_uint32
     lib.link_host_set_stop.argtypes, lib.link_host_set_stop.restype = [STOP], None
     return lib
@@ -121,7 +123,7 @@ class Frame:
 class Step:
     """What the far end does with the next frame."""
 
-    kind: str  # reply, no_answer, bad_crc, hang, write
+    kind: str  # reply, no_answer, bad_crc, hang, write, raw
     words: list[int] = field(default_factory=list)
     level: int = 0x00  # the byte lanes at rest give
     damage: tuple[int, int] | None = None  # (byte, bit) of the reply to flip
@@ -164,6 +166,12 @@ class Script:
         self.steps.append(Step("write", **kw))
         return self
 
+    def raw(self, level: int = 0x00, **kw) -> "Script":
+        """Any frame, held to nothing (the diagnostics frames are damaged on purpose); a
+        read gets the lanes' level back."""
+        self.steps.append(Step("raw", level=level, **kw))
+        return self
+
     def done(self) -> None:
         assert not self.errors, "\n".join(self.errors)
         assert not self.steps, f"{len(self.steps)} scripted steps were never reached"
@@ -184,11 +192,12 @@ class Script:
         if f.write:
             f.data = bytes(data[:n_bytes])
         self.frames.append(f)
-        self._check(f)
         step = self.answer(f)
+        if step.kind != "raw":
+            self._check(f)
         if step.addr is not None and step.addr != f.addr:
             self.errors.append(f"frame {len(self.frames) - 1} at {f.addr:#06x}, script says {step.addr:#06x}")
-        if (step.kind == "write") != f.write and step.kind != "hang":
+        if (step.kind == "write") != f.write and step.kind not in ("hang", "raw"):
             self.errors.append(f"frame {len(self.frames) - 1} is a {'write' if f.write else 'read'}, "
                                f"the script's step is {step.kind}")  # fmt: skip
         self._pending = (f, step, data)
@@ -219,7 +228,7 @@ class Script:
         self.clock += self.frame_ticks if step.duration is None else step.duration
         f.end = self.clock
         if not f.write:
-            if step.kind == "no_answer":
+            if step.kind in ("no_answer", "raw"):
                 reply = bytes([step.level]) * f.n_bytes
             else:
                 if len(step.words) != f.n:
@@ -281,14 +290,29 @@ class Link:
         status = self.lib.link_read(addr, buf, n, int(incr))
         return status, list(buf)
 
-    def read_frame(self, addr: int, n: int, incr: bool = False, fill: int = 0xA5A5A5A5):
-        buf = (c_uint32 * n)(*([fill] * n))
-        status = self.lib.link_read_frame(addr, buf, n, int(incr))
-        return status, list(buf)
-
-    def write(self, addr: int, words, incr: bool = False):
+    def write(self, addr: int, words, incr: bool = False) -> int:
         words = list(words)
         return self.lib.link_write(addr, (c_uint32 * len(words))(*words), len(words), int(incr))
+
+    # ---- the diagnostics header ----
+
+    def diag_read_frame(self, addr: int, n: int, incr: bool = False, fill: int = 0xA5A5A5A5):
+        """One read frame, sent once: (status, words)."""
+        buf = (c_uint32 * max(n, 1))(*([fill] * max(n, 1)))
+        status = self.lib.link_diag_read_frame(addr, buf, n, int(incr))
+        return status, list(buf)[:n]
+
+    def diag_header(self, cmd: int, addr: int, n: int) -> tuple[int, bytes]:
+        head = (c_uint8 * 5)()
+        return self.lib.link_diag_header(head, cmd, addr, n), bytes(head)
+
+    def diag_raw(self, head: bytes, data: bytes | int, write: bool) -> tuple[int, bytes]:
+        """A frame as its bytes: `data` is a write's bytes, or the number a read samples.
+        (status, the bytes a read sampled)."""
+        n = len(data) if write else data
+        buf = (c_uint8 * max(n, 1))(*(data if write else b""))
+        status = self.lib.link_diag_raw(head, buf, n, int(write))
+        return status, b"" if write else bytes(buf)[:n]
 
     def read_failures(self) -> int:
         return self.lib.link_read_failures()

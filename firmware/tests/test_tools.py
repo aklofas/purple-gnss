@@ -95,6 +95,11 @@ def test_a_playback_console_with_a_failed_read_fails():
     assert not judge_playback([*lines[:-2], "READ_FAILED 0x0000000C 0x00000001", *lines[-2:]])
 
 
+def test_a_playback_console_with_a_failed_write_fails():
+    lines = playback_console()
+    assert not judge_playback([*lines[:-2], "WRITE_FAILED 0x00000101 0x00000003", *lines[-2:]])
+
+
 def test_a_playback_console_with_33_channels_fails():
     assert not judge_playback(playback_console(n_channels=33))
 

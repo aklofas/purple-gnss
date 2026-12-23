@@ -1,4 +1,5 @@
 #include "fpga_link.h"
+#include "fpga_link_diag.h"
 
 const struct link_config LINK_CONFIG_DEFAULT = {
     .read_tries = 4,
@@ -98,7 +99,8 @@ uint16_t link_crc16(uint16_t crc, const uint8_t *p, uint32_t n)
     return crc;
 }
 
-void link_header(uint8_t head[5], uint8_t cmd, uint16_t addr, uint32_t n)
+/* n: 1 to 256 */
+static void header(uint8_t head[5], uint8_t cmd, uint16_t addr, uint32_t n)
 {
     head[0] = cmd;
     head[1] = (uint8_t)(addr >> 8);
@@ -154,13 +156,13 @@ static int frame_run(const uint8_t head[5], uint32_t n_bytes, int write, uint32_
 
 /* The closing byte is checked first: lanes at rest give a CRC that can pass by chance, and
    never a byte that is the complement of the one before it. */
-int link_read_frame(uint16_t addr, uint32_t *words, uint32_t n, int incr)
+static int read_frame(uint16_t addr, uint32_t *words, uint32_t n, int incr)
 {
     uint8_t head[5];
     uint16_t crc;
     int status;
 
-    link_header(head, (uint8_t)(FPGA_CMD_SIGNATURE | lanes_ | (incr ? FPGA_CMD_INCR : 0)), addr, n);
+    header(head, (uint8_t)(FPGA_CMD_SIGNATURE | lanes_ | (incr ? FPGA_CMD_INCR : 0)), addr, n);
     status = frame_run(head, 4u * n + 3u, 0, n);
     if (status == LINK_OK && frame_[4u * n + 2u] != (uint8_t)~frame_[4u * n + 1u]) {
         status = LINK_BAD_CLOSE;
@@ -197,7 +199,7 @@ int link_read(uint16_t addr, uint32_t *words, uint32_t n, int incr)
         int result = LINK_OK;
 
         for (uint32_t t = 0; t < config_->read_tries; t++) {
-            result = link_read_frame(addr, words, chunk, incr);
+            result = read_frame(addr, words, chunk, incr);
             if (result == LINK_OK || (link_ticks)(transport_->now() - began) >= budget) {
                 break;
             }
@@ -214,16 +216,20 @@ int link_read(uint16_t addr, uint32_t *words, uint32_t n, int incr)
     return LINK_OK;
 }
 
-/* A write has no reply: LINK_STATUS2 and the low 24 bits of LINK_STATUS, read before and
-   after, say whether every frame landed. */
-void link_write(uint16_t addr, const uint32_t *words, uint32_t n, int incr)
+/* A write has no reply: LINK_OK says that every frame went out in its time, and the link
+   counters, read before and after, say whether every frame landed. */
+int link_write(uint16_t addr, const uint32_t *words, uint32_t n, int incr)
 {
+    if (n == 0 || (incr && (uint32_t)addr + n > 0x10000u)) {
+        return LINK_BAD_ARG;
+    }
     while (n) {
         uint32_t chunk = n > FPGA_CMD_MAX_WORDS ? FPGA_CMD_MAX_WORDS : n;
         uint8_t head[5];
         uint16_t crc;
+        int status;
 
-        link_header(head, (uint8_t)(FPGA_CMD_SIGNATURE | FPGA_CMD_WRITE_FLAG | lanes_
+        header(head, (uint8_t)(FPGA_CMD_SIGNATURE | FPGA_CMD_WRITE_FLAG | lanes_
                                     | (incr ? FPGA_CMD_INCR : 0)), addr, chunk);
         for (uint32_t i = 0; i < chunk; i++) {
             frame_[4u * i] = (uint8_t)(words[i] >> 24);
@@ -234,13 +240,51 @@ void link_write(uint16_t addr, const uint32_t *words, uint32_t n, int incr)
         crc = link_crc16(link_crc16(0xFFFFu, head, 5), frame_, 4u * chunk);
         frame_[4u * chunk] = (uint8_t)(crc >> 8);
         frame_[4u * chunk + 1u] = (uint8_t)crc;
-        (void)frame_run(head, 4u * chunk + 2u, 1, chunk);
+        status = frame_run(head, 4u * chunk + 2u, 1, chunk);
+        if (status != LINK_OK) {
+            return status;
+        }
         words += chunk;
         n -= chunk;
         if (incr) {
             addr = (uint16_t)(addr + chunk);
         }
     }
+    return LINK_OK;
+}
+
+int link_diag_header(uint8_t head[5], uint8_t cmd, uint16_t addr, uint32_t n)
+{
+    if (n < 1u || n > FPGA_CMD_MAX_WORDS) {
+        return LINK_BAD_ARG;
+    }
+    header(head, cmd, addr, n);
+    return LINK_OK;
+}
+
+int link_diag_read_frame(uint16_t addr, uint32_t *words, uint32_t n, int incr)
+{
+    if (n < 1u || n > FPGA_CMD_MAX_WORDS) {
+        return LINK_BAD_ARG;
+    }
+    return read_frame(addr, words, n, incr);
+}
+
+int link_diag_raw(const uint8_t head[5], uint8_t *data, uint32_t n_bytes, int write)
+{
+    int status;
+
+    if (n_bytes < 1u || n_bytes > LINK_FRAME_BYTES) {
+        return LINK_BAD_ARG;
+    }
+    for (uint32_t i = 0; write && i < n_bytes; i++) {
+        frame_[i] = data[i];
+    }
+    status = frame_run(head, n_bytes, write, (n_bytes + 3u) / 4u);
+    for (uint32_t i = 0; !write && status == LINK_OK && i < n_bytes; i++) {
+        data[i] = frame_[i];
+    }
+    return status;
 }
 
 /* 0 for a failed read: what is left of the calls that return a bare value */
@@ -254,11 +298,6 @@ static uint32_t read1(uint16_t addr)
 uint32_t link_read_failures(void)
 {
     return read_failures_;
-}
-
-void link_write1(uint16_t addr, uint32_t value)
-{
-    link_write(addr, &value, 1, 0);
 }
 
 /* A dump replaces the holding registers the moment it lands, its count with them. The burst
@@ -284,7 +323,7 @@ int link_read_dump(int k, uint32_t n_sums, uint32_t last, struct dump *d)
     if (w[n_sums + 1] != (((uint32_t)k << 24) | (w[0] & 0xFFFFu))) {
         return LINK_DUMP_TORN;
     }
-    link_write1(FPGA_DUMP_ACK_ADDR(k), w[0]);
+    (void)link_write(FPGA_DUMP_ACK_ADDR(k), &w[0], 1, 0);
     if (w[0] == last) {
         return LINK_DUMP_SEEN;
     }

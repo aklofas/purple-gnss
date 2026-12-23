@@ -7,6 +7,7 @@
  * At a clock the link cannot carry, ID and VERSION do not read and the program stops there.
  */
 #include "board.h"
+#include "fpga_link_diag.h"
 
 #define TARGET FPGA_PLAYBACK_LEN   /* a read-write register nothing else in the program uses */
 
@@ -46,6 +47,27 @@ static uint32_t rd(uint16_t addr)
     return v;
 }
 
+/* A write that did not go out prints its address and status: a pass with such a line has
+   failed. */
+static void wrn(uint16_t addr, const uint32_t *words, uint32_t n)
+{
+    int status = link_write(addr, words, n, 0);
+
+    if (status != LINK_OK) {
+        console_puts("WRITE_FAILED ");
+        console_hex(addr);
+        console_putc(' ');
+        console_hex((uint32_t)status);
+        console_puts("\n");
+        fails++;
+    }
+}
+
+static void wr(uint16_t addr, uint32_t v)
+{
+    wrn(addr, &v, 1);
+}
+
 /* the two counter words against the values before the frame plus what the frame must add */
 static void counters(const char *what, uint32_t s1, uint32_t s2, uint32_t add1, uint32_t add2)
 {
@@ -55,11 +77,17 @@ static void counters(const char *what, uint32_t s1, uint32_t s2, uint32_t add1, 
     line("  LINK_STATUS2", link_status2(), (s2 + add2) & 0xFFFFu);
 }
 
-/* one frame as its bytes, past the register layer, which sends no damaged frame */
+/* one frame as its bytes: the register layer's own calls send no damaged frame */
 static void raw(const uint8_t head[5], uint8_t *data, uint32_t n_bytes, int write)
 {
-    board_transport.start(head, data, n_bytes, write);
-    (void)board_transport.finish(board_transport.ticks_per_ms);
+    int status = link_diag_raw(head, data, n_bytes, write);
+
+    if (status != LINK_OK) {
+        console_puts("RAW_FAILED ");
+        console_hex((uint32_t)status);
+        console_puts("\n");
+        fails++;
+    }
 }
 
 static uint8_t lanes(void)
@@ -72,7 +100,7 @@ static void write_frame(uint8_t head[5], uint8_t data[6], uint32_t value)
 {
     uint16_t crc;
 
-    link_header(head, (uint8_t)(FPGA_CMD_SIGNATURE | FPGA_CMD_WRITE_FLAG | lanes()), TARGET, 1);
+    (void)link_diag_header(head, (uint8_t)(FPGA_CMD_SIGNATURE | FPGA_CMD_WRITE_FLAG | lanes()), TARGET, 1);
     data[0] = (uint8_t)(value >> 24); data[1] = (uint8_t)(value >> 16);
     data[2] = (uint8_t)(value >> 8); data[3] = (uint8_t)value;
     crc = link_crc16(link_crc16(0xFFFFu, head, 5), data, 4);
@@ -84,8 +112,8 @@ static void run(void)
     uint8_t head[5], data[8];
     uint32_t s1, s2, eight_failed;
 
-    link_write1(FPGA_CTRL, FPGA_CTRL_RESET);
-    link_write1(TARGET, 0x600D0001u);
+    wr(FPGA_CTRL, FPGA_CTRL_RESET);
+    wr(TARGET, 0x600D0001u);
     line("TARGET written", rd(TARGET), 0x600D0001u);
     counters("after a soft reset and a good write: both words zero", 0, 0, 0, 0);
 
@@ -101,7 +129,7 @@ static void run(void)
     /* 2. a read whose check byte is wrong: the slave stays off the lanes, the master's
           check fails on the closing byte, one more rejected frame */
     s1 = link_status(); s2 = link_status2();
-    link_header(head, (uint8_t)(FPGA_CMD_SIGNATURE | lanes()), FPGA_ID, 1);
+    (void)link_diag_header(head, (uint8_t)(FPGA_CMD_SIGNATURE | lanes()), FPGA_ID, 1);
     head[4] ^= 0x80u;
     raw(head, data, 7, 0);
     line("closing byte of a read nobody answered is not a complement",
@@ -137,7 +165,7 @@ static void run(void)
 
     /* 6. the link still works, and a good write is counted nowhere */
     s1 = link_status(); s2 = link_status2();
-    link_write1(TARGET, 0x600D0002u);
+    wr(TARGET, 0x600D0002u);
     line("TARGET after a good write", rd(TARGET), 0x600D0002u);
     line("ID", rd(FPGA_ID), FPGA_ID_VALUE);
     counters("a good write and two good reads: nothing", s1, s2, 0, 0);
@@ -150,7 +178,7 @@ static void run(void)
     s1 = link_status();
     {
         static uint32_t burst[8];
-        int result = link_read_frame(FPGA_ID, burst, 8, 1);
+        int result = link_diag_read_frame(FPGA_ID, burst, 8, 1);
         uint32_t after = link_status();
         eight_failed = result != LINK_OK;   /* the one read that may fail, and is counted */
         console_puts("a read of eight words: ");

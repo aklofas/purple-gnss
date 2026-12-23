@@ -86,7 +86,8 @@ def pass_checks(lines: list[str], n_channels: int, build_id: int, options: str |
         "the pass is whole, from its pass line to end pass": (whole, True),
         "N_CHANNELS of the image asked for": (values.get("N_CHANNELS"), n_channels),
         "BUILD_ID of the image asked for": (values.get("BUILD_ID"), build_id),
-        "reads that returned a failure": ([l for l in lines if l.startswith("READ_FAILED ")], []),
+        "reads and writes that returned a failure": (
+            [l for l in lines if l.startswith(("READ_FAILED ", "WRITE_FAILED "))], []),
     }
     if options is not None:
         checks |= {
