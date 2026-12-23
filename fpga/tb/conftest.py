@@ -15,8 +15,11 @@ The switches (PYRX_REQUIRE_CAPTURES, FPGA_SLOW, WAVES) are on at any value but 0
 empty one. cocotb reads WAVES as well and by its own words (1, yes, y, on, true, enable):
 set it to 1."""
 
+import functools
 import hashlib
 import os
+import subprocess
+from importlib.metadata import version
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -68,7 +71,7 @@ def pytest_runtest_setup(item):
             )
 
 _built: dict[tuple[Path, str], Runner] = {}
-BUILT_FROM = "built-from"  # in a build directory: the digest of the sources it was built from
+BUILT_FROM = "built-from"  # in a build directory: the digest of what it was built from
 
 
 def build_dir_for(toplevel: str, sources: list[Path], parameters: dict) -> Path:
@@ -83,9 +86,19 @@ def waves() -> bool:
     return env_switch("WAVES")
 
 
+@functools.cache
+def tools_version() -> str:
+    """The simulator's and cocotb's versions. An environment made again brings newer ones
+    and leaves the build directories, whose images the older tools made."""
+    command = ["iverilog", "-V"] if SIM == "icarus" else [SIM, "--version"]
+    banner = subprocess.run(command, capture_output=True, text=True, check=True).stdout
+    return f"{banner.splitlines()[0]}, cocotb {version('cocotb')}"
+
+
 def sources_digest(sources: list[Path]) -> str:
-    """A digest of the sources' contents: what a build was made from."""
-    digest = hashlib.sha1()
+    """A digest of what a build was made from: the tools' versions and the sources'
+    contents."""
+    digest = hashlib.sha1(tools_version().encode())
     for source in sources:
         digest.update(Path(source).read_bytes())
     return digest.hexdigest()
@@ -100,12 +113,12 @@ def build(toplevel: str, sources: list[Path], parameters: dict | None = None) ->
     """A runner for `toplevel` built from `sources`, kept for the session.
 
     A build directory is current when its marker holds the digest of the sources' contents
-    and its image is there; the files' times decide nothing, since a source restored or
-    checked out can be older than an image built from other text. Anything else is compiled
-    again, and the marker is written only after that compilation. A pytest-xdist worker
-    never compiles: the workers of a run share one build directory per bench, and several
-    building it at once leave it broken, so a worker fails on a directory that is not
-    current."""
+    and the tools' versions and its image is there; the files' times decide nothing, since
+    a source restored or checked out can be older than an image built from other text.
+    Anything else is compiled again, and the marker is written only after that
+    compilation. A pytest-xdist worker never compiles: the workers of a run share one
+    build directory per bench, and several building it at once leave it broken, so a
+    worker fails on a directory that is not current."""
     parameters = parameters or {}
     build_dir = build_dir_for(toplevel, sources, parameters)
     digest = sources_digest(sources)
