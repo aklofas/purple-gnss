@@ -369,7 +369,9 @@ def test_pvt_and_rtk_report_a_rejected_file_with_exit_2(tmp_path, capsys, monkey
 
 
 def test_a_refusal_names_the_file_it_is_of(tmp_path, capsys, monkeypatch):
-    # a command reads two to four files or more: the line alone does not say which
+    # a command reads two to four files or more: the line alone does not say which. The
+    # name is put there once: not left out for a file called `obs` or `nav`, words the
+    # messages hold, and not a second time where the reader has named the file itself
     monkeypatch.chdir(tmp_path)
     ephs = constellation()
     write_rinex_obs("rover.obs", [truth_epoch(ephs, USUD, 1e-3, tow=28800.0)])
@@ -377,20 +379,30 @@ def test_a_refusal_names_the_file_it_is_of(tmp_path, capsys, monkeypatch):
     text = Path("rover.obs").read_text()
     at = text.index("\n> ") + 3
     Path("base.obs").write_text(text[:at] + "xxxx" + text[at + 4 :])
-    Path("old.nav").write_text(Path("s.nav").read_text().replace("     3.05", "     2.11", 1))
+    Path("obs").write_text(text.replace("     3.05", "     2.11", 1))
+    antenna = "        0.0000        0.0000        0.0000                  ANTENNA"
+    Path("ant.obs").write_text(text.replace(antenna, antenna.replace("0.0000  ", "x.xxxx  ", 1), 1))
+    for name in ("old.nav", "nav"):
+        Path(name).write_text(Path("s.nav").read_text().replace("     3.05", "     2.11", 1))
+    Path("cut.nav.gz").write_bytes(gzip.compress(Path("s.nav").read_bytes())[:-40])
     line = text[:at].count("\n") + 1
     xyz = ["--base-xyz", *map(str, USUD)]
-    for run, said in (
-        (lambda: rtk_main(["rover.obs", "base.obs", "s.nav", *xyz]), f"base.obs: line {line}: "),
-        (lambda: rtk_main(["base.obs", "rover.obs", "s.nav", *xyz]), f"base.obs: line {line}: "),
-        (lambda: pvt_main(["base.obs", "s.nav"]), f"base.obs: line {line}: "),
-        (lambda: rtk_main(["rover.obs", "rover.obs", "old.nav", *xyz]), "old.nav: a RINEX 3 "),
-        (lambda: rtk_main(["rover.obs", "rover.obs", "s.nav", "--nav-add", "old.nav", *xyz]), "old.nav: a RINEX 3 "),
-        (lambda: pvt_main(["rover.obs", "old.nav"]), "old.nav: a RINEX 3 "),
+    for run, name, said in (
+        (lambda: rtk_main(["rover.obs", "base.obs", "s.nav", *xyz]), "base.obs", f"line {line}: "),
+        (lambda: rtk_main(["base.obs", "rover.obs", "s.nav", *xyz]), "base.obs", f"line {line}: "),
+        (lambda: pvt_main(["base.obs", "s.nav"]), "base.obs", f"line {line}: "),
+        (lambda: rtk_main(["rover.obs", "rover.obs", "old.nav", *xyz]), "old.nav", "a RINEX 3 "),
+        (lambda: rtk_main(["rover.obs", "rover.obs", "s.nav", "--nav-add", "old.nav", *xyz]), "old.nav", "a RINEX 3 "),
+        (lambda: pvt_main(["rover.obs", "old.nav"]), "old.nav", "a RINEX 3 "),
+        (lambda: pvt_main(["obs", "s.nav"]), "obs", "line 1: a RINEX 3 or 4 observation file"),
+        (lambda: pvt_main(["rover.obs", "nav"]), "nav", "a RINEX 3 navigation file"),
+        (lambda: rtk_main(["rover.obs", "ant.obs", "s.nav", *xyz]), "ant.obs", "line "),
+        (lambda: pvt_main(["rover.obs", "cut.nav.gz"]), "cut.nav.gz", "Compressed file ended"),
     ):  # fmt: skip
         assert run() == 2
         err = capsys.readouterr().err
-        assert err.startswith(said) and err.count("\n") == 1 and err.count(".obs") + err.count(".nav") == 1
+        assert err.startswith(f"{name}: {said}") and err.count(f"{name}: ") == 1, err
+        assert err.count("\n") == 1
 
 
 def test_rtk_reports_a_malformed_header_with_exit_2(tmp_path, capsys):
