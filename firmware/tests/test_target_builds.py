@@ -109,6 +109,79 @@ def test_a_kernel_that_is_not_one_of_the_two_is_refused():
     assert run.returncode != 0 and "KERNEL is 0 or 1" in run.stderr
 
 
+def table(elf) -> dict[str, list[tuple[int, str]]]:
+    """A program's symbols: for each name, the address and the kind of every symbol."""
+    run = subprocess.run(["arm-none-eabi-nm", str(elf)], capture_output=True, text=True, check=True)
+    found: dict[str, list[tuple[int, str]]] = {}
+    for line in run.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 3:
+            found.setdefault(parts[2], []).append((int(parts[0], 16), parts[1]))
+    return found
+
+
+@pytest.mark.parametrize("clock", ["hsi", "pll"])
+@pytest.mark.parametrize("program", (*PROGRAMS, "service"))
+def test_every_program_builds_with_the_dma_mover(program, clock):
+    needs_cross()
+    needs_submodules()
+    if program.startswith("playback"):
+        needs_captures()
+    run = make(f"build/{program}.elf", "MOVER=dma", f"CLOCK={clock}", "QUAD=1")
+    assert run.returncode == 0, run.stdout + run.stderr
+    options = BUILD / "options"
+    assert " MOVER=dma " in options.read_text()
+    assert (BUILD / f"{program}.elf").stat().st_mtime >= options.stat().st_mtime
+
+
+@pytest.mark.parametrize("set_read", [0, 1])
+@pytest.mark.parametrize("clock", ["hsi", "pll"])
+def test_the_kernel_service_builds_with_the_dma_mover(clock, set_read):
+    needs_cross()
+    needs_submodules()
+    run = make("build/service.elf", "MOVER=dma", "KERNEL=1", f"CLOCK={clock}", "QUAD=1", f"SET_READ={set_read}")
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert " MOVER=dma " in (BUILD / "options").read_text()
+
+
+@pytest.mark.parametrize("mover", ["blocking", "dma"])
+@pytest.mark.parametrize("kernel", [0, 1])
+def test_the_frame_buffer_is_in_the_dtcm(mover, kernel):
+    # the DMA mover's channel reaches the frame through the processor's own memory port,
+    # and nothing there is cached: the buffer and the transport's state lie in the DTCM
+    needs_cross()
+    needs_submodules()
+    run = make("build/service.elf", f"MOVER={mover}", f"KERNEL={kernel}", "CLOCK=pll")
+    assert run.returncode == 0, run.stdout + run.stderr
+    names = table(BUILD / "service.elf")
+    assert "frame_" in names
+    # every buffer and every variable that starts at zero
+    data = {name: address for name, found in names.items() for address, kind in found if kind in "bB"}
+    assert len(data) > 50 and "frame_" in data
+    outside = {name: hex(address) for name, address in data.items() if not 0x20000000 <= address < 0x20020000}
+    assert not outside, outside
+
+
+def test_both_movers_share_start_and_finish():
+    # one transport whatever moves the bytes: the same two calls begin and end a frame,
+    # and only the DMA build has handlers for the channel and for the transfer's end
+    needs_cross()
+    needs_submodules()
+    for mover, handler in (("blocking", "W"), ("dma", "T")):
+        run = make("build/service.elf", f"MOVER={mover}")
+        assert run.returncode == 0, run.stdout + run.stderr
+        names = table(BUILD / "service.elf")
+        for name in ("board_transport", "ospi_start", "ospi_finish"):
+            assert len(names[name]) == 1, f"{mover}: {name}"
+        assert [kind for _, kind in names["MDMA_IRQHandler"]] == [handler], mover
+        assert [kind for _, kind in names["OCTOSPI1_IRQHandler"]] == [handler], mover
+
+
+def test_a_mover_that_is_not_one_of_the_two_is_refused():
+    run = make("build/id.elf", "MOVER=irq")
+    assert run.returncode != 0 and "MOVER is blocking or dma" in run.stderr
+
+
 def test_the_pll_build_names_its_clock():
     needs_cross()
     needs_submodules()

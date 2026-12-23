@@ -22,10 +22,15 @@
 #define OSPI_KERNEL_MHZ 64u
 #define OSPI_KERNEL_TEXT "64"
 #endif
-/* How a frame's bytes are moved: 0 by the processor's loop. */
+/* How a frame's bytes are moved: 0 by the processor's loop; 1 by a channel of the MDMA,
+   the one DMA controller that reaches the processor's own data memory, where the frame
+   buffer lies, while the processor waits for the interrupt at the frame's end. */
 #ifndef OSPI_MOVER_DMA
 #define OSPI_MOVER_DMA 0
 #endif
+/* Urgency of the DMA mover's two interrupts: at the kernel's limit for a handler that
+   calls it. */
+#define OSPI_IRQ_PRIORITY 5u
 #ifndef OSPI_PRESCALER
 #define OSPI_PRESCALER 14u
 #endif
@@ -50,5 +55,10 @@ void ospi_init(int quad);
 /* the transport's start and finish */
 void ospi_start(const uint8_t head[5], uint8_t *data, uint32_t n_bytes, int write);
 int ospi_finish(link_ticks timeout);
+/* How the DMA mover waits for a frame's end. Without a hook it polls a flag against the
+   clock. With one it calls `wait`, which returns when `wake_from_isr` was called (by the
+   mover's handlers) or after `timeout` ticks, whichever comes first; a return too early
+   only makes the mover wait again. The mover that polls has no use for either. */
+void ospi_wait_hook(void (*wait)(link_ticks timeout), void (*wake_from_isr)(void));
 
 #endif

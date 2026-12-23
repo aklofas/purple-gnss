@@ -62,7 +62,7 @@ def test_every_wait_of_the_mover_is_bounded():
     lines = code(TARGET / "ospi.c").splitlines()
     loops = [i for i, line in enumerate(lines) if re.search(r"\b(while|for)\s*\(", line)]
     waits = [i for i in loops if "while" in lines[i]]
-    assert len(waits) >= 5
+    assert len(waits) >= 8
     for i in waits:
         assert "expired(" in "".join(lines[i : i + 3]), lines[i].strip()
 
@@ -121,3 +121,16 @@ def test_the_kernel_tick_counts_the_clock_the_board_set():
     # switched to, or a tick under the PLL would be an eighth of a millisecond
     assert "#define configCPU_CLOCK_HZ SystemCoreClock" in code(TARGET / "FreeRTOSConfig.h")
     assert "SystemCoreClock = CORE_HZ;" in body(code(TARGET / "board.c"), "board_init")
+
+
+def test_the_dma_mover_sleeps_through_the_program_s_wait():
+    # the mover waits for its interrupts through a hook: a loop without a kernel polls,
+    # the kernel's link task sleeps on a notification entry of its own
+    mover = code(TARGET / "ospi.c")
+    assert "wait_(" in mover and "wake_()" in mover
+    shell = code(TARGET / "service_rtos.c")
+    assert "board_link_wait(" in shell
+    waits = re.findall(r"ulTaskNotifyTakeIndexed\((\w+),", shell)
+    assert set(waits) == {"WORK", "MOVED"} and "#define MOVED 1u" in shell
+    # the bare shell installs none
+    assert "board_link_wait" not in code(TARGET / "service_bare.c")

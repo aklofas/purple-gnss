@@ -3,8 +3,8 @@
 # but one built `ca`): flash playback_l5.c built with the given lanes, clock divider, sample
 # shift and lane drive speed, then compare N passes with the model.
 # bench_l5.sh QUAD PRESCALER SSHIFT [N] [IOSPEED]
-# From the environment: PILOT (l5, the default, or e5a), HEADER_ALT (default 0) and CLOCK
-# (hsi, the default, or pll); PYTHON,
+# From the environment: PILOT (l5, the default, or e5a), HEADER_ALT (default 0), CLOCK
+# (hsi, the default, or pll) and MOVER (blocking, the default, or dma); PYTHON,
 # PYRX_CAPTURES and PORT as for bench.sh. The image asked for is the one load.sh loaded last
 # (build/loaded-image), or CHANNELS and BUILD_ID from the environment. LOGDIR names the log's
 # directory (default build).
@@ -13,8 +13,9 @@ set -u
 cd "$(dirname "$0")/.."
 PYTHON=${PYTHON:-python3}
 Q=$1; P=$2; S=$3; N=${4:-5}; IO=${5:-1}
-ALT=${HEADER_ALT:-0}; PILOT=${PILOT:-l5}; CLOCK=${CLOCK:-hsi}
+ALT=${HEADER_ALT:-0}; PILOT=${PILOT:-l5}; CLOCK=${CLOCK:-hsi}; MOVER=${MOVER:-blocking}
 case $CLOCK in hsi) C=0; TAG= ;; pll) C=1; TAG=-pll ;; *) echo "CLOCK is hsi or pll: got '$CLOCK'"; exit 1 ;; esac
+case $MOVER in blocking) M=0 ;; dma) M=1; TAG=$TAG-dma ;; *) echo "MOVER is blocking or dma: got '$MOVER'"; exit 1 ;; esac
 [ "$N" -ge 1 ] 2> /dev/null || { echo "N is the number of passes, at least 1: got '$N'"; exit 1; }
 CHANNELS=${CHANNELS:-$(sed -n 's/^CHANNELS=//p' build/loaded-image 2> /dev/null)}
 BUILD_ID=${BUILD_ID:-$(sed -n 's/^BUILD_ID=//p' build/loaded-image 2> /dev/null)}
@@ -22,7 +23,7 @@ BUILD_ID=${BUILD_ID:-$(sed -n 's/^BUILD_ID=//p' build/loaded-image 2> /dev/null)
 mkdir -p "${LOGDIR:-build}" || exit 1
 LOG=${LOGDIR:-build}/bench-$PILOT-q$Q-p$P-s$S-io$IO$TAG.log
 : > "$LOG" || exit 1
-make flash-playback-l5 PYTHON="$PYTHON" PILOT=$PILOT QUAD=$Q PRESCALER=$P SSHIFT=$S IOSPEED=$IO HEADER_ALT=$ALT CLOCK=$CLOCK >> "$LOG" 2>&1 || { echo "build or flash failed, see $LOG"; exit 1; }
+make flash-playback-l5 PYTHON="$PYTHON" PILOT=$PILOT QUAD=$Q PRESCALER=$P SSHIFT=$S IOSPEED=$IO HEADER_ALT=$ALT CLOCK=$CLOCK MOVER=$MOVER >> "$LOG" 2>&1 || { echo "build or flash failed, see $LOG"; exit 1; }
 grep -q "verified successfully" "$LOG" || { echo "flash not verified, see $LOG"; exit 1; }
 sleep 2
 # The ST-LINK can still hold a pass of the program flashed before: read it away.
@@ -31,8 +32,8 @@ pass=0
 for i in $(seq "$N"); do
     "$PYTHON" tools/paths.py > /dev/null 2>&1 || { echo "serial port gone before pass $i: this run does not count"; exit 2; }
     "$PYTHON" tools/check_l5.py --signal "$PILOT" --channels "$CHANNELS" --build-id "$BUILD_ID" \
-        --options "$Q" "$P" "$S" "$IO" "$ALT" "$C" 0 >> "$LOG" 2>&1 && pass=$((pass + 1))
+        --options "$Q" "$P" "$S" "$IO" "$ALT" "$C" "$M" >> "$LOG" 2>&1 && pass=$((pass + 1))
 done
-echo "PILOT=$PILOT QUAD=$Q PRESCALER=$P SSHIFT=$S IOSPEED=$IO HEADER_ALT=$ALT CLOCK=$CLOCK, image N_CHANNELS=$CHANNELS BUILD_ID=$BUILD_ID: $pass of $N passes equal the model | LINK_STATUS lines: $(grep -a -E "LINK_STATUS2? 0x|READ_FAILURES 0x" "$LOG" | sort | uniq -c | tr '\n' ';')"
+echo "PILOT=$PILOT QUAD=$Q PRESCALER=$P SSHIFT=$S IOSPEED=$IO HEADER_ALT=$ALT CLOCK=$CLOCK MOVER=$MOVER, image N_CHANNELS=$CHANNELS BUILD_ID=$BUILD_ID: $pass of $N passes equal the model | LINK_STATUS lines: $(grep -a -E "LINK_STATUS2? 0x|READ_FAILURES 0x" "$LOG" | sort | uniq -c | tr '\n' ';')"
 grep -a "FAIL" "$LOG" | sort | uniq -c | head -8
 [ "$pass" -eq "$N" ]

@@ -31,6 +31,11 @@ uint8_t *board_frame(void)
     return frame_;
 }
 
+void board_link_wait(void (*wait)(link_ticks timeout), void (*wake_from_isr)(void))
+{
+    ospi_wait_hook(wait, wake_from_isr);
+}
+
 int board_link_rated(void)
 {
     return OSPI_KERNEL_MHZ <= 25u * (OSPI_PRESCALER + 1u);

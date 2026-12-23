@@ -43,6 +43,11 @@ extern const struct link_transport board_transport;
 uint8_t *board_frame(void);
 int board_link_rated(void);
 link_ticks board_now(void);
+/* For a program with a kernel, on a board whose link waits for an interrupt at a frame's
+   end: the link then sleeps in `wait` (until `wake_from_isr` was called or `timeout` ticks
+   have passed) instead of polling. `wake_from_isr` is called from a handler at an urgency
+   from which a kernel may be called. */
+void board_link_wait(void (*wait)(link_ticks timeout), void (*wake_from_isr)(void));
 
 /* The DUMP_IRQ line, on a board that reads it: its level; 1 and the instant of a rise
    captured since the call before, by the transport's clock; and a wait until the line is

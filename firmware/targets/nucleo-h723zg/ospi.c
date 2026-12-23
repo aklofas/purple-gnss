@@ -1,7 +1,8 @@
 /*
  * OCTOSPI1 in indirect mode: PB2 CLK, PG6 NCS, PD11 IO0, PD12 IO1 and, with four lanes,
- * PE2 IO2 and PD13 IO3. The bytes are moved by this loop, a FIFO word at a time; every wait
- * for the peripheral ends at the frame's deadline, where the frame is aborted.
+ * PE2 IO2 and PD13 IO3. The bytes are moved by this loop, a FIFO word at a time, or by
+ * channel 0 of the MDMA, four bytes at each request of the FIFO; every wait ends at the
+ * frame's deadline, where the frame is aborted.
  */
 #include "stm32h7xx.h"
 #include "board.h"
@@ -62,7 +63,19 @@ void ospi_init(int quad)
                    | OCTOSPI_DCR1_DLYBYP;
     OCTOSPI1->DCR2 = (uint32_t)OSPI_PRESCALER << OCTOSPI_DCR2_PRESCALER_Pos;
     OCTOSPI1->TCR = 0;                          /* dummy cycles and sample shift set per command */
+#if OSPI_MOVER_DMA
+    /* The FIFO asks for the channel where four bytes are free (a write) or wait (a read),
+       and at a read's end for what is left. */
+    RCC->AHB3ENR |= RCC_AHB3ENR_MDMAEN;
+    (void)RCC->AHB3ENR;
+    OCTOSPI1->CR = (3u << OCTOSPI_CR_FTHRES_Pos) | OCTOSPI_CR_EN;
+    NVIC_SetPriority(MDMA_IRQn, OSPI_IRQ_PRIORITY);
+    NVIC_SetPriority(OCTOSPI1_IRQn, OSPI_IRQ_PRIORITY);
+    NVIC_EnableIRQ(MDMA_IRQn);
+    NVIC_EnableIRQ(OCTOSPI1_IRQn);
+#else
     OCTOSPI1->CR = OCTOSPI_CR_EN;               /* FIFO threshold 1 byte */
+#endif
 }
 
 /* the frame begun last */
@@ -77,11 +90,78 @@ static int expired(void)
     return (int32_t)(board_now() - deadline_) >= 0;
 }
 
-/* Give the frame up: stop the peripheral's command sequence, which empties its FIFO and
-   lowers BUSY, and leave no flag behind for the next frame. */
+#if OSPI_MOVER_DMA
+#define CHANNEL_FLAGS (MDMA_CIFCR_CTEIF | MDMA_CIFCR_CCTCIF | MDMA_CIFCR_CBRTIF | MDMA_CIFCR_CBTIF \
+                       | MDMA_CIFCR_CLTCIF)
+
+/* how the frame's end is waited for; what the handlers saw */
+static void (*wait_)(link_ticks timeout);
+static void (*wake_)(void);
+static volatile int done_, failed_;
+
+static void end_from_isr(void)
+{
+    done_ = 1;
+    if (wake_) {
+        wake_();
+    }
+}
+
+void MDMA_IRQHandler(void);
+void OCTOSPI1_IRQHandler(void);
+
+/* The channel has moved the frame's last byte, or a bus refused it. A read's bytes are
+   then all in the buffer; a write's last are still in the FIFO, and the frame ends with
+   the peripheral's interrupt, which comes at once when the transfer is complete already. */
+void MDMA_IRQHandler(void)
+{
+    const uint32_t flags = MDMA_Channel0->CISR;
+
+    MDMA_Channel0->CIFCR = CHANNEL_FLAGS;
+    if (flags & MDMA_CISR_TEIF) {
+        failed_ = 1;
+        end_from_isr();
+    } else if (flags & MDMA_CISR_CTCIF) {
+        OCTOSPI1->CR |= OCTOSPI_CR_TCIE;
+    }
+}
+
+void OCTOSPI1_IRQHandler(void)
+{
+    OCTOSPI1->CR &= ~OCTOSPI_CR_TCIE;           /* the flag stays for the frame's end */
+    end_from_isr();
+}
+#endif
+
+void ospi_wait_hook(void (*wait)(link_ticks timeout), void (*wake_from_isr)(void))
+{
+#if OSPI_MOVER_DMA
+    wait_ = wait;
+    wake_ = wake_from_isr;
+#else
+    (void)wait;
+    (void)wake_from_isr;
+#endif
+}
+
+/* Give the frame up: stop the channel, then the peripheral's command sequence, which
+   empties its FIFO and lowers BUSY, and leave no flag behind for the next frame. */
 static int give_up(void)
 {
     deadline_ = board_now() + board_transport.ticks_per_ms;
+#if OSPI_MOVER_DMA
+    NVIC_DisableIRQ(MDMA_IRQn);
+    NVIC_DisableIRQ(OCTOSPI1_IRQn);
+    OCTOSPI1->CR &= ~(OCTOSPI_CR_DMAEN | OCTOSPI_CR_TCIE);
+    MDMA_Channel0->CCR &= ~MDMA_CCR_EN;         /* the buffer transfer under way is finished */
+    while (MDMA_Channel0->CCR & MDMA_CCR_EN) {
+        if (expired()) {
+            break;
+        }
+    }
+    MDMA_Channel0->CCR = 0;
+    MDMA_Channel0->CIFCR = CHANNEL_FLAGS;
+#endif
     OCTOSPI1->CR |= OCTOSPI_CR_ABORT;
     while (OCTOSPI1->SR & OCTOSPI_SR_BUSY) {
         if (expired()) {
@@ -89,8 +169,60 @@ static int give_up(void)
         }
     }
     OCTOSPI1->FCR = OCTOSPI_FCR_CTEF | OCTOSPI_FCR_CTCF;
+#if OSPI_MOVER_DMA
+    /* an interrupt raised before the stop is not the next frame's */
+    NVIC_ClearPendingIRQ(MDMA_IRQn);
+    NVIC_ClearPendingIRQ(OCTOSPI1_IRQn);
+    NVIC_EnableIRQ(MDMA_IRQn);
+    NVIC_EnableIRQ(OCTOSPI1_IRQn);
+#endif
     return LINK_TIMEOUT;
 }
+
+#if OSPI_MOVER_DMA
+/* The frame's data by the channel: memory to the data register or back, a byte at each
+   access, four bytes at each request while four are left. The data lies in the processor's
+   own data memory, as all of a program's memory does (h723zg.ld), and the channel reaches
+   it through the TCM bus. The frame is set up; a write begins with the channel's first
+   bytes, a read with its address. */
+static int move_by_dma(uint8_t *data, uint32_t n_bytes, uint32_t addr)
+{
+    MDMA_Channel_TypeDef *const ch = MDMA_Channel0;
+
+    done_ = failed_ = 0;
+    ch->CIFCR = CHANNEL_FLAGS;
+    ch->CTCR = (3u << MDMA_CTCR_TLEN_Pos) | (write_ ? MDMA_CTCR_SINC_1 : MDMA_CTCR_DINC_1);
+    ch->CBNDTR = n_bytes;
+    ch->CSAR = write_ ? (uint32_t)data : (uint32_t)&OCTOSPI1->DR;
+    ch->CDAR = write_ ? (uint32_t)&OCTOSPI1->DR : (uint32_t)data;
+    ch->CBRUR = 0;
+    ch->CLAR = 0;
+    ch->CMAR = 0;
+    /* request 22 is OCTOSPI1's FIFO threshold */
+    ch->CTBR = (22u << MDMA_CTBR_TSEL_Pos) | (write_ ? MDMA_CTBR_SBUS : MDMA_CTBR_DBUS);
+    ch->CCR = MDMA_CCR_CTCIE | MDMA_CCR_TEIE;
+    ch->CCR |= MDMA_CCR_EN;
+    if (!write_) {
+        OCTOSPI1->CR |= OCTOSPI_CR_FMODE_0;     /* indirect read */
+        OCTOSPI1->AR = addr;                    /* rewriting AR starts the transfer */
+    }
+    OCTOSPI1->CR |= OCTOSPI_CR_DMAEN;
+    while (!done_) {
+        if (expired()) {
+            return give_up();
+        }
+        if (wait_) {
+            wait_(deadline_ - board_now());
+        }
+    }
+    OCTOSPI1->CR &= ~OCTOSPI_CR_DMAEN;          /* the channel is at rest */
+    if (failed_ || !(OCTOSPI1->SR & OCTOSPI_SR_TCF)) {
+        return give_up();
+    }
+    OCTOSPI1->FCR = OCTOSPI_FCR_CTCF;
+    return LINK_OK;
+}
+#endif
 
 void ospi_start(const uint8_t head[5], uint8_t *data, uint32_t n_bytes, int write)
 {
@@ -139,6 +271,9 @@ int ospi_finish(link_ticks timeout)
 #endif
     OCTOSPI1->IR = head[0];
     OCTOSPI1->AR = addr;
+#if OSPI_MOVER_DMA
+    return move_by_dma(data, n_bytes, addr);
+#else
     if (write_) {
         uint32_t i = 0;
 
@@ -183,4 +318,5 @@ int ospi_finish(link_ticks timeout)
     }
     OCTOSPI1->FCR = OCTOSPI_FCR_CTCF;
     return LINK_OK;
+#endif
 }
