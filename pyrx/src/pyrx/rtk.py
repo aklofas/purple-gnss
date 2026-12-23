@@ -437,15 +437,14 @@ class Rtk:
 
     # --- state bookkeeping ---------------------------------------------------------------
 
-    def _remove(self, key, expired=False):
+    def _remove(self, key):
         i = 3 + self.keys.index(key)
         self.x = np.delete(self.x, i)
         self.P = np.delete(np.delete(self.P, i, 0), i, 1)
         self.keys.remove(key)
-        if not expired:
-            # a restart is not a use: the outage goes on counting through it (RTKLIB's
-            # counter is the satellite's, and a slip leaves it alone)
-            self.lapsed[key] = self.biases[key].outc
+        # a restart is not a use: the outage goes on counting through it (RTKLIB's
+        # counter is the satellite's, and a slip leaves it alone)
+        self.lapsed[key] = self.biases[key].outc
         del self.biases[key]
 
     def _add(self, key, value, var):
@@ -506,7 +505,7 @@ class Rtk:
             b.outc += 1
             b.updated_before, b.updated, b.used = b.updated, False, False
             if b.outc > self.opt.max_outage:
-                self._remove(key, expired=True)
+                self._remove(key)  # its count is over the limit and goes just below
         for key in list(self.lapsed):
             self.lapsed[key] += 1
             if self.lapsed[key] > self.opt.max_outage:
@@ -770,7 +769,6 @@ class Rtk:
                         question = ref_found_asked or asked
                         if prev is not None and abs(gf - prev) > opt.slip_threshold:
                             slip, asked, ref_asked, question = True, False, False, False
-                            ref_found_asked = False  # a restart moves the references on
                             ref_clear = False  # which of the two stepped is not known
                             self.begun.update({key, (sat, ref_sig)})
                             self.asked.discard((sat, ref_sig))
