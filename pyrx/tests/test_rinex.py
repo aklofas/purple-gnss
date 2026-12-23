@@ -744,10 +744,11 @@ def test_read_rinex_nav_refuses_a_version_other_than_3(tmp_path, version):
         read_rinex_nav(tmp_path / "v.nav")
 
 
-@pytest.mark.parametrize("first_tail", ["", " " * 19, " " * 57])
+@pytest.mark.parametrize("first_tail", ["", " " * 19, " " * 57, " " * 19 + f"{0.0:19.12E}" * 2])
 def test_read_rinex_nav_reads_a_fit_interval_after_a_record_without_one(tmp_path, first_tail):
     # a fit interval that is not known is zero or blank (RINEX 3.05, table A6): a
-    # satellite's first record without the field cost the later ones theirs
+    # satellite's first record without the field cost the later ones theirs, and one
+    # with numbers in the two spare fields after the blank was lost itself
     head, records = _nav_records(tmp_path)
     first, later = list(records[0]), list(records[0])
     later[0] = later[0][:15] + f"{int(later[0][15:17]) + 2:02d}" + later[0][17:]
