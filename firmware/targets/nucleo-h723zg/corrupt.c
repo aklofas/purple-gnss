@@ -11,6 +11,7 @@
 #define TARGET FPGA_PLAYBACK_LEN   /* a read-write register nothing else in the program uses */
 
 static uint32_t fails;
+static uint32_t failures;   /* the layer's count of failed read frames before the pass */
 
 static void line(const char *name, uint32_t got, uint32_t want)
 {
@@ -25,6 +26,24 @@ static void line(const char *name, uint32_t got, uint32_t want)
         console_puts("\n");
         fails++;
     }
+}
+
+/* One register. A read that failed prints its address and status and gives 0: a pass with
+   such a line has failed. */
+static uint32_t rd(uint16_t addr)
+{
+    uint32_t v = 0;
+    int status = link_read(addr, &v, 1, 0);
+
+    if (status != LINK_OK) {
+        console_puts("READ_FAILED ");
+        console_hex(addr);
+        console_putc(' ');
+        console_hex((uint32_t)status);
+        console_puts("\n");
+        fails++;
+    }
+    return v;
 }
 
 /* the two counter words against the values before the frame plus what the frame must add */
@@ -63,11 +82,11 @@ static void write_frame(uint8_t head[5], uint8_t data[6], uint32_t value)
 static void run(void)
 {
     uint8_t head[5], data[8];
-    uint32_t s1, s2;
+    uint32_t s1, s2, eight_failed;
 
     link_write1(FPGA_CTRL, FPGA_CTRL_RESET);
     link_write1(TARGET, 0x600D0001u);
-    line("TARGET written", link_read1(TARGET), 0x600D0001u);
+    line("TARGET written", rd(TARGET), 0x600D0001u);
     counters("after a soft reset and a good write: both words zero", 0, 0, 0, 0);
 
     /* 1. a write whose check byte is wrong: rejected by its header, counted in LINK_STATUS
@@ -76,7 +95,7 @@ static void run(void)
     write_frame(head, data, 0xBAD00001u);
     head[4] ^= 0x01u;
     raw(head, data, 6, 1);
-    line("TARGET after a write with a wrong check byte", link_read1(TARGET), 0x600D0001u);
+    line("TARGET after a write with a wrong check byte", rd(TARGET), 0x600D0001u);
     counters("a write with a wrong check byte: +1 rejected frame", s1, s2, 1, 0);
 
     /* 2. a read whose check byte is wrong: the slave stays off the lanes, the master's
@@ -95,14 +114,14 @@ static void run(void)
     write_frame(head, data, 0xBAD00002u);
     data[5] ^= 0x01u;
     raw(head, data, 6, 1);
-    line("TARGET after a write with a wrong CRC-16", link_read1(TARGET), 0x600D0001u);
+    line("TARGET after a write with a wrong CRC-16", rd(TARGET), 0x600D0001u);
     counters("a write with a wrong CRC-16: +1 in LINK_STATUS2", s1, s2, 0, 1);
 
     /* 4. a write cut short inside its CRC-16: the same */
     s1 = link_status(); s2 = link_status2();
     write_frame(head, data, 0xBAD00003u);
     raw(head, data, 5, 1);
-    line("TARGET after a write cut short", link_read1(TARGET), 0x600D0001u);
+    line("TARGET after a write cut short", rd(TARGET), 0x600D0001u);
     counters("a write cut short in its CRC-16: +1 in LINK_STATUS2", s1, s2, 0, 1);
 
     /* 5. a write in the frame format before this one (command 0x96, the address, one word,
@@ -113,18 +132,17 @@ static void run(void)
     head[3] = 0xBAu; head[4] = 0xD0u;
     data[0] = 0x00u; data[1] = 0x04u;
     raw(head, data, 2, 1);
-    line("TARGET after a write in the old format", link_read1(TARGET), 0x600D0001u);
+    line("TARGET after a write in the old format", rd(TARGET), 0x600D0001u);
     counters("a write in the old frame format: +1 rejected frame", s1, s2, 1, 0);
 
     /* 6. the link still works, and a good write is counted nowhere */
     s1 = link_status(); s2 = link_status2();
     link_write1(TARGET, 0x600D0002u);
-    line("TARGET after a good write", link_read1(TARGET), 0x600D0002u);
-    line("ID", link_read1(FPGA_ID), FPGA_ID_VALUE);
+    line("TARGET after a good write", rd(TARGET), 0x600D0002u);
+    line("ID", rd(FPGA_ID), FPGA_ID_VALUE);
     counters("a good write and two good reads: nothing", s1, s2, 0, 0);
 
-    /* 7. a read of eight words, sent once (the register layer's count of failed reads does
-          not see it). At a clock the slave's first word cannot meet, the slave sends zeros
+    /* 7. a read of eight words, sent once. At a clock the slave's first word cannot meet, the slave sends zeros
           and the complement of its CRC-16: the master's check fails on the CRC, not on the
           closing byte, and LINK_STATUS bits 31:24 count it. That outcome is only printed
           above the rated clock; at a rated clock the read must pass, begin with ID and
@@ -134,6 +152,7 @@ static void run(void)
         static uint32_t burst[8];
         int result = link_read_frame(FPGA_ID, burst, 8, 1);
         uint32_t after = link_status();
+        eight_failed = result != LINK_OK;   /* the one read that may fail, and is counted */
         console_puts("a read of eight words: ");
         console_puts(result == LINK_OK ? "passed" : result == LINK_BAD_CRC ? "failed on the CRC-16"
                                                                     : "failed on the closing byte");
@@ -148,7 +167,7 @@ static void run(void)
             line("  LINK_STATUS after it", after, s1);
         }
     }
-    line("read frames that did not pass their check", link_read_failures(), 0);
+    line("read frames that did not pass their check", link_read_failures() - failures, eight_failed);
     console_puts(fails ? "corrupt: FAIL\n" : "corrupt: PASS\n");
 }
 
@@ -166,10 +185,9 @@ int main(void)
         console_hex(pass++);
         console_puts("\n");
         fails = 0;
-        /* the read failures count from here */
-        link_init(&board_transport, board_frame(), LINK_QUAD, &LINK_CONFIG_DEFAULT);
-        id = link_read1(FPGA_ID);
-        version = link_read1(FPGA_VERSION);
+        failures = link_read_failures();
+        id = rd(FPGA_ID);
+        version = rd(FPGA_VERSION);
         console_puts("ID ");
         console_hex(id);
         console_puts("\nVERSION ");

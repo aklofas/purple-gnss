@@ -28,9 +28,21 @@
 #define MAX_POLLS 100000u   /* playback lasts about 2 ms; this is seconds */
 #define NONE 0xFFFFFFFFu    /* no channel for this signal in this run */
 
+/* One register. A read that failed prints its address and status and gives 0: a pass with
+   such a line has failed. */
 static uint32_t rd(uint16_t addr)
 {
-    return link_read1(addr);
+    uint32_t v = 0;
+    int status = link_read(addr, &v, 1, 0);
+
+    if (status != LINK_OK) {
+        console_puts("READ_FAILED ");
+        console_hex(addr);
+        console_putc(' ');
+        console_hex((uint32_t)status);
+        console_puts("\n");
+    }
+    return v;
 }
 
 static void wr(uint16_t addr, uint32_t v)

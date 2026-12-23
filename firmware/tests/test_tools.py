@@ -90,6 +90,11 @@ def test_a_playback_console_with_a_lost_write_fails():
     assert not judge_playback(replaced(playback_console(), f"ch 1 LINK_STATUS2 {word(0)}", f"ch 1 LINK_STATUS2 {word(1)}"))
 
 
+def test_a_playback_console_with_a_failed_read_fails():
+    lines = playback_console()
+    assert not judge_playback([*lines[:-2], "READ_FAILED 0x0000000C 0x00000001", *lines[-2:]])
+
+
 def test_a_playback_console_with_33_channels_fails():
     assert not judge_playback(playback_console(n_channels=33))
 
@@ -176,6 +181,11 @@ def test_a_two_band_console_with_a_lost_write_fails():
     assert not judge_two_band(lines[:i] + [f"LINK_STATUS2 {word(1)}"] + lines[i + 1 :])
 
 
+def test_a_two_band_console_with_a_failed_read_fails():
+    lines = two_band_console()
+    assert not judge_two_band([*lines[:-2], "READ_FAILED 0x0000100F 0x00000003", *lines[-2:]])
+
+
 def test_a_two_band_console_with_33_channels_fails():
     assert not judge_two_band(two_band_console(n_channels=33))
 
@@ -207,6 +217,12 @@ def test_an_identity_console_with_a_mismatch_fails():
     i = next(i for i, line in enumerate(lines) if line.startswith("LINK_STATUS2 = ") and i > 2)
     lines[i] = "LINK_STATUS2 = 0x00000001  MISMATCH, expected 0x00000000"
     assert not console.judge("\n".join(lines), 3.0)
+
+
+def test_an_identity_console_with_a_failed_read_fails():
+    lines = id_console()
+    i = next(i for i, line in enumerate(lines) if line.startswith("PB_ADDR  = ") and i > 2)
+    assert not console.judge("\n".join([*lines[:i], "READ_FAILED 0x00000100 0x00000002", *lines[i:]]), 3.0)
 
 
 def test_an_identity_console_without_a_whole_pass_fails():
