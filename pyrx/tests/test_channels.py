@@ -145,13 +145,16 @@ def test_probes_and_seeds_are_on_the_sample_grid(tmp_path, monkeypatch):
     assert reads[1] * fs == 28_000_002.0
 
 
-def test_the_default_grid_is_unchanged_by_the_sample_grid(tmp_path, monkeypatch):
+@pytest.mark.parametrize("short", [0, 1])
+def test_the_default_grid_is_unchanged_by_the_sample_grid(tmp_path, monkeypatch, short):
     reads = []
-    monkeypatch.setattr(channels, "SampleFile", lambda *a: SimpleNamespace(n_samples=720_480_000))
+    source = SimpleNamespace(n_samples=720_480_000 - short)
+    monkeypatch.setattr(channels, "SampleFile", lambda *a: source)
     monkeypatch.setattr(channels, "read_samples", lambda path, fs, iq, t, d: reads.append(t))
     monkeypatch.setattr(channels, "acquire_l1ca", lambda *a, **k: SimpleNamespace(detected=False))
     track_prn(tmp_path / "none.bin", 24e6, False, 6e6, 9)
-    assert reads == [0.0, 10.0, 20.0, 30.0]  # the last 20 ms window ends with the file
+    # the last 20 ms window ends with the file; one sample short of that it is not probed
+    assert reads == [0.0, 10.0, 20.0, 30.0][: 4 - short]
 
 
 def test_the_sample_rate_of_a_walk_may_be_single_precision(gap_file):
