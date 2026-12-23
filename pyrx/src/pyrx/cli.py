@@ -575,7 +575,7 @@ def _named(path):
     try:
         yield
     except ValueError as e:
-        if str(path) in str(e):
+        if str(e).startswith(f"{path}: "):
             raise
         raise ValueError(f"{path}: {e}") from None
 

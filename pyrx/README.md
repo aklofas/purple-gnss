@@ -424,7 +424,7 @@ package expands (gzip, bzip2, zip, `.Z`, Hatanaka compression), which is told by
 file's content, not by its name; a navigation file can be plain or, named `.gz`, gzip. Only
 GPS L1 C/A is used. The observation reader, which
 `pyrx-rtk` uses too, takes a stated profile and refuses a file outside it (exit status 2), naming the file and the line; a
-header that never ends or holds no version record is refused without one: the times are GPS or Galileo time; no scale factor other than 1, in
+header that never ends or holds no version record is refused without a line number: the times are GPS or Galileo time; no scale factor other than 1, in
 the header or inside the file; no change of the observation types inside the file (an
 event that states the header's types again changes nothing); no second `RINEX VERSION /
 TYPE` record, which is a second file in the first; no new
