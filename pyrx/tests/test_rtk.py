@@ -1894,6 +1894,46 @@ def test_a_restart_does_not_put_off_the_end_of_an_outage(flag, misses):
     assert [outc for _, outc in seen[:6]] == [0, 1, 2, 3, 4, 0 if back == 5 else 5]
 
 
+def _outage_run(seconds, unhealthy, no_base_phase, bad_code_at):
+    """G02's use count and the satellite count of a 1 Hz L1 run: flagged at 1 s, its
+    record unhealthy and the base's phase missing at the seconds given, the base's code
+    60 m off at one second."""
+    key = ("G02", "G1C")
+    good = constellation()
+    bad = [replace(e, health=1) if e.prn == 2 else e for e in good]
+    pairs = _l1_run(np.random.default_rng(3), good, seconds, lli_at=lambda k: {key: k == 1})
+    r, b = pairs[bad_code_at]
+    code = b.pseudorange.copy()
+    code[b.sats.index("G02"), 0] += 60.0
+    pairs[bad_code_at] = (r, replace(b, pseudorange=code))
+    rtk = _rtk(good)
+    seen = []
+    for k, (r, b) in enumerate(pairs):
+        rtk.ephs = bad if k in unhealthy else good
+        fix = rtk.step(r, _blank_phase(b, *key) if k in no_base_phase else b)
+        seen.append((fix.ns, rtk.biases[key].outc if key in rtk.biases else None))
+    return seen
+
+
+def test_an_outage_counts_on_while_a_restarted_ambiguity_has_no_state():
+    # as above, but the base has no phase of G02 at 1 and 2 s: the flag at 1 s ends the
+    # ambiguity and none begins until 3 s, on a base code 60 m off. The two seconds without
+    # a state count as the three before and after them: the outage ends at 6 s as it would
+    # have without the flag, and the satellite is back in the solution there
+    seen = _outage_run(10, unhealthy=range(1, 6), no_base_phase=(1, 2), bad_code_at=3)
+    assert [outc for _, outc in seen[:7]] == [0, None, None, 3, 4, 5, 0]
+    assert [ns for ns, _ in seen] == [6] + [5] * 5 + [6] * 4
+
+
+def test_an_outage_count_is_dropped_when_no_ambiguity_begins_in_time():
+    # the base has no phase of G02 from 1 to 7 s, more than the five epochs an ambiguity
+    # outlasts: the one that begins at 8 s is a new one and starts its count at zero, so
+    # five more epochs without a use (an unhealthy record, the state 60 m off) do not end it
+    seen = _outage_run(14, unhealthy=range(8, 13), no_base_phase=range(1, 8), bad_code_at=8)
+    assert [outc for _, outc in seen[8:14]] == [0, 1, 2, 3, 4, 5]
+    assert [ns for ns, _ in seen[8:]] == [5] * 6
+
+
 @pytest.mark.parametrize("change_limit", [0.0, 0.03])
 def test_the_order_of_three_signals_does_not_decide_a_slip(change_limit):
     # L1 and L2 creep together, 2.8 cm in each of two flagged seconds, and L5 stands: L2
