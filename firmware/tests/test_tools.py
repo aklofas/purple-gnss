@@ -46,10 +46,10 @@ def playback_console(n_channels: int = 2) -> list[str]:
     ]
     for k in (0, 1):
         lines += [
-            f"ch {k} CH_CODE_LEN {word(1023)}",
-            f"ch {k} CODE_WR_ADDR {word(16)}",
-            f"ch {k} CODE_WR_ADDR_DATA {word(0x220)}",
             f"ch {k} PB_ADDR {word(4500)}",
+            f"ch {k} SLOT {word(0)}",
+            f"ch {k} CH_CODE_LEN {word(1023)}",
+            f"ch {k} CODE_WR_ADDR {word(0x220)}",
             *dump_lines(k, EXPECTED["dumps"]),
             f"ch {k} DUMP_MISSED {word(0)}",
             f"ch {k} SAMPLE_CNT_LO {word(72000)}",
@@ -110,6 +110,12 @@ def test_a_playback_console_without_a_session_fails():
     assert not judge_playback(replaced(lines, f"SESSION {word(4)}", "OPEN_FAILED 0x0000000A"))
 
 
+def test_a_playback_console_with_a_slot_that_was_not_enabled_fails():
+    lines = playback_console()
+    assert not judge_playback(replaced(lines, f"ch 1 SLOT {word(0)}", f"ch 1 SLOT {word(8)}"))
+    assert not judge_playback(replaced(lines, f"ch 1 SLOT {word(0)}", None))
+
+
 def test_a_playback_console_with_a_failed_write_fails():
     lines = playback_console()
     assert not judge_playback([*lines[:-2], "WRITE_FAILED 0x00000101 0x00000003", *lines[-2:]])
@@ -156,9 +162,9 @@ def two_band_console(n_channels: int = 2) -> list[str]:
         for k, i in slots.items():
             lines += [
                 f"ch {k} INPUT {word(i)}",
+                f"ch {k} SLOT {word(0)}",
                 f"ch {k} CH_CODE_LEN {word(10230 if i else 1023)}",
-                f"ch {k} CODE_WR_ADDR {word(320 if i else 32)}",
-                f"ch {k} CODE_WR_ADDR_DATA {word(0x200 + (320 if i else 32))}",
+                f"ch {k} CODE_WR_ADDR {word(0x200 + (320 if i else 32))}",
                 *dump_lines(k, EXPECTED_L5["dumps"] if i else EXPECTED_L5["ca_dumps"]),
                 f"ch {k} DUMP_MISSED {word(0)}",
                 f"ch {k} DUMPS_DROPPED {word(0)}",
@@ -200,6 +206,12 @@ def test_a_two_band_console_with_a_lost_write_fails():
     lines = two_band_console()
     i = lines.index(f"LINK_STATUS2 {word(0)}")
     assert not judge_two_band(lines[:i] + [f"LINK_STATUS2 {word(1)}"] + lines[i + 1 :])
+
+
+def test_a_two_band_console_with_a_slot_that_was_not_enabled_fails():
+    lines = two_band_console()
+    i = lines.index(f"ch 1 SLOT {word(0)}")
+    assert not judge_two_band(lines[:i] + [f"ch 1 SLOT {word(11)}"] + lines[i + 1 :])
 
 
 def test_a_two_band_console_with_a_failed_read_fails():

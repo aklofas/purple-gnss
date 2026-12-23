@@ -66,6 +66,32 @@ class Session(Structure):
     ]  # fmt: skip
 
 
+class SlotCfg(Structure):
+    _fields_ = [
+        ("input", c_uint8), ("code_len", c_uint32),
+        ("code", POINTER(c_uint32)), ("data_code", POINTER(c_uint32)),
+        *((name, c_uint32) for name in ("code_step_hi", "carr_step", "code_step", "carr_phase",
+                                        "code_frac", "code_chip", "integ")),
+    ]  # fmt: skip
+
+
+class SlotJob(Structure):
+    # the library's own state follows the two public fields: room for more than it needs,
+    # and the sanitizer run would see a write past it
+    _fields_ = [("k", c_int), ("cfg", POINTER(SlotCfg)), ("private", c_uint8 * 256)]
+
+
+def slot_cfg(code, data_code=None, **fields) -> SlotCfg:
+    """A slot's configuration; the word arrays are kept alive on the object."""
+    cfg = SlotCfg(**fields)
+    cfg._code = (c_uint32 * len(code))(*code)
+    cfg.code = cfg._code
+    if data_code is not None:
+        cfg._data = (c_uint32 * len(data_code))(*data_code)
+        cfg.data_code = cfg._data
+    return cfg
+
+
 def build(sanitize: bool = False) -> Path:
     """The library's path, built by make. LINK_LIB names a library already built (the
     sanitizer run sets it, so that nothing is compiled under the sanitizer's preload)."""
@@ -97,6 +123,10 @@ def load() -> ctypes.CDLL:
     lib.link_host_set_stop.argtypes, lib.link_host_set_stop.restype = [STOP], None
     lib.link_open.argtypes, lib.link_open.restype = [POINTER(Session)], c_int
     lib.link_session_over.restype = c_int
+    lib.link_slot_begin.argtypes = [POINTER(SlotJob), c_int, POINTER(SlotCfg)]
+    lib.link_slot_begin.restype = None
+    lib.link_slot_step.argtypes, lib.link_slot_step.restype = [POINTER(SlotJob), c_uint32], c_int
+    lib.link_slot_program.argtypes, lib.link_slot_program.restype = [c_int, POINTER(SlotCfg)], c_int
     return lib
 
 

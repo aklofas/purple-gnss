@@ -78,9 +78,9 @@ def check(runs: list[dict], expected: dict, n_channels: int) -> list[tuple[str, 
                 continue
             name = f"ch {k} ({'pilot' if i else 'C/A'})"
             checks |= {
+                f"{name} was programmed and enabled": (ch.get("SLOT"), 0),
                 f"{name} CH_CODE_LEN": (ch.get("CH_CODE_LEN"), code_len[i]),
-                f"{name} CODE_WR_ADDR after the code": (ch.get("CODE_WR_ADDR"), n_code[i]),
-                f"{name} CODE_WR_ADDR after the data code": (ch.get("CODE_WR_ADDR_DATA"), 0x200 + n_code[i]),
+                f"{name} CODE_WR_ADDR after the data code": (ch.get("CODE_WR_ADDR"), 0x200 + n_code[i]),
                 f"{name} DUMP_MISSED": (ch.get("DUMP_MISSED"), 0),
                 f"{name} dumps the program had no room for": (ch.get("DUMPS_DROPPED"), 0),
                 f"{name} number of dumps": (len(ch["dumps"]), len(want[i])),

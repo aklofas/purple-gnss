@@ -49,46 +49,24 @@ static void show(uint32_t k, const char *name, uint32_t v)
     console_puts("\n");
 }
 
-struct setup {
-    uint32_t input, code_len;
-    const uint32_t *code, *data;
-    uint32_t n_code, n_data;
-    uint32_t carr_step, code_step_hi, code_step, code_frac, code_chip;
+static const struct link_slot_cfg ca_setup = {
+    .input = 0, .code_len = CA_CODE_LEN_CHIPS, .code = ca_code_words, .data_code = ca_data_words,
+    .carr_step = CA_CARR_STEP_WORD, .code_step = CA_CODE_STEP_WORD,
+    .code_frac = CA_CODE_FRAC_WORD, .code_chip = CA_CODE_CHIP_WORD, .integ = 1,
 };
 
-static const struct setup ca_setup = {
-    0, CA_CODE_LEN_CHIPS,
-    ca_code_words, ca_data_words,
-    sizeof ca_code_words / sizeof ca_code_words[0], sizeof ca_data_words / sizeof ca_data_words[0],
-    CA_CARR_STEP_WORD, 0, CA_CODE_STEP_WORD, CA_CODE_FRAC_WORD, CA_CODE_CHIP_WORD,
+static const struct link_slot_cfg pilot_setup = {
+    .input = 1, .code_len = PILOT_CODE_LEN_CHIPS, .code = pilot_words, .data_code = data_words,
+    .code_step_hi = CODE_STEP_HI_WORD, .carr_step = CARR_STEP_WORD, .code_step = CODE_STEP_WORD,
+    .code_frac = CODE_FRAC_WORD, .code_chip = CODE_CHIP_WORD, .integ = 1,
 };
 
-static const struct setup pilot_setup = {
-    1, PILOT_CODE_LEN_CHIPS,
-    pilot_words, data_words,
-    sizeof pilot_words / sizeof pilot_words[0], sizeof data_words / sizeof data_words[0],
-    CARR_STEP_WORD, CODE_STEP_HI_WORD, CODE_STEP_WORD, CODE_FRAC_WORD, CODE_CHIP_WORD,
-};
-
-static void load_channel(uint32_t k, const struct setup *s)
+static void load_channel(uint32_t k, const struct link_slot_cfg *cfg)
 {
-    show(k, "INPUT", s->input);
-    wr(FPGA_CH(k, FPGA_CH_CODE_LEN), s->code_len);         /* first: a length write zeroes the code phase */
+    show(k, "INPUT", cfg->input);
+    show(k, "SLOT", (uint32_t)link_slot_program((int)k, cfg));
     show(k, "CH_CODE_LEN", rd(FPGA_CH(k, FPGA_CH_CODE_LEN)));
-    wr(FPGA_CH(k, FPGA_CODE_WR_ADDR), 0);
-    wrn(FPGA_CH(k, FPGA_CODE_WR_DATA), s->code, s->n_code);
     show(k, "CODE_WR_ADDR", rd(FPGA_CH(k, FPGA_CODE_WR_ADDR)));
-    wr(FPGA_CH(k, FPGA_CODE_WR_ADDR), FPGA_CODE_WR_DATA_CODE);
-    wrn(FPGA_CH(k, FPGA_CODE_WR_DATA), s->data, s->n_data);
-    show(k, "CODE_WR_ADDR_DATA", rd(FPGA_CH(k, FPGA_CODE_WR_ADDR)));
-
-    wr(FPGA_CH(k, FPGA_CARR_STEP), s->carr_step);
-    wr(FPGA_CH(k, FPGA_CODE_STEP_HI), s->code_step_hi);
-    wr(FPGA_CH(k, FPGA_CODE_STEP), s->code_step);       /* commits the three step words */
-    wr(FPGA_CH(k, FPGA_CARR_PHASE), 0);
-    wr(FPGA_CH(k, FPGA_CODE_PHASE_FRAC), s->code_frac);
-    wr(FPGA_CH(k, FPGA_CODE_CHIP), s->code_chip);
-    wr(FPGA_CH(k, FPGA_CH_CTRL), FPGA_CH_CTRL_WORD(1, s->input, 0));
 }
 
 /* One run: the C/A channel on slot k_ca, the pilot channel on slot k_pilot (NONE: not run). */
