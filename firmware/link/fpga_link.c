@@ -10,6 +10,7 @@ const struct link_config LINK_CONFIG_DEFAULT = {
     .open_timeout_ms = 2000,
     .torn_tries = 3,
     .set_tries = 3,
+    .uncovered_max = 4,
 };
 
 const struct link_transport *link_transport_;
