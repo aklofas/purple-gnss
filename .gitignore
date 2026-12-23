@@ -15,3 +15,6 @@ __pycache__/
 # FPGA simulation and synthesis outputs
 fpga/tb/sim_build/
 fpga/targets/*/build/
+
+# Firmware build outputs
+firmware/build/
