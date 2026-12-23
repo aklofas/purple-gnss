@@ -1,0 +1,63 @@
+/*
+ * The service program's parts that are the same on every board and under every shell: the
+ * slots it programs, what it does with a dump, the traffic it sends beside the dumps and
+ * the lines it prints each second. A shell owns the loop around service_pass
+ * (service_bare.c polls; a kernel's link task waits for the dump line).
+ */
+#ifndef SERVICE_H
+#define SERVICE_H
+
+#include <stdint.h>
+#include "fpga_service.h"
+
+#define SERVICE_PROGRAM "nucleo-evn-service"
+
+/* The step pair after a slot's dump `count`, around the slot's own carrier step and the
+   low word of its code step: a function of the slot and the count alone, the same integers
+   as tools/schedule.py, so that a run can be replayed through the model. */
+static inline uint32_t service_mix(uint32_t slot, uint32_t count)
+{
+    uint32_t h = (slot * 0x9E3779B1u) ^ (count * 0x85EBCA6Bu);
+
+    h ^= h >> 15;
+    h *= 0x2C1B3C6Du;
+    return h ^ (h >> 12);
+}
+
+static inline void service_step_pair(uint32_t slot, uint32_t count, uint32_t carr0, uint32_t code0,
+                                     uint32_t *carr, uint32_t *code)
+{
+    const uint32_t h = service_mix(slot, count);
+
+    *carr = carr0 + (((h & 0xFFFu) - 0x800u) << 6);
+    *code = code0 + (((h >> 12) & 0xFFu) - 0x80u) * (code0 >> 24);
+}
+
+/* Check that the image has room for the program's slots, print the SERVICE line and set
+   the pass up for the session; the slots are then programmed one after the other as
+   requests, each served from its first dump while the next is written. irq_level and
+   irq_capture are the dump line's, as link_service_cfg takes them, or NULL. 0, or -1 after
+   a REFUSED line that names the word of the image that is too small: nothing was written. */
+int service_setup(const struct link_session *s, int (*irq_level)(void), int (*irq_capture)(link_ticks *t));
+
+/* Timer ticks per sample with 32 fraction bits, when the shell has measured it. */
+void service_ratio(uint64_t ticks_per_sample_q32);
+
+/* link_service_pass, with its time taken. */
+int service_pass(void);
+
+/* 1 when traffic is waiting for a pass: a shell that sleeps on the dump line does not. */
+int service_traffic_waiting(void);
+
+/* Between two passes, by the link's owner: 1 when a second of the run has ended; its
+   figures are set aside for service_print. A slot whose programming failed ends the run
+   here, with a SLOT_FAILED line and no END. */
+int service_second(void);
+
+/* Print the lines of the second set aside, and END after the run's last. */
+void service_print(void);
+
+/* 1 once the END line is out. */
+int service_done(void);
+
+#endif

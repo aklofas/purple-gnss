@@ -69,7 +69,7 @@ class NoVerdict(Exception):
 class Row:
     """What the row asked for; None for what it does not name."""
 
-    options: tuple[int, ...]
+    options: tuple[int, ...] | str  # the make options, or the OPTIONS line itself
     seconds: int | None = None
     set_read: int | None = None
     bulk: int | None = None
@@ -215,7 +215,7 @@ def judge(text: str, period: int, slots: list[schedule.Slot], row: Row,
 
 def _judge(text, period, slots, row, cache, jobs) -> tuple[list[str], list[str]]:
     lines = run_lines(text)
-    if lines[0] != options_line(row.options):
+    if lines[0] != (row.options if isinstance(row.options, str) else options_line(row.options)):
         raise NoVerdict(f"the OPTIONS line is not the row's: {lines[0]}")
     kind, service = fields(lines[1]) if len(lines) > 1 else ("", [])
     if kind != "SERVICE":

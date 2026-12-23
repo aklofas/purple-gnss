@@ -1,11 +1,17 @@
 """The board-test programs, built for the host, run one pass each against the simulated
 receiver behind its SPI slave, every frame clocked through the slave's pins, and the checkers
-that read the Nucleo console on the bench judge the pass."""
+that read the Nucleo console on the bench judge the pass. The service program runs the same
+way with the simulation's time as its clock: its dumps are compared with the model's one by
+one, and its commits are judged in time or not against the simulated core's own periods."""
 
+import functools
+import itertools
 import json
 import os
+import struct
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 from conftest import BUILD, FIRMWARE, make, needs_captures
@@ -19,6 +25,10 @@ sys.path[:0] = [str(FIRMWARE / "tools"), str(COSIM)]  # the simulator's Python g
 
 import check
 import check_l5
+import check_service
+import gen_service
+import schedule
+from fpgamodel import regmap as R
 
 
 def corrupt_passes(lines: list[str], expected: dict, n_channels: int, build_id: int, options: str) -> bool:
@@ -27,6 +37,17 @@ def corrupt_passes(lines: list[str], expected: dict, n_channels: int, build_id: 
     print("\n".join(lines))
     return ("corrupt: PASS" in lines and "a read of eight words: passed" in lines
             and not any("FAIL" in line for line in lines))  # fmt: skip
+
+
+def read_frames(path) -> list[SimpleNamespace]:
+    """The frames the simulation clocked, as it logged them: W or R, the address, the words,
+    the lanes, when the frame began and ended in nanoseconds, and a write's bytes."""
+    out = []
+    for line in path.read_text().splitlines():
+        f = line.split()
+        out.append(SimpleNamespace(write=f[0] == "W", addr=int(f[1], 16), n=int(f[2]), quad=f[3] == "4",
+                                   start=int(f[4]), end=int(f[5]), data=bytes.fromhex(f[6]) if len(f) > 6 else b""))  # fmt: skip
+    return out
 
 
 RUNS = [
@@ -69,8 +90,19 @@ def test_a_pass_against_the_simulated_core(program, lanes, judge, expected, para
     )  # fmt: skip
     console = OUT / f"{program}-{lanes}-{'-'.join(str(v) for v in parameters.values())}.console"
     console.unlink(missing_ok=True)
-    os.environ["COSIM_PROGRAM"], os.environ["COSIM_CONSOLE"] = str(exe), str(console)
+    frames = console.with_suffix(".frames")
+    os.environ |= {"COSIM_PROGRAM": str(exe), "COSIM_CONSOLE": str(console), "COSIM_FRAMES": str(frames),
+                   "COSIM_HOLD": "", "COSIM_DAMAGE": ""}  # fmt: skip
     run_cocotb(build("rx_spi", RTL_SOURCES, parameters), "rx_spi", "cocotb_cosim", "program_runs_a_pass")
+    # the lanes the program was built for: the identity reads that open a session go on one
+    # lane whatever the build, every other frame of a four-lane build on four
+    sent = read_frames(frames)
+    assert len(sent) > 20
+    if lanes == 1:
+        assert not any(f.quad for f in sent)
+    elif program != "corrupt":  # which sends frames of the other lane count on purpose
+        assert all(f.quad or (not f.write and f.addr in (R.ID, R.VERSION)) for f in sent)
+        assert sum(f.quad for f in sent) > len(sent) // 2
     passes = check.log_passes(console.read_text())
     assert len(passes) == 1, console.read_text()
     # the row asked for: the core's channel count, the simulation's BUILD_ID of 0 and the
@@ -83,3 +115,216 @@ def test_a_pass_against_the_simulated_core(program, lanes, judge, expected, para
         f"OPTIONS nucleo-evn-{program.replace('_', '-')} host simulation",
     )
     assert good, capsys.readouterr().out
+
+
+# ---- the service program ----
+
+SERVICE_LINE = "OPTIONS nucleo-evn-service host simulation"
+PERIOD4, PERIOD1 = 4000, 8000  # samples of a code period on four lanes and on one
+# the co-simulation's short codes: two slots of 64 chips on input 0, two of 128 on input 1
+SHORT = ("--short", "2", "--long", "2", "--short-len", "64", "--long-len", "128")
+# name: data lanes, the code period, the generator's slots, the program's options, the
+# core's channels, what the simulation does to one frame
+SET_READ = {"SERVICE_SET_READ": 1, "SERVICE_MEAS_SAMPLES": 3 * PERIOD4 + 123, "SERVICE_SET_US": 60}
+SERVICE = {
+    # served on the line's rises, as under the kernel
+    "service-4-holds": (4, PERIOD4, SHORT, {"SERVICE_IRQ": 1}, 4, {}),
+    "service-1-holds": (1, PERIOD1, SHORT, {}, 4, {}),
+    # the step pair after slot 1's fifth dump goes out a period late: the sixth write to
+    # its step words, the slot's programming being the first
+    "service-late-commit": (4, PERIOD4, SHORT, {}, 4, {"COSIM_HOLD": f"{R.ch(1, R.CARR_STEP):X} 6 {PERIOD4 * 10}"}),
+    "service-set-read": (4, PERIOD4, SHORT, SET_READ, 4, {}),
+    # a bit flipped in the second word of slot 1's code as it is written
+    "service-slot-damaged": (4, PERIOD4, SHORT, {}, 4, {"COSIM_DAMAGE": f"{R.ch(1, R.CODE_WR_DATA):X} 2 3 0"}),
+    # input 0's playback memory written in blocks of 256 words beside the set reads
+    "service-bulk": (4, PERIOD4, SHORT, SET_READ | {"SERVICE_BULK": 1}, 4, {}),
+    # a bit of the frame's last data byte flipped: the acknowledgment of slot 2's seventh
+    # dump, the step pair after it
+    "service-damaged-ack": (4, PERIOD4, SHORT, {}, 4, {"COSIM_DAMAGE": f"{R.dump_ack(2):X} 7 3 0"}),
+    "service-damaged-pair": (4, PERIOD4, SHORT, {}, 4, {"COSIM_DAMAGE": f"{R.ch(2, R.CARR_STEP):X} 8 7 0"}),
+    # codes long enough that programming the last slot outlasts a code period of the others
+    "service-slot-by-request": (4, PERIOD4, ("--short", "2", "--long", "2", "--long-len", "3600"), {}, 4, {}),
+    "service-n1-refused": (4, PERIOD4, SHORT, {}, 1, {}),
+}
+SECONDS, DUMPS_A_SECOND = 4, 10
+LINK_MOVED = 8  # a link counter moved while a job ran
+
+
+@functools.cache
+def service(name: str) -> SimpleNamespace:
+    """Run the service program against the simulated core: its console's lines, the frames
+    it sent, its slots and the checker's verdict."""
+    lanes, period, slots, options, channels, damage = SERVICE[name]
+    out = OUT / name
+    out.mkdir(parents=True, exist_ok=True)
+    gen_service.BUILD = out
+    gen_service.main([str(period), *slots])
+    # a "second" of DUMPS_A_SECOND code periods, a check of the counters every two and a
+    # half; one tick is a nanosecond and a sample ten
+    options = {"LINK_QUAD": int(lanes == 4), "SERVICE_SECONDS": SECONDS,
+               "SERVICE_SECOND_US": period * DUMPS_A_SECOND // 100, "SERVICE_CHECK_US": period // 40,
+               "SERVICE_RATIO_Q32": "0xA00000000ull", "SERVICE_IRQ": 0} | options  # fmt: skip
+    exe = out / "service"
+    subprocess.run(
+        ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-ffp-contract=off", "-g",
+         "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+         *(f"-D{k}={v}" for k, v in options.items()),
+         f"-I{TARGET}", f"-I{FIRMWARE / 'link'}", f"-I{out}", "-o", str(exe),
+         str(TARGET / "service.c"), str(TARGET / "service_bare.c"), str(COSIM / "board_cosim.c"),
+         *(str(source) for source in sorted((FIRMWARE / "link").glob("*.c"))), "-lm"],
+        check=True,
+    )  # fmt: skip
+    console, frames = out / "console", out / "frames"
+    console.unlink(missing_ok=True)
+    os.environ |= {"COSIM_PROGRAM": str(exe), "COSIM_CONSOLE": str(console), "COSIM_FRAMES": str(frames),
+                   "COSIM_HOLD": "", "COSIM_DAMAGE": ""} | damage  # fmt: skip
+    run_cocotb(build("rx_spi", RTL_SOURCES, {"N_CHANNELS": channels}), "rx_spi", "cocotb_cosim",
+               "program_runs_the_service")  # fmt: skip
+    period, slots = check_service.read_slots(out / "service_slots.json")
+    text = console.read_text()
+    row = check_service.Row(SERVICE_LINE, SECONDS, options.get("SERVICE_SET_READ", 0),
+                            options.get("SERVICE_BULK", 0), 1, 0, channels)  # fmt: skip
+    lines = {}
+    for line in text.splitlines():
+        if line.split()[0] in check_service.FORMS:
+            kind, values = check_service.fields(line)
+            lines.setdefault(kind, []).append(values)
+    return SimpleNamespace(text=text, lines=lines, frames=read_frames(frames), period=period, slots=slots,
+                           verdict=check_service.judge(text, period, slots, row, jobs=1))  # fmt: skip
+
+
+@pytest.mark.parametrize("name", ["service-4-holds", "service-1-holds"])
+def test_the_service_holds_dump_for_dump(name):
+    run = service(name)
+    assert run.verdict.line() == "HOLDS", run.text
+    last = {v[1]: v for v in run.lines["S"] if v[0] == SECONDS}
+    assert sorted(last) == [0, 1, 2, 3]
+    # forty dumps of every slot and those of the time the later slots took to program,
+    # each second's CRC the model's
+    assert all(SECONDS * DUMPS_A_SECOND <= v[2] <= SECONDS * DUMPS_A_SECOND + 6 for v in last.values()), last
+    assert len(run.lines["S"]) == 4 * SECONDS and len(run.lines["C"]) == 4 and "K" not in run.lines
+    # every commit's frame ended inside the period after its evidence
+    for v in run.lines["T"]:
+        lat_min, lat_med, lat_p99, lat_max, tpms = *v[1:5], v[10]
+        assert 0 < lat_min <= lat_med <= lat_p99 <= lat_max < run.period * 10 and tpms == 1_000_000, v
+    captures = run.lines["L"][-1][7]
+    # on the line's rises the capture is the evidence; a polled program has none
+    assert captures > SECONDS * DUMPS_A_SECOND if name == "service-4-holds" else captures == 0
+    assert all(f.quad == (name == "service-4-holds") for f in run.frames if f.addr not in (R.ID, R.VERSION))
+    # each slot started apart from the others, after the global enable
+    starts = [v[2] << 32 | v[1] for v in run.lines["C"]]
+    assert starts == sorted(starts) and len(set(starts)) == 4 and starts[0] > 0
+    assert [(v[3], v[4]) for v in run.lines["C"]] == [(64, 0), (64, 0), (128, 1), (128, 1)]
+
+
+def test_a_commit_held_past_the_wrap_marks_its_slot():
+    run = service("service-late-commit")
+    v = run.verdict
+    assert (v.holds, v.unmarked_mismatch, v.no_verdict) == (False, False, False), run.text
+    assert "slot 1: marked at dump 5" in v.reasons
+    marks = {k[0]: k for k in run.lines["K"]}
+    stream = check_service.model_stream(run.slots[1], 60)
+    assert marks[1] == [1, 5, stream[4]]
+    # the pair took effect a period late, and every dump from the seventh on shows it
+    last = next(s for s in run.lines["S"] if s[0] == SECONDS and s[1] == 1)
+    assert last[2] >= 30 and last[4] == 0 and last[5] >= 1
+    assert last[3] != stream[last[2] - 1]
+    first = next(s for s in run.lines["S"] if s[1] == 1 and s[2] >= 7)
+    assert first[3] != stream[first[2] - 1]
+    # the bus stood still for a period, so the other slots are late as well, or lose a
+    # dump: each is marked, and what it returned up to its mark is the model's
+    assert all(any(x in r for x in ("marked at dump", "dumps lost", "overloads")) for r in v.reasons)
+
+
+def test_a_set_read_beside_the_service_gives_the_model_s_latches():
+    run = service("service-set-read")
+    assert run.verdict.line() == "HOLDS", run.text
+    sets = sorted({m[1] for m in run.lines["M"]})
+    assert len(sets) >= 5 and len(run.lines["M"]) == 4 * len(sets)
+    # the strobe comes every 12,123 samples, counted from the write of MEAS_PERIOD
+    samples = sorted({m[8] << 32 | m[7] for m in run.lines["M"]})
+    assert {b - a for a, b in itertools.pairwise(samples)} <= {k * (3 * PERIOD4 + 123) for k in range(1, 4)}
+    assert run.lines["Q"][-1][1] >= len(sets) and run.lines["Q"][-1][2:] == [0, 0]
+
+
+def test_a_slot_whose_programming_met_a_damaged_write_ends_the_run():
+    run = service("service-slot-damaged")
+    # the slave counted the frame, so the slot's job reports that a counter moved; the
+    # program names the slot and what the job returned, and the run has no seconds
+    assert f"\nSLOT_FAILED 0x00000001 0x{LINK_MOVED & 0xFFFFFFFF:08X}\n" in run.text
+    assert "END" not in run.text and "S" not in run.lines
+    assert run.verdict.no_verdict and run.verdict.status == 2
+    # slot 0 was served to the end; no step of slots 2 and 3 was ever written
+    assert [f for f in run.frames if f.write and f.addr == R.dump_ack(0)]
+    assert not [f for f in run.frames if f.write and f.addr >= R.ch(2, 0)]
+
+
+def test_bulk_writes_go_between_the_dumps():
+    run = service("service-bulk")
+    v = run.verdict
+    # a block is four frames of 64 words, each longer than a slot's whole service: a dump
+    # that lands behind one may be marked, and none may differ unmarked
+    assert not v.unmarked_mismatch and not v.no_verdict, run.text
+    assert all("marked at dump" in r for r in v.reasons), v.reasons
+    blocks = [f for f in run.frames if f.write and f.addr == R.PB_DATA0]
+    assert len(blocks) >= 8 and {f.n for f in blocks} == {64}
+    assert len([f for f in run.frames if f.write and f.addr == R.PB_ADDR0]) >= 2
+    # every request was finished, none failed, none met a moved counter
+    done, failed, moved = run.lines["Q"][-1][1:]
+    assert done >= 2 + len(blocks) // 4 and (failed, moved) == (0, 0)
+    assert len({m[1] for m in run.lines["M"]}) >= 3
+    assert run.lines["L"][-1][1:4] == [0, 0, 0]
+
+
+@pytest.mark.parametrize("what", ["ack", "pair"])
+def test_a_damaged_write_is_found_and_sent_again(what):
+    run = service(f"service-damaged-{what}")
+    v = run.verdict
+    assert (v.holds, v.unmarked_mismatch, v.no_verdict) == (False, False, False), run.text
+    # the slave counted the frame whose last word did not land
+    assert any(r.endswith("LINK_STATUS2 0x00000001") for r in v.reasons), v.reasons
+    assert run.lines["L"][-1][1:3] == [0, 1]
+    addr = R.dump_ack(2) if what == "ack" else R.ch(2, R.CARR_STEP)
+    sent = [f.data[: 4 * f.n] for f in run.frames if f.write and f.addr == addr]
+    damaged = sent[6 if what == "ack" else 7]  # the slot's programming wrote its steps once
+    meant = damaged[:-1] + bytes([damaged[-1] ^ 1])
+    repeats, seen = run.lines["L"][-1][4], run.lines["L"][-1][6]
+    marks = {k[0]: k[1] for k in run.lines.get("K", [])}
+    if what == "ack":
+        # the dump stayed pending and came again, or the check sent the acknowledgment again
+        assert meant == (7).to_bytes(4, "big") and meant in sent[7:]
+        assert seen <= 1
+    else:
+        s = run.slots[2]
+        assert meant == struct.pack(">II", *schedule.step_pair(2, 7, s.carr0, s.code0 & 0xFFFFFFFF))
+        # the check sent the slot's newest pair again: the lost one, or a later one a
+        # second time. The slot is marked at the lost pair's dump or before it, unless
+        # the lost pair was still its newest and the repeat was in time.
+        assert repeats >= 1 and (meant in sent[8:] or len(set(sent)) < len(sent))
+        assert marks.get(2, 0) <= 7
+
+
+def test_a_slot_is_programmed_while_the_others_are_served():
+    run = service("service-slot-by-request")
+    assert run.verdict.line() == "HOLDS", run.text
+    base = R.ch(3, 0)
+    first = next(i for i, f in enumerate(run.frames) if f.write and f.addr == base + R.CH_CODE_LEN)
+    enable = next(i for i, f in enumerate(run.frames) if f.write and f.addr == base + R.CH_CTRL)
+    between = run.frames[first:enable]
+    # the code went in frames of 64 words at most, with dumps of the slots already running
+    # taken between them
+    assert max(f.n for f in between) == 64
+    assert run.frames[enable].start - run.frames[first].start > PERIOD4 * 10
+    served = {(f.addr - R.ch(0, 0)) // (R.ch(1, 0) - R.ch(0, 0)) for f in between if not f.write and f.n == 10}
+    assert served == {0, 1, 2}
+    assert [(v[3], v[4]) for v in run.lines["C"]] == [(1023, 0), (1023, 0), (3600, 1), (3600, 1)]
+
+
+def test_an_image_of_one_channel_is_refused_before_any_write_to_a_slot():
+    run = service("service-n1-refused")
+    assert run.verdict.no_verdict
+    assert "REFUSED N_CHANNELS 0x00000001" in run.text.splitlines()
+    assert not any(line.split()[0] in ("C", "S", "END") for line in run.text.splitlines())
+    # the session's own frames, and nothing after them
+    assert not any(f.write and f.addr not in (R.CTRL, R.PLAYBACK_LEN) for f in run.frames)
+    assert not any(f.addr >= R.ch(0, 0) for f in run.frames)

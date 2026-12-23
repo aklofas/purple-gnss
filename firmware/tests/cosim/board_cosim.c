@@ -2,8 +2,12 @@
  * The host as a board: a program built with this file in the place of board.c runs one pass
  * and ends. Its console goes to the file named by COSIM_CONSOLE, and every frame goes out
  * on stdout as a line of hexadecimal bytes ("W header data", or "R header n" for n bytes to
- * sample after the dummy clocks), a read's bytes coming back on stdin: cocotb_cosim.py
- * clocks each frame through the simulated SPI slave.
+ * sample after the dummy clocks): cocotb_cosim.py clocks each frame through the simulated
+ * SPI slave and answers with a read's bytes and the simulation's time at the frame's end,
+ * in nanoseconds. That time is the board's clock: the program's own work takes none.
+ * "I timeout" asks for the dump line: the simulation runs until the line is high or the
+ * time is up and answers with its level, the instant of its newest rise not yet told (or
+ * -1) and the time.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,6 +18,21 @@ static uint8_t frame_[LINK_FRAME_BYTES];
 /* the read begun last */
 static uint8_t *data_;
 static uint32_t n_read_;
+static link_ticks now_;
+static uint32_t asked_;         /* questions for the time since the simulation last ran */
+static int level_, have_rise_;
+static link_ticks rise_;
+
+static void time_back(void)
+{
+    unsigned long long t;
+
+    if (scanf("%llu", &t) != 1) {
+        exit(3);
+    }
+    now_ = (link_ticks)t;
+    asked_ = 0;
+}
 
 static void start(const uint8_t head[5], uint8_t *data, uint32_t n_bytes, int write)
 {
@@ -46,21 +65,56 @@ static int finish(link_ticks timeout)
         }
         data_[i] = (uint8_t)v;
     }
+    time_back();
     return LINK_OK;
 }
 
-/* No frame takes time here; a caller that waits by asking for the time gets a tick, a
-   microsecond, per question. */
+/* Time passes with a frame and with a wait on the dump line, and not otherwise: a program
+   that waited by the clock alone would wait for ever, and is ended. */
 link_ticks board_now(void)
 {
-    static link_ticks now;
-
-    return now++;
+    if (++asked_ > 10000000u) {
+        fputs("COSIM the program waits on a clock that only a frame moves\n", console);
+        fclose(console);
+        exit(4);
+    }
+    return now_;
 }
 
 const struct link_transport board_transport = {
-    .start = start, .finish = finish, .now = board_now, .ticks_per_ms = 1000u,
+    .start = start, .finish = finish, .now = board_now, .ticks_per_ms = 1000000u,
 };
+
+void board_irq_wait(link_ticks timeout)
+{
+    long long rise;
+
+    printf("I %u\n", (unsigned)timeout);
+    fflush(stdout);
+    if (scanf("%d %lld", &level_, &rise) != 2) {
+        exit(3);
+    }
+    if (rise >= 0) {
+        have_rise_ = 1;
+        rise_ = (link_ticks)rise;
+    }
+    time_back();
+}
+
+int board_irq_level(void)
+{
+    board_irq_wait(0);
+    return level_;
+}
+
+int board_irq_capture(link_ticks *t)
+{
+    const int got = (board_irq_wait(0), have_rise_);
+
+    *t = rise_;
+    have_rise_ = 0;
+    return got;
+}
 
 uint8_t *board_frame(void)
 {

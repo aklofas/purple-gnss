@@ -304,6 +304,35 @@ def test_the_schedule_is_32_bit_arithmetic():
         assert schedule.step_pair(slot, count, carr0, code0) == pair
 
 
+def test_the_c_schedule_equals_pythons(tmp_path):
+    import ctypes
+    import subprocess
+
+    source = tmp_path / "pair.c"
+    source.write_text(
+        '#include "service.h"\n'
+        "uint32_t mix(uint32_t slot, uint32_t count) { return service_mix(slot, count); }\n"
+        "void pair(uint32_t slot, uint32_t count, uint32_t carr0, uint32_t code0, uint32_t *out)\n"
+        "{ service_step_pair(slot, count, carr0, code0, &out[0], &out[1]); }\n"
+    )
+    target = FIRMWARE / "targets" / "nucleo-h723zg"
+    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", f"-I{target}",
+                    f"-I{FIRMWARE / 'link'}", "-o", str(tmp_path / "pair.so"), str(source)], check=True)  # fmt: skip
+    lib = ctypes.CDLL(str(tmp_path / "pair.so"))
+    lib.mix.restype = ctypes.c_uint32
+    for (slot, count, carr0, code0), h, pair in SCHEDULE_VECTORS:
+        out = (ctypes.c_uint32 * 2)()
+        lib.pair(ctypes.c_uint32(slot), ctypes.c_uint32(count), ctypes.c_uint32(carr0), ctypes.c_uint32(code0), out)
+        assert lib.mix(ctypes.c_uint32(slot), ctypes.c_uint32(count)) == h
+        assert tuple(out) == pair
+    # and a thousand more against the tool's
+    for i in range(1000):
+        slot, count = i % 10, schedule.mix(7, i)
+        carr0, code0 = schedule.mix(8, i), schedule.mix(9, i)
+        lib.pair(ctypes.c_uint32(slot), ctypes.c_uint32(count), ctypes.c_uint32(carr0), ctypes.c_uint32(code0), out)
+        assert tuple(out) == schedule.step_pair(slot, count, carr0, code0)
+
+
 def test_no_scheduled_step_leaves_its_high_word():
     travel = 0
     for period in (11_000, 15_000, 37_500, 75_000, 150_000):
@@ -620,6 +649,9 @@ def test_the_options_line_must_be_the_row_asked_for():
         other = tuple(v ^ (j == i) for j, v in enumerate(SROW))
         v = judge_service(good, options=other)
         assert v.no_verdict and "OPTIONS" in v.reasons[0], i
+    # a row can name the line itself (the host's build prints another than the board's)
+    assert judge_service(good, options=good[0]).status == 0
+    assert judge_service(good, options=good[0] + " ").no_verdict
     for change in ({"seconds": 4}, {"set_read": 1}, {"bulk": 1}, {"standin": 0}, {"build_id": 5}, {"channels": 4}):
         assert judge_service(good, **change).no_verdict, change
     # what the row does not name is not asked for
