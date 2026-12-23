@@ -1,0 +1,12 @@
+[submodule "cmsis-core"]
+	path = firmware/third_party/cmsis-core
+	url = https://github.com/STMicroelectronics/cmsis-core.git
+	shallow = true
+[submodule "cmsis-device-h7"]
+	path = firmware/third_party/cmsis-device-h7
+	url = https://github.com/STMicroelectronics/cmsis_device_h7.git
+	shallow = true
+[submodule "freertos-kernel"]
+	path = firmware/third_party/freertos-kernel
+	url = https://github.com/FreeRTOS/FreeRTOS-Kernel.git
+	shallow = true
