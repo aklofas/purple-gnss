@@ -779,6 +779,18 @@ def test_read_rinex_nav_takes_a_bit_field_as_the_nearest_integer(tmp_path, healt
 
 
 @pytest.mark.parametrize(
+    "name, line, field", [("iode", 1, 0), ("code_l2", 5, 1), ("l2p", 5, 3), ("health", 6, 1), ("iodc", 6, 3)]
+)  # fmt: skip
+def test_read_rinex_nav_takes_a_gps_bit_field_as_the_nearest_integer(tmp_path, name, line, field):
+    head, records = _nav_records(tmp_path)
+    record, at = list(records[0]), 4 + 19 * field
+    record[line] = record[line][:at] + " 9.999999999999E-01" + record[line][at + 19 :]
+    (tmp_path / "h.nav").write_text("\n".join(head + record) + "\n")
+    [e] = read_rinex_nav(tmp_path / "h.nav")[0]
+    assert getattr(e, name) == 1
+
+
+@pytest.mark.parametrize(
     "field, message",
     [
         ("1_0D-09", "malformed IONOSPHERIC CORR record"),
