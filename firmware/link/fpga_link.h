@@ -72,11 +72,6 @@ struct link_slot_job {
     struct link_counters before;
 };
 
-struct measurement {
-    uint32_t code_frac, code_chip, carr_phase, dump_cnt;
-    uint64_t sample;
-};
-
 uint8_t link_crc8(const uint8_t *p, uint32_t n);                 /* polynomial 0x07 from 0xFF */
 uint16_t link_crc16(uint16_t crc, const uint8_t *p, uint32_t n); /* polynomial 0x1021; start 0xFFFF */
 
@@ -99,7 +94,6 @@ int link_read(uint16_t addr, uint32_t *words, uint32_t n, int incr);
 int link_write(uint16_t addr, const uint32_t *words, uint32_t n, int incr);
 /* read frames that failed their check or ran out of time since link_init */
 uint32_t link_read_failures(void);
-void link_read_measurement(int k, struct measurement *m);
 /* Begin a session: wait for the FPGA's identity (ID and VERSION right, looked at every
    10 ms for open_timeout_ms at most), write a soft reset and make sure that it landed, read
    the image's shape and the counters. Every setting is to be written again after it.
