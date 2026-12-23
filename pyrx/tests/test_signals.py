@@ -752,6 +752,26 @@ def test_of_a_repeated_satellite_before_the_window_the_first_row_counts(tmp_path
     assert _phases(tmp_path, (10, 0, 1), (20, 0), start=0) == [(10, 0), (20, 0)]
 
 
+def test_a_first_row_with_a_code_alone_counts_before_the_window(tmp_path):
+    # as inside the window: the row with the flagged phase is the satellite's second
+    code_alone = _rec("G04", 2.2e7, None, 1.0, 40.0)
+    flagged = _rec("G04", 2.2e7, (1.1e8, 1), 1.0, 40.0)
+    clean = _rec("G04", 2.2e7, 1.1e8, 1.0, 40.0)
+    tlim = (datetime(2021, 12, 26, 0, 0, 20), datetime(2021, 12, 26, 0, 0, 30))
+    for first, flag in ((code_alone, 0), (flagged, 1)):
+        body = _epoch(10.0, first, flagged) + _epoch(20.0, clean)
+        [epoch] = read_rinex_observations(_with_body(tmp_path, body), ("G1C",), tlim)
+        assert int(epoch.lli[0, 0]) == flag
+
+
+def test_an_epoch_repeated_at_once_before_the_window_adds_no_flag(tmp_path):
+    # the satellite's first row of the two epochs counts; repeated farther on in the file
+    # the epoch is taken as a new one, and its flag is carried
+    assert _phases(tmp_path, (10, 0), (10, 1), (20, 0)) == [(20, 0)]
+    assert _phases(tmp_path, (10, 1), (10, 0), (20, 0)) == [(20, 1)]
+    assert _phases(tmp_path, (10, 0), (12, 0), (10, 1), (20, 0)) == [(20, 1)]
+
+
 def test_a_flag_after_the_window_marks_nothing_inside_it(tmp_path):
     # in a file out of time order an epoch after the window's end comes before one inside
     assert _phases(tmp_path, (20, 0), (40, 1), (30, 0)) == [(20, 0), (30, 0)]
