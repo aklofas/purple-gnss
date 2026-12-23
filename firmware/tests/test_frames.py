@@ -115,9 +115,6 @@ def test_a_damaged_frame_is_sent_again_and_passes():
     link = Link(Script().reply(words, damage=(1, 4)).bad_crc([0, 0]).reply(words), quad=True)
     assert link.read(R.ID, 2, incr=True) == (OK, words)
     assert len(link.frames) == 3 and link.read_failures() == 2
-    # one frame sent once counts nothing
-    link.script.reply([1], damage=(1, 4))
-    assert link.read_frame(R.ID, 1)[0] == BAD_CRC and link.read_failures() == 2
     link.script.done()
 
 

@@ -25,6 +25,23 @@ static void report(const char *name, uint32_t got, uint32_t expected)
     }
 }
 
+/* One register. A read that failed prints its address and status and gives 0: a pass with
+   such a line has failed. */
+static uint32_t rd(uint16_t addr)
+{
+    uint32_t v = 0;
+    int status = link_read(addr, &v, 1, 0);
+
+    if (status != LINK_OK) {
+        console_puts("READ_FAILED ");
+        console_hex(addr);
+        console_putc(' ');
+        console_hex((uint32_t)status);
+        console_puts("\n");
+    }
+    return v;
+}
+
 int main(void)
 {
     board_init();
@@ -34,25 +51,34 @@ int main(void)
     uint32_t pass = 0;
     for (;;) {
         uint32_t idver[2] = {0, 0};
-        uint32_t scratch, back = 0;
+        uint32_t scratch, back = 0, failures;
+        int status;
 
         console_puts("pass ");
         console_hex(pass++);
         console_puts("\n");
 
-        (void)link_read(FPGA_ID, idver, 2, 1);     /* one burst: ID then VERSION */
+        failures = link_read_failures();
+        status = link_read(FPGA_ID, idver, 2, 1);  /* one burst: ID then VERSION */
+        if (status != LINK_OK) {
+            console_puts("READ_FAILED ");
+            console_hex(FPGA_ID);
+            console_putc(' ');
+            console_hex((uint32_t)status);
+            console_puts("\n");
+        }
         report("ID      ", idver[0], FPGA_ID_VALUE);
         report("VERSION ", idver[1], FPGA_VERSION_ALL);
 
-        report("ID again", link_read1(FPGA_ID), FPGA_ID_VALUE);   /* single word, fixed address */
+        report("ID again", rd(FPGA_ID), FPGA_ID_VALUE);   /* single word, fixed address */
 
         scratch = 0x00001234u ^ (pass << 8);
         link_write1(FPGA_PB_ADDR(0), scratch);
-        back = link_read1(FPGA_PB_ADDR(0));
+        back = rd(FPGA_PB_ADDR(0));
         report("PB_ADDR ", back, scratch);
         report("LINK_STATUS", link_status(), 0);
         report("LINK_STATUS2", link_status2(), 0);
-        report("READ_FAILURES", link_read_failures(), 0);
+        report("READ_FAILURES", link_read_failures() - failures, 0);
 
         led_toggle();
         board_delay_ms(1000);

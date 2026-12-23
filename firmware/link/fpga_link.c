@@ -123,12 +123,18 @@ void link_debug_stop(const char *why);   /* the program's: on a board it does no
 static int busy_;
 #endif
 
-/* One frame of `n_words` words through the transport, bounded in time: a fixed part and a
-   part per word, so that the longest frame gets its time and a short one that hangs is
-   given up early. */
-static int frame_run(const uint8_t head[5], uint32_t n_bytes, int write, uint32_t n_words)
+/* The time a frame of `n_words` words may take: a fixed part and a part per word, so that
+   the longest frame gets its time and a short one that hangs is given up early. */
+static link_ticks frame_ticks(uint32_t n_words)
 {
     uint64_t us = (uint64_t)config_->frame_base_us + (uint64_t)config_->frame_word_us * n_words;
+
+    return (link_ticks)(us * transport_->ticks_per_ms / 1000u);
+}
+
+/* One frame through the transport, bounded in time. */
+static int frame_run(const uint8_t head[5], uint32_t n_bytes, int write, uint32_t n_words)
+{
     int status;
 
 #ifdef LINK_DEBUG
@@ -139,7 +145,7 @@ static int frame_run(const uint8_t head[5], uint32_t n_bytes, int write, uint32_
     busy_ = 1;
 #endif
     transport_->start(head, frame_, n_bytes, write);
-    status = transport_->finish((link_ticks)(us * transport_->ticks_per_ms / 1000u));
+    status = transport_->finish(frame_ticks(n_words));
 #ifdef LINK_DEBUG
     busy_ = 0;
 #endif
@@ -156,15 +162,18 @@ int link_read_frame(uint16_t addr, uint32_t *words, uint32_t n, int incr)
 
     link_header(head, (uint8_t)(FPGA_CMD_SIGNATURE | lanes_ | (incr ? FPGA_CMD_INCR : 0)), addr, n);
     status = frame_run(head, 4u * n + 3u, 0, n);
+    if (status == LINK_OK && frame_[4u * n + 2u] != (uint8_t)~frame_[4u * n + 1u]) {
+        status = LINK_BAD_CLOSE;
+    }
+    if (status == LINK_OK) {
+        crc = link_crc16(link_crc16(0xFFFFu, head, 5), frame_, 4u * n);
+        if (frame_[4u * n] != (uint8_t)(crc >> 8) || frame_[4u * n + 1u] != (uint8_t)crc) {
+            status = LINK_BAD_CRC;
+        }
+    }
     if (status != LINK_OK) {
+        read_failures_++;
         return status;
-    }
-    if (frame_[4u * n + 2u] != (uint8_t)~frame_[4u * n + 1u]) {
-        return LINK_BAD_CLOSE;
-    }
-    crc = link_crc16(link_crc16(0xFFFFu, head, 5), frame_, 4u * n);
-    if (frame_[4u * n] != (uint8_t)(crc >> 8) || frame_[4u * n + 1u] != (uint8_t)crc) {
-        return LINK_BAD_CRC;
     }
     for (uint32_t i = 0; i < n; i++) {
         words[i] = ((uint32_t)frame_[4u * i] << 24) | ((uint32_t)frame_[4u * i + 1u] << 16)
@@ -173,19 +182,25 @@ int link_read_frame(uint16_t addr, uint32_t *words, uint32_t n, int incr)
     return LINK_OK;
 }
 
-/* No register reacts to a read, so a frame that failed is simply sent again. */
+/* No register reacts to a read, so a frame that failed is simply sent again: up to the try
+   count, and no longer than that many frames may take (a mover that returns late has used
+   the time of the tries it leaves out). */
 int link_read(uint16_t addr, uint32_t *words, uint32_t n, int incr)
 {
+    if (n == 0 || (incr && (uint32_t)addr + n > 0x10000u)) {
+        return LINK_BAD_ARG;
+    }
     while (n) {
         uint32_t chunk = n > FPGA_CMD_MAX_WORDS ? FPGA_CMD_MAX_WORDS : n;
+        link_ticks budget = config_->read_tries * frame_ticks(chunk);
+        link_ticks began = transport_->now();
         int result = LINK_OK;
 
         for (uint32_t t = 0; t < config_->read_tries; t++) {
             result = link_read_frame(addr, words, chunk, incr);
-            if (result == LINK_OK) {
+            if (result == LINK_OK || (link_ticks)(transport_->now() - began) >= budget) {
                 break;
             }
-            read_failures_++;
         }
         if (result != LINK_OK) {
             return result;
@@ -228,12 +243,11 @@ void link_write(uint16_t addr, const uint32_t *words, uint32_t n, int incr)
     }
 }
 
-uint32_t link_read1(uint16_t addr)
+/* 0 for a failed read: what is left of the calls that return a bare value */
+static uint32_t read1(uint16_t addr)
 {
     uint32_t v = 0;
-    if (link_read(addr, &v, 1, 0) != LINK_OK) {
-        return 0;
-    }
+    (void)link_read(addr, &v, 1, 0);
     return v;
 }
 
@@ -290,9 +304,9 @@ void link_read_measurement(int k, struct measurement *m)
     /* a burst that failed its check on every try leaves w as it was: a caller that needs to
        know reads link_read_failures() before and after */
     do {
-        seq = link_read1(FPGA_MEAS_SEQ);
+        seq = read1(FPGA_MEAS_SEQ);
         (void)link_read(FPGA_CH(k, FPGA_MEAS_BURST), w, 6, 1);
-    } while (link_read1(FPGA_MEAS_SEQ) != seq);
+    } while (read1(FPGA_MEAS_SEQ) != seq);
     m->code_frac = w[0];
     m->code_chip = w[1];
     m->carr_phase = w[2];
@@ -302,10 +316,10 @@ void link_read_measurement(int k, struct measurement *m)
 
 uint32_t link_status(void)
 {
-    return link_read1(FPGA_LINK_STATUS);
+    return read1(FPGA_LINK_STATUS);
 }
 
 uint32_t link_status2(void)
 {
-    return link_read1(FPGA_LINK_STATUS2);
+    return read1(FPGA_LINK_STATUS2);
 }
