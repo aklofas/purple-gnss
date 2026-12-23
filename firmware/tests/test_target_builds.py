@@ -24,12 +24,12 @@ def test_every_program_builds_for_the_nucleo(program, quad):
 
 def test_a_changed_generator_input_rebuilds_the_data():
     needs_captures()
-    run = make("data", "vectors")
+    run = make("data")
     assert run.returncode == 0, run.stdout + run.stderr
-    generators = ("gen_data.py", "gen_data_l5.py", "gen_vectors.py")
-    # nothing to do now; with the model's frame code taken as changed, all three run again
-    current = make("-n", "data", "vectors")
+    generators = ("gen_data.py", "gen_data_l5.py")
+    # nothing to do now; with the model's frame code taken as changed, both run again
+    current = make("-n", "data")
     assert current.returncode == 0 and not any(g in current.stdout for g in generators), current.stdout
-    changed = make("-n", "-W", "../fpga/model/src/fpgamodel/frame.py", "data", "vectors")
+    changed = make("-n", "-W", "../fpga/model/src/fpgamodel/frame.py", "data")
     assert changed.returncode == 0, changed.stderr
     assert [g for g in generators if g in changed.stdout] == list(generators), changed.stdout

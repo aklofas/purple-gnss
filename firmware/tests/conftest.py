@@ -11,7 +11,7 @@ FIRMWARE = Path(__file__).resolve().parents[1]
 REPO = FIRMWARE.parent
 THIRD_PARTY = ("cmsis-core", "cmsis-device-h7", "freertos-kernel")
 
-sys.path.insert(0, str(REPO / "fpga"))
+sys.path[:0] = [str(REPO / "fpga"), str(FIRMWARE / "tests" / "host")]
 
 from tb.conftest import env_switch, skip_or_fail  # noqa: F401
 from tb.support import PILOT_RECORDING, RECORDING
@@ -44,3 +44,11 @@ def needs_captures() -> None:
     for recording in (RECORDING, PILOT_RECORDING):
         if not (captures and (Path(captures) / recording).is_file()):
             skip_or_fail(f"PYRX_CAPTURES does not name the directory holding {recording}")
+
+
+def pytest_collection_modifyitems(items) -> None:
+    """Every test of a module that drives the link library is a `hostlib` test: the
+    sanitizer run selects them by that mark, so a new host test file joins it unasked."""
+    for item in items:
+        if any(getattr(value, "__module__", "") == "linklib" for value in vars(item.module).values()):
+            item.add_marker("hostlib")

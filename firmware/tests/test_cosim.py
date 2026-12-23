@@ -59,14 +59,11 @@ def data():
 )
 def test_a_pass_against_the_simulated_core(program, lanes, judge, expected, parameters, data, capsys):
     OUT.mkdir(parents=True, exist_ok=True)
-    # the program's source beside the host's link.h, so that its #include "link.h" finds that one
-    for source in (TARGET / f"{program}.c", COSIM / "link.h"):
-        (OUT / source.name).write_text(source.read_text())
     exe = OUT / f"{program}-{lanes}"
     subprocess.run(
-        ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-         f"-DLINK_QUAD={int(lanes == 4)}", f"-I{FIRMWARE / 'link'}", f"-I{BUILD}", "-o", str(exe),
-         str(OUT / f"{program}.c"), str(FIRMWARE / "link" / "fpga_link.c")],
+        ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", f"-DLINK_QUAD={int(lanes == 4)}",
+         f"-I{TARGET}", f"-I{FIRMWARE / 'link'}", f"-I{BUILD}", "-o", str(exe),
+         str(TARGET / f"{program}.c"), str(COSIM / "board_cosim.c"), str(FIRMWARE / "link" / "fpga_link.c")],
         check=True,
     )  # fmt: skip
     console = OUT / f"{program}-{lanes}-{'-'.join(str(v) for v in parameters.values())}.console"
@@ -76,7 +73,7 @@ def test_a_pass_against_the_simulated_core(program, lanes, judge, expected, para
     passes = check.log_passes(console.read_text())
     assert len(passes) == 1, console.read_text()
     # the row asked for: the core's channel count, the simulation's BUILD_ID of 0 and the
-    # line the host's link.h prints for the program
+    # line the host's board prints for the program
     good = judge(
         passes[0],
         json.loads((BUILD / expected).read_text()) if expected else {},

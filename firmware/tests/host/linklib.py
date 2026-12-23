@@ -1,0 +1,294 @@
+"""The portable link code as a shared library, driven from Python through a scripted transport.
+
+`Script` is the far end of the link: every frame the library begins arrives here, is held to the
+model's reference frame code, and is answered by the next step of a script (or, in a
+subclass, by whatever `answer` decides). Time is a counter the wire advances, so a test says
+how long a frame took and when a transfer hangs.
+
+A ctypes callback cannot raise into the caller: what the wire finds wrong is collected in
+`errors`, and `Script.done()` asserts that there is none and that the script was used up.
+"""
+
+import ctypes
+import os
+import subprocess
+from ctypes import (
+    CFUNCTYPE,
+    POINTER,
+    Structure,
+    byref,
+    c_char_p,
+    c_int,
+    c_uint8,
+    c_uint16,
+    c_uint32,
+)
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from fpgamodel import frame
+from fpgamodel import regmap as R
+
+FIRMWARE = Path(__file__).resolve().parents[2]
+
+(OK, BAD_CLOSE, BAD_CRC, TIMEOUT, BAD_ARG, TORN, SEEN, GAP, MOVED, SESSION_OVER, NOT_READY,
+ STATE, BUSY) = range(13)  # fmt: skip
+FRAME_BYTES = 4 * R.CMD_MAX_WORDS + 3
+
+START = CFUNCTYPE(None, POINTER(c_uint8), POINTER(c_uint8), c_uint32, c_int)
+FINISH = CFUNCTYPE(c_int, c_uint32)
+NOW = CFUNCTYPE(c_uint32)
+STOP = CFUNCTYPE(None, c_char_p)
+
+
+class Transport(Structure):
+    _fields_ = [("start", START), ("finish", FINISH), ("now", NOW), ("ticks_per_ms", c_uint32)]
+
+
+class Config(Structure):
+    _fields_ = [
+        (name, c_uint32)
+        for name in ("read_tries", "frame_base_us", "frame_word_us", "unanswered_limit",
+                     "open_timeout_ms", "torn_tries", "set_tries")
+    ]  # fmt: skip
+
+
+def build(sanitize: bool = False) -> Path:
+    """The library's path, built by make. LINK_LIB names a library already built (the
+    sanitizer run sets it, so that nothing is compiled under the sanitizer's preload)."""
+    if os.environ.get("LINK_LIB"):
+        return Path(os.environ["LINK_LIB"])
+    target = "host-lib-sanitize" if sanitize else "host-lib"
+    subprocess.run(["make", "-C", str(FIRMWARE), "-s", target], check=True, capture_output=True)
+    return FIRMWARE / "build" / ("liblink_san.so" if sanitize else "liblink.so")
+
+
+def load() -> ctypes.CDLL:
+    lib = ctypes.CDLL(str(build()))
+    words = POINTER(c_uint32)
+    lib.link_crc8.argtypes, lib.link_crc8.restype = [c_char_p, c_uint32], c_uint8
+    lib.link_crc16.argtypes, lib.link_crc16.restype = [c_uint16, c_char_p, c_uint32], c_uint16
+    lib.link_header.argtypes = [POINTER(c_uint8), c_uint8, c_uint16, c_uint32]
+    lib.link_init.argtypes = [POINTER(Transport), POINTER(c_uint8), c_int, POINTER(Config)]
+    lib.link_init.restype = None
+    for name in ("link_read", "link_read_frame"):
+        getattr(lib, name).argtypes = [c_uint16, words, c_uint32, c_int]
+        getattr(lib, name).restype = c_int
+    lib.link_write.argtypes, lib.link_write.restype = [c_uint16, words, c_uint32, c_int], None
+    lib.link_read_failures.restype = c_uint32
+    lib.link_host_set_stop.argtypes, lib.link_host_set_stop.restype = [STOP], None
+    return lib
+
+
+@dataclass
+class Frame:
+    """One frame as it went out: the header's fields, a write's words, when it ran."""
+
+    write: bool
+    head: bytes
+    n_bytes: int
+    data: bytes = b""  # a write's bytes after the header
+    start: int = 0
+    end: int = 0
+    timeout: int = 0
+
+    @property
+    def cmd(self) -> int:
+        return self.head[0]
+
+    @property
+    def addr(self) -> int:
+        return (self.head[1] << 8) | self.head[2]
+
+    @property
+    def n(self) -> int:
+        return self.head[3] or R.CMD_MAX_WORDS
+
+    @property
+    def incr(self) -> bool:
+        return bool(self.cmd & R.CMD_INCR)
+
+    @property
+    def quad(self) -> bool:
+        return bool(self.cmd & R.CMD_QUAD)
+
+    @property
+    def words(self) -> list[int]:
+        return [int.from_bytes(self.data[i : i + 4], "big") for i in range(0, 4 * self.n, 4)]
+
+
+@dataclass
+class Step:
+    """What the far end does with the next frame."""
+
+    kind: str  # reply, no_answer, bad_crc, hang, write
+    words: list[int] = field(default_factory=list)
+    level: int = 0x00  # the byte lanes at rest give
+    damage: tuple[int, int] | None = None  # (byte, bit) of the reply to flip
+    duration: int | None = None
+    addr: int | None = None  # asserted against the frame when given
+
+
+class Script:
+    """The scripted far end. `frame_ticks` is how long a frame takes unless its step says."""
+
+    def __init__(self, frame_ticks: int = 100, clock: int = 0):
+        self.steps: list[Step] = []
+        self.frames: list[Frame] = []
+        self.errors: list[str] = []
+        self.clock = clock
+        self.frame_ticks = frame_ticks
+        self.on_start = None  # called with the frame begun, inside the library's call
+        self._pending: tuple[Frame, Step, object] | None = None
+
+    # ---- the script ----
+
+    def reply(self, words, **kw) -> "Script":
+        self.steps.append(Step("reply", list(words), **kw))
+        return self
+
+    def no_answer(self, level: int = 0x00, **kw) -> "Script":
+        self.steps.append(Step("no_answer", level=level, **kw))
+        return self
+
+    def bad_crc(self, words, **kw) -> "Script":
+        """The slave's mark of an underrun: the CRC complemented, the closing byte consistent."""
+        self.steps.append(Step("bad_crc", list(words), **kw))
+        return self
+
+    def hang(self, **kw) -> "Script":
+        self.steps.append(Step("hang", **kw))
+        return self
+
+    def write(self, **kw) -> "Script":
+        self.steps.append(Step("write", **kw))
+        return self
+
+    def done(self) -> None:
+        assert not self.errors, "\n".join(self.errors)
+        assert not self.steps, f"{len(self.steps)} scripted steps were never reached"
+
+    # ---- what a subclass can replace ----
+
+    def answer(self, f: Frame) -> Step:
+        """The step for frame `f`: the script's next."""
+        if not self.steps:
+            self.errors.append(f"frame {len(self.frames)} beyond the script: {f.head.hex()}")
+            return Step("write" if f.write else "no_answer")
+        return self.steps.pop(0)
+
+    # ---- the transport's three calls ----
+
+    def _start(self, head, data, n_bytes, write):
+        f = Frame(bool(write), bytes(head[:5]), n_bytes, start=self.clock)
+        if f.write:
+            f.data = bytes(data[:n_bytes])
+        self.frames.append(f)
+        self._check(f)
+        step = self.answer(f)
+        if step.addr is not None and step.addr != f.addr:
+            self.errors.append(f"frame {len(self.frames) - 1} at {f.addr:#06x}, script says {step.addr:#06x}")
+        if (step.kind == "write") != f.write and step.kind != "hang":
+            self.errors.append(f"frame {len(self.frames) - 1} is a {'write' if f.write else 'read'}, "
+                               f"the script's step is {step.kind}")  # fmt: skip
+        self._pending = (f, step, data)
+        if self.on_start:
+            self.on_start(f)
+
+    def _check(self, f: Frame) -> None:
+        """Hold a frame to the reference code: its header, and a write's every byte."""
+        try:
+            want = frame.header(f.cmd, f.addr, f.n)
+        except ValueError as e:
+            self.errors.append(f"header {f.head.hex()}: {e}")
+            return
+        if f.head != want or f.cmd & R.CMD_SIGNATURE_MASK != R.CMD_SIGNATURE:
+            self.errors.append(f"header {f.head.hex()} is not the reference's {want.hex()}")
+        elif f.write and f.head + f.data != frame.write_frame(f.cmd, f.addr, f.words):
+            self.errors.append(f"write frame at {f.addr:#06x} is not the reference's bytes")
+        elif not f.write and f.n_bytes != 4 * f.n + 3:
+            self.errors.append(f"read of {f.n} words asks for {f.n_bytes} bytes")
+
+    def _finish(self, timeout):
+        f, step, data = self._pending
+        f.timeout = timeout
+        if step.kind == "hang":
+            self.clock += timeout
+            f.end = self.clock
+            return TIMEOUT
+        self.clock += self.frame_ticks if step.duration is None else step.duration
+        f.end = self.clock
+        if not f.write:
+            if step.kind == "no_answer":
+                reply = bytes([step.level]) * f.n_bytes
+            else:
+                if len(step.words) != f.n:
+                    self.errors.append(f"read of {f.n} words, the script has {len(step.words)}")
+                    step.words = (step.words + [0] * f.n)[: f.n]
+                body = b"".join(w.to_bytes(4, "big") for w in step.words)
+                reply = body + frame.read_tail(f.head, step.words, step.kind == "bad_crc")
+            if step.damage:
+                byte, bit = step.damage
+                reply = reply[:byte] + bytes([reply[byte] ^ (1 << bit)]) + reply[byte + 1 :]
+            ctypes.memmove(data, reply, f.n_bytes)
+        return OK
+
+    def _now(self):
+        return self.clock & 0xFFFFFFFF
+
+
+def status_words(rejected: int = 0, overruns: int = 0, underruns: int = 0, lost: int = 0) -> tuple[int, int]:
+    """LINK_STATUS and LINK_STATUS2 for the four counters, each at its true width: a fake
+    that could count past a field would test a driver against a core that does not exist."""
+    for name, value, width in (("rejected", rejected, 16), ("overruns", overruns, 8),
+                               ("underruns", underruns, 8), ("lost", lost, 16)):  # fmt: skip
+        if not 0 <= value < 1 << width:
+            raise ValueError(f"{name} is a {width}-bit counter, not {value}")
+    return (
+        rejected | (overruns << R.LINK_STATUS_OVERRUN_SHIFT) | (underruns << R.LINK_STATUS_UNDERRUN_SHIFT),
+        lost,
+    )
+
+
+class Link:
+    """The library with one script: `link_init` is called here, so each test starts fresh."""
+
+    def __init__(self, script: Script | None = None, quad: bool = False, ticks_per_ms: int = 1000, **config):
+        self.lib = load()
+        self.script = script or Script()
+        self.stops: list[str] = []
+        # the callbacks must outlive the calls: kept on the object
+        self._stop = STOP(lambda why: self.stops.append(why.decode()))
+        self.lib.link_host_set_stop(self._stop)
+        self.transport = Transport(
+            START(self.script._start), FINISH(self.script._finish), NOW(self.script._now), ticks_per_ms
+        )
+        self.frame = (c_uint8 * FRAME_BYTES)()
+        # the library's own defaults, with what the test changes
+        self.config = Config.from_buffer_copy(Config.in_dll(self.lib, "LINK_CONFIG_DEFAULT"))
+        for name, value in config.items():
+            assert hasattr(self.config, name), name
+            setattr(self.config, name, value)
+        self.lib.link_init(byref(self.transport), self.frame, int(quad), byref(self.config))
+
+    @property
+    def frames(self) -> list[Frame]:
+        return self.script.frames
+
+    def read(self, addr: int, n: int, incr: bool = False, fill: int = 0xA5A5A5A5):
+        """(status, words): the caller's buffer starts as `fill`, so an untouched word shows."""
+        buf = (c_uint32 * n)(*([fill] * n))
+        status = self.lib.link_read(addr, buf, n, int(incr))
+        return status, list(buf)
+
+    def read_frame(self, addr: int, n: int, incr: bool = False, fill: int = 0xA5A5A5A5):
+        buf = (c_uint32 * n)(*([fill] * n))
+        status = self.lib.link_read_frame(addr, buf, n, int(incr))
+        return status, list(buf)
+
+    def write(self, addr: int, words, incr: bool = False):
+        words = list(words)
+        return self.lib.link_write(addr, (c_uint32 * len(words))(*words), len(words), int(incr))
+
+    def read_failures(self) -> int:
+        return self.lib.link_read_failures()

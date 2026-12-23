@@ -18,7 +18,7 @@
  * it, the reads before the first run included (PASS_READ_FAILURES).
  * Lanes and clock come from the make command line. Wiring and console as in id.c.
  */
-#include "link.h"
+#include "board.h"
 #ifndef PILOT_DATA_H
 #define PILOT_DATA_H "data_l5.h"
 #endif
@@ -41,21 +41,21 @@ static void wr(uint16_t addr, uint32_t v)
 static void label(uint32_t k, const char *name)
 {
     static const char digits[] = "0123456789";
-    puts_("ch ");
+    console_puts("ch ");
     if (k >= 10) {
-        putc_(digits[k / 10]);
+        console_putc(digits[k / 10]);
     }
-    putc_(digits[k % 10]);
-    putc_(' ');
-    puts_(name);
-    putc_(' ');
+    console_putc(digits[k % 10]);
+    console_putc(' ');
+    console_puts(name);
+    console_putc(' ');
 }
 
 static void show(uint32_t k, const char *name, uint32_t v)
 {
     label(k, name);
-    puthex(v);
-    puts_("\n");
+    console_hex(v);
+    console_puts("\n");
 }
 
 struct setup {
@@ -109,18 +109,18 @@ static void run(uint32_t k_ca, uint32_t k_pilot, uint32_t n_sums)
     uint32_t polls = 0, pending, status = 0, mask = 0;
     uint32_t failures = link_read_failures();
 
-    puts_("run\n");
+    console_puts("run\n");
     wr(FPGA_CTRL, FPGA_CTRL_RESET);                     /* counters and registers; the RAMs keep */
 
     wr(FPGA_PB_ADDR(0), 0);
     link_write(FPGA_PB_DATA(0), sample_words0, sizeof sample_words0 / sizeof sample_words0[0], 0);
-    puts_("PB_ADDR0 ");
-    puthex(rd(FPGA_PB_ADDR(0)));
+    console_puts("PB_ADDR0 ");
+    console_hex(rd(FPGA_PB_ADDR(0)));
     wr(FPGA_PB_ADDR(1), 0);
     link_write(FPGA_PB_DATA(1), sample_words1, sizeof sample_words1 / sizeof sample_words1[0], 0);
-    puts_("\nPB_ADDR1 ");
-    puthex(rd(FPGA_PB_ADDR(1)));
-    puts_("\n");
+    console_puts("\nPB_ADDR1 ");
+    console_hex(rd(FPGA_PB_ADDR(1)));
+    console_puts("\n");
     wr(FPGA_INPUT_FMT, 2);                         /* input 0 real, input 1 complex */
 
     if (k_ca != NONE) {
@@ -165,9 +165,9 @@ static void run(uint32_t k_ca, uint32_t k_pilot, uint32_t n_sums)
             break;
         }
         if (++polls == MAX_POLLS) {
-            puts_("TIMEOUT_PENDING ");
-            puthex(pending);
-            puts_("\n");
+            console_puts("TIMEOUT_PENDING ");
+            console_hex(pending);
+            console_puts("\n");
             break;
         }
     }
@@ -181,79 +181,77 @@ static void run(uint32_t k_ca, uint32_t k_pilot, uint32_t n_sums)
             const struct dump *d = &dumps[i][j];
             const int32_t sums[8] = {d->ie, d->qe, d->ip, d->qp, d->il, d->ql, d->ipd, d->qpd};
             label(k, "dump");
-            puthex(d->count);
+            console_hex(d->count);
             for (uint32_t m = 0; m < n_sums; m++) {
-                putc_(' ');
-                puthex((uint32_t)sums[m]);
+                console_putc(' ');
+                console_hex((uint32_t)sums[m]);
             }
-            puts_("\n");
+            console_puts("\n");
         }
         show(k, "DUMPS_DROPPED", dropped[i]);
         show(k, "DUMP_MISSED", rd(FPGA_CH(k, FPGA_DUMP_MISSED)));
     }
-    puts_("SAMPLE_CNT_LO ");
-    puthex(rd(FPGA_SAMPLE_CNT_LO));
-    puts_("\nSTATUS ");
-    puthex(status);
-    puts_("\nPOLLS ");
-    puthex(polls);
-    puts_("\nLINK_STATUS ");
-    puthex(link_status());
-    puts_("\nLINK_STATUS2 ");
-    puthex(link_status2());
-    puts_("\nREAD_FAILURES ");
-    puthex(link_read_failures() - failures);
-    puts_("\nend run\n");
+    console_puts("SAMPLE_CNT_LO ");
+    console_hex(rd(FPGA_SAMPLE_CNT_LO));
+    console_puts("\nSTATUS ");
+    console_hex(status);
+    console_puts("\nPOLLS ");
+    console_hex(polls);
+    console_puts("\nLINK_STATUS ");
+    console_hex(link_status());
+    console_puts("\nLINK_STATUS2 ");
+    console_hex(link_status2());
+    console_puts("\nREAD_FAILURES ");
+    console_hex(link_read_failures() - failures);
+    console_puts("\nend run\n");
 }
 
 int main(void)
 {
-    uart_init();
-    led_init();
-    ospi_init();
-    link_init(ospi_xfer, LINK_QUAD);
-    link_banner("nucleo-evn-playback-l5");
+    board_init();
+    link_init(&board_transport, board_frame(), LINK_QUAD, &LINK_CONFIG_DEFAULT);
+    board_banner("nucleo-evn-playback-l5");
 
     uint32_t pass = 0;
     for (;;) {
         uint32_t id, version, n_channels, n_sums, code_len_max, n_inputs;
         uint32_t failures = link_read_failures();
 
-        puts_("pass ");
-        puthex(pass++);
-        puts_("\n");
-        link_options("nucleo-evn-playback-l5");
-        puts_("PILOT_SIGNAL " PILOT_SIGNAL "\nPILOT_PRN ");
-        puthex(PILOT_PRN);
-        puts_("\nCA_PRN ");
-        puthex(CA_PRN);
-        puts_("\n");
+        console_puts("pass ");
+        console_hex(pass++);
+        console_puts("\n");
+        board_options("nucleo-evn-playback-l5");
+        console_puts("PILOT_SIGNAL " PILOT_SIGNAL "\nPILOT_PRN ");
+        console_hex(PILOT_PRN);
+        console_puts("\nCA_PRN ");
+        console_hex(CA_PRN);
+        console_puts("\n");
         id = rd(FPGA_ID);
         version = rd(FPGA_VERSION);
-        puts_("ID ");
-        puthex(id);
-        puts_("\nVERSION ");
-        puthex(version);
-        puts_("\n");
+        console_puts("ID ");
+        console_hex(id);
+        console_puts("\nVERSION ");
+        console_hex(version);
+        console_puts("\n");
         if (id == FPGA_ID_VALUE && version == FPGA_VERSION_ALL) {
             n_channels = rd(FPGA_N_CHANNELS);
             n_sums = rd(FPGA_N_SUMS);
             code_len_max = rd(FPGA_CODE_LEN_MAX);
             n_inputs = rd(FPGA_N_INPUTS);
-            puts_("N_CHANNELS ");
-            puthex(n_channels);
-            puts_("\nCODE_LEN_MAX ");
-            puthex(code_len_max);
-            puts_("\nN_SUMS ");
-            puthex(n_sums);
-            puts_("\nN_INPUTS ");
-            puthex(n_inputs);
-            puts_("\nBUILD_ID ");
-            puthex(rd(FPGA_BUILD_ID));
-            puts_("\n");
+            console_puts("N_CHANNELS ");
+            console_hex(n_channels);
+            console_puts("\nCODE_LEN_MAX ");
+            console_hex(code_len_max);
+            console_puts("\nN_SUMS ");
+            console_hex(n_sums);
+            console_puts("\nN_INPUTS ");
+            console_hex(n_inputs);
+            console_puts("\nBUILD_ID ");
+            console_hex(rd(FPGA_BUILD_ID));
+            console_puts("\n");
             if (n_channels < 1u || n_channels > 32u) {
                 /* 0 is also what a read gives that failed on every try */
-                puts_("FAIL: N_CHANNELS is not 1 to 32\n");
+                console_puts("FAIL: N_CHANNELS is not 1 to 32\n");
             } else if (code_len_max == 10230u && n_sums == 8u && n_inputs == 2u) {
                 /* the image this program's data is for */
                 if (n_channels == 1) {
@@ -265,11 +263,11 @@ int main(void)
                 }
             }
         }
-        puts_("PASS_READ_FAILURES ");
-        puthex(link_read_failures() - failures);
-        puts_("\nend pass\n");
+        console_puts("PASS_READ_FAILURES ");
+        console_hex(link_read_failures() - failures);
+        console_puts("\nend pass\n");
 
-        GPIOB->ODR ^= GPIO_ODR_OD0;
-        delay_ms(3000);
+        led_toggle();
+        board_delay_ms(3000);
     }
 }
