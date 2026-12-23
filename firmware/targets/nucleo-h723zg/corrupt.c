@@ -8,7 +8,7 @@
  */
 #include "link.h"
 
-#define TARGET R_PLAYBACK_LEN   /* a read-write register nothing else in the program uses */
+#define TARGET FPGA_PLAYBACK_LEN   /* a read-write register nothing else in the program uses */
 #define RATED (OSPI_PRESCALER >= 2u)   /* CLK at or under the 25 MHz the slave is rated for */
 
 static uint32_t fails;
@@ -39,7 +39,7 @@ static void counters(const char *what, uint32_t s1, uint32_t s2, uint32_t add1, 
 
 static uint8_t lanes(void)
 {
-    return LINK_QUAD ? LINK_CMD_QUAD : 0;
+    return LINK_QUAD ? FPGA_CMD_QUAD : 0;
 }
 
 /* a one-word write of `value` to TARGET as the bytes of its frame */
@@ -47,7 +47,7 @@ static void write_frame(uint8_t head[5], uint8_t data[6], uint32_t value)
 {
     uint16_t crc;
 
-    link_header(head, (uint8_t)(LINK_CMD_SIGNATURE | LINK_CMD_WRITE | lanes()), TARGET, 1);
+    link_header(head, (uint8_t)(FPGA_CMD_SIGNATURE | FPGA_CMD_WRITE_FLAG | lanes()), TARGET, 1);
     data[0] = (uint8_t)(value >> 24); data[1] = (uint8_t)(value >> 16);
     data[2] = (uint8_t)(value >> 8); data[3] = (uint8_t)value;
     crc = link_crc16(link_crc16(0xFFFFu, head, 5), data, 4);
@@ -59,7 +59,7 @@ static void run(void)
     uint8_t head[5], data[8];
     uint32_t s1, s2;
 
-    link_write1(R_CTRL, CTRL_RESET);
+    link_write1(FPGA_CTRL, FPGA_CTRL_RESET);
     link_write1(TARGET, 0x600D0001u);
     line("TARGET written", link_read1(TARGET), 0x600D0001u);
     counters("after a soft reset and a good write: both words zero", 0, 0, 0, 0);
@@ -76,7 +76,7 @@ static void run(void)
     /* 2. a read whose check byte is wrong: the slave stays off the lanes, the master's
           check fails on the closing byte, one more rejected frame */
     s1 = link_status(); s2 = link_status2();
-    link_header(head, (uint8_t)(LINK_CMD_SIGNATURE | lanes()), R_ID, 1);
+    link_header(head, (uint8_t)(FPGA_CMD_SIGNATURE | lanes()), FPGA_ID, 1);
     head[4] ^= 0x80u;
     ospi_xfer(head, data, 7, 0);
     line("closing byte of a read nobody answered is not a complement",
@@ -114,7 +114,7 @@ static void run(void)
     s1 = link_status(); s2 = link_status2();
     link_write1(TARGET, 0x600D0002u);
     line("TARGET after a good write", link_read1(TARGET), 0x600D0002u);
-    line("ID", link_read1(R_ID), LINK_ID_EXPECTED);
+    line("ID", link_read1(FPGA_ID), FPGA_ID_VALUE);
     counters("a good write and two good reads: nothing", s1, s2, 0, 0);
 
     /* 7. a read of eight words, sent once (the register layer's count of failed reads does
@@ -126,7 +126,7 @@ static void run(void)
     s1 = link_status();
     {
         static uint32_t burst[8];
-        int result = link_read_frame(R_ID, burst, 8, 1);
+        int result = link_read_frame(FPGA_ID, burst, 8, 1);
         uint32_t after = link_status();
         puts_("a read of eight words: ");
         puts_(result == LINK_OK ? "passed" : result == LINK_BAD_CRC ? "failed on the CRC-16"
@@ -138,7 +138,7 @@ static void run(void)
         puts_("\n");
         if (RATED) {
             line("  the read passed at a rated clock", (uint32_t)(result == LINK_OK), 1);
-            line("  its first word, ID", result == LINK_OK ? burst[0] : 0, LINK_ID_EXPECTED);
+            line("  its first word, ID", result == LINK_OK ? burst[0] : 0, FPGA_ID_VALUE);
             line("  LINK_STATUS after it", after, s1);
         }
     }
@@ -163,14 +163,14 @@ int main(void)
         puts_("\n");
         fails = 0;
         link_init(ospi_xfer, LINK_QUAD);   /* the read failures count from here */
-        id = link_read1(R_ID);
-        version = link_read1(R_VERSION);
+        id = link_read1(FPGA_ID);
+        version = link_read1(FPGA_VERSION);
         puts_("ID ");
         puthex(id);
         puts_("\nVERSION ");
         puthex(version);
         puts_("\n");
-        if (id == LINK_ID_EXPECTED && version == LINK_VERSION_EXPECTED) {
+        if (id == FPGA_ID_VALUE && version == FPGA_VERSION_ALL) {
             run();
         } else {
             puts_("corrupt: FAIL (ID or VERSION)\n");

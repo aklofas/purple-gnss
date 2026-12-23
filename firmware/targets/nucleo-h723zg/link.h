@@ -155,7 +155,7 @@ static void ospi_wait_idle(void)
    the CRC-16 and a read's closing byte with them. */
 static void ospi_xfer(const uint8_t head[5], uint8_t *data, uint32_t n_bytes, int write)
 {
-    uint32_t dmode = (head[0] & LINK_CMD_QUAD) ? (OCTOSPI_CCR_DMODE_0 | OCTOSPI_CCR_DMODE_1)
+    uint32_t dmode = (head[0] & FPGA_CMD_QUAD) ? (OCTOSPI_CCR_DMODE_0 | OCTOSPI_CCR_DMODE_1)
                                                : OCTOSPI_CCR_DMODE_0;
 #if OSPI_HEADER_ALT
     uint32_t addr = ((uint32_t)head[1] << 8) | head[2];

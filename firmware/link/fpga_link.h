@@ -10,74 +10,10 @@
 
 #include <stdint.h>
 
-#define LINK_ID_EXPECTED      0x50474E53u
-#define LINK_VERSION_EXPECTED 0x001F0500u
+#include "fpga_regs.h"
 
-/* Command byte: bit 7 write, bit 6 auto-increment the word address, bit 5 data on four
-   lanes, bits 4:0 a signature that a frame shifted by up to three clocks does not carry,
-   and neither does a command of the frame format before this one (0x16). */
-#define LINK_CMD_SIGNATURE 0x01u
-#define LINK_CMD_WRITE     0x80u
-#define LINK_CMD_INCR      0x40u
-#define LINK_CMD_QUAD      0x20u
-#define LINK_MAX_WORDS     256u   /* words per frame; the count byte is the number modulo 256 */
 #define LINK_READ_TRIES    4u     /* a read frame that fails its check is sent again three times */
-
-/* global block */
-#define R_ID            0x0000u
-#define R_VERSION       0x0001u
-#define R_CTRL          0x0002u
-#define R_STATUS        0x0003u
-#define R_SAMPLE_CNT_LO 0x0004u
-#define R_DUMP_PENDING  0x0006u
-#define R_MEAS_TRIG     0x0008u
-#define R_N_CHANNELS    0x000Au
-#define R_PLAYBACK_CTRL 0x000Bu
-#define R_PLAYBACK_LEN  0x000Cu
-#define R_MEAS_SEQ      0x000Eu
-#define R_LINK_STATUS   0x000Fu
-#define R_CODE_LEN_MAX  0x0010u   /* chips of code memory per code: 10230, or 1023 in a ca build */
-#define R_N_SUMS        0x0011u   /* correlator sums per dump: 8 with the data code, 6 in a ca build */
-#define R_CODE_EPOCHS   0x0012u   /* epochs per code period */
-#define R_BUILD_ID      0x0013u   /* 31:4 the commit's first seven digits, bit 0 uncommitted changes */
-#define R_N_INPUTS      0x0014u
-#define R_INPUT_FMT     0x0015u   /* bit i: input i's samples are complex, one bit per part */
-#define R_LINK_STATUS2  0x0016u   /* 15:0 write frames whose last word did not land */
-#define R_DUMP_ACK(k)   ((uint16_t)(0x0040u + (uint32_t)(k)))   /* written with the dump's count */
-#define R_PB_ADDR(i)    ((uint16_t)(0x0100u + (uint32_t)(i) * 0x10u))   /* input i's playback memory */
-#define R_PB_DATA(i)    ((uint16_t)(0x0101u + (uint32_t)(i) * 0x10u))
-#define R_EVT_CTRL      0x0200u
-#define R_EVT_SEQ       0x0201u
-#define R_EVT_SAMPLE_LO 0x0202u
-#define R_EVT_SAMPLE_HI 0x0203u
-#define R_EVT_MISSED    0x0204u
-#define CTRL_ENABLE          1u
-#define CTRL_RESET           2u
-#define CTRL_SOURCE_PLAYBACK 4u
-#define STATUS_PB_DONE       4u
-
-/* channel block: slot k from 0x1000 + k * 0x100, 32 slots */
-#define CH(k, off)        ((uint16_t)(0x1000u + (uint32_t)(k) * 0x100u + (off)))
-#define C_CTRL            0x00u
-/* CH_CTRL: bit 0 enable, bit 1 restart the integration (reads 0), bits 3:2 the sample input */
-#define CH_CTRL_WORD(enable, input, restart) \
-    ((uint32_t)((enable) ? 1u : 0u) | ((restart) ? 2u : 0u) | ((uint32_t)(input) << 2))
-#define C_CARR_STEP       0x03u
-#define C_CODE_STEP       0x04u
-#define C_CARR_PHASE      0x05u
-#define C_CODE_PHASE_FRAC 0x06u
-#define C_CODE_CHIP       0x07u
-#define C_CODE_WR_ADDR    0x09u
-#define CODE_WR_DATA_CODE 0x200u  /* the CODE_WR_ADDR bit that selects the data code's memory */
-#define C_CODE_WR_DATA    0x0Au
-#define C_DUMP_CNT        0x0Bu
-#define C_DUMP_MISSED     0x0Cu
-#define C_INTEG           0x0Du
-#define C_CODE_STEP_HI    0x0Eu
-#define C_DUMP_BURST      0x0Fu   /* the count, IE QE IP QP IL QL (and IPD QPD with N_SUMS = 8), the tail */
-#define C_MEAS_BURST      0x30u   /* code fraction, quarter-chip index, carrier phase, dump count, sample lo, hi */
-#define C_CODE_LEN        0x36u   /* chips per code period of this channel, written while disabled */
-#define LINK_MAX_SUMS     8u
+#define LINK_MAX_SUMS      8u     /* sums per dump in a build with the data code */
 
 /* One frame: the five header bytes on lane 0, then `n_bytes` of data on the lanes the
    command's quad bit names: sent from `data` (a write: the words and the CRC-16), or, after
