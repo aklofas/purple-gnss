@@ -93,6 +93,7 @@ def pass_checks(lines: list[str], n_channels: int, build_id: int, options: str |
         checks |= {
             "the program and its make options": ([l for l in lines if l.startswith("OPTIONS ")], [options]),
             "read frames that failed their check in the whole pass": (values.get("PASS_READ_FAILURES"), 0),
+            "a session was opened": ("SESSION" in values, True),
         }
     return checks
 

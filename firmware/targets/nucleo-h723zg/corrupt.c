@@ -172,7 +172,7 @@ int main(void)
 
     uint32_t pass = 0;
     for (;;) {
-        uint32_t id, version;
+        struct link_session session;
 
         console_puts("pass ");
         console_hex(pass++);
@@ -180,17 +180,10 @@ int main(void)
         fails = 0;
         failures = link_read_failures();
         failed_calls = report_failures();
-        id = rd(FPGA_ID);
-        version = rd(FPGA_VERSION);
-        console_puts("ID ");
-        console_hex(id);
-        console_puts("\nVERSION ");
-        console_hex(version);
-        console_puts("\n");
-        if (id == FPGA_ID_VALUE && version == FPGA_VERSION_ALL) {
+        if (open_session(&session)) {
             run();
         } else {
-            console_puts("corrupt: FAIL (ID or VERSION)\n");
+            console_puts("corrupt: FAIL (no session)\n");
         }
         console_puts("end pass\n");
 

@@ -37,10 +37,10 @@ def playback_console(n_channels: int = 2) -> list[str]:
     lines = [
         "pass 0x00000003",
         check.options_line(check.PROGRAM, ROW),
-        f"ID {word(0x50474E53)}",
-        f"VERSION {word(0x001F0500)}",
+        f"SESSION {word(4)}",
         f"N_CHANNELS {word(n_channels)}",
         f"N_SUMS {word(8)}",
+        f"N_INPUTS {word(2)}",
         f"CODE_LEN_MAX {word(10230)}",
         f"BUILD_ID {word(BUILD_ID)}",
     ]
@@ -104,6 +104,12 @@ def test_a_playback_console_with_a_failure_behind_a_name_fails():
     assert not judge_playback(lines[:i] + garbled + lines[i + 1 :])
 
 
+def test_a_playback_console_without_a_session_fails():
+    lines = playback_console()
+    assert not judge_playback(replaced(lines, f"SESSION {word(4)}", None))
+    assert not judge_playback(replaced(lines, f"SESSION {word(4)}", "OPEN_FAILED 0x0000000A"))
+
+
 def test_a_playback_console_with_a_failed_write_fails():
     lines = playback_console()
     assert not judge_playback([*lines[:-2], "WRITE_FAILED 0x00000101 0x00000003", *lines[-2:]])
@@ -138,6 +144,7 @@ def two_band_console(n_channels: int = 2) -> list[str]:
     lines = [
         "pass 0x00000000",
         check.options_line(check_l5.PROGRAM, ROW),
+        f"SESSION {word(1)}",
         f"N_CHANNELS {word(n_channels)}",
         f"BUILD_ID {word(BUILD_ID)}",
         "PILOT_SIGNAL L5",
@@ -211,6 +218,7 @@ def id_console(passes: int = 3) -> list[str]:
     lines = ["VERSION = 0x001F0500  ok"]  # the tail of a pass the reading began in
     for n in range(passes + 1):
         lines.append(f"pass {word(n)}")
+        lines += [f"{name} {word(n + 1)}" for name in console.SESSION]
         lines += [f"{name} = {word(n)}  ok" for name in console.REPORTS]
     return lines[: -len(console.REPORTS) + 2]  # the last pass is cut by the end of the reading
 
@@ -237,6 +245,13 @@ def test_an_identity_console_with_a_failed_read_fails():
     lines = id_console()
     i = next(i for i, line in enumerate(lines) if line.startswith("PB_ADDR  = ") and i > 2)
     assert not console.judge("\n".join([*lines[:i], "READ_FAILED 0x00000100 0x00000002", *lines[i:]]), 3.0)
+
+
+def test_an_identity_console_without_a_session_fails():
+    lines = id_console()
+    i = next(i for i, line in enumerate(lines) if line.startswith("SESSION ") and i > 2)
+    lines[i : i + len(console.SESSION)] = ["OPEN_FAILED 0x0000000A"]
+    assert not console.judge("\n".join(lines), 3.0)
 
 
 def test_an_identity_console_without_a_whole_pass_fails():

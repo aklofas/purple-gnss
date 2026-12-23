@@ -58,6 +58,14 @@ class Counters(Structure):
                 ("write_lost", c_uint16)]  # fmt: skip
 
 
+class Session(Structure):
+    _fields_ = [
+        *((name, c_uint32) for name in ("number", "n_channels", "n_sums", "n_inputs",
+                                        "code_len_max", "build_id", "input_fmt")),
+        ("baseline", Counters),
+    ]  # fmt: skip
+
+
 def build(sanitize: bool = False) -> Path:
     """The library's path, built by make. LINK_LIB names a library already built (the
     sanitizer run sets it, so that nothing is compiled under the sanitizer's preload)."""
@@ -87,6 +95,8 @@ def load() -> ctypes.CDLL:
     lib.link_counters_moved.argtypes = [POINTER(Counters), POINTER(Counters)]
     lib.link_counters_moved.restype = c_int
     lib.link_host_set_stop.argtypes, lib.link_host_set_stop.restype = [STOP], None
+    lib.link_open.argtypes, lib.link_open.restype = [POINTER(Session)], c_int
+    lib.link_session_over.restype = c_int
     return lib
 
 
@@ -149,7 +159,9 @@ class Script:
         self.clock = clock
         self.frame_ticks = frame_ticks
         self.on_start = None  # called with the frame begun, inside the library's call
+        self.spin_ticks = 250  # what a call of now() costs a caller that waits by asking
         self._pending: tuple[Frame, Step, object] | None = None
+        self._asked = 0  # calls of now() since the last frame
 
     # ---- the script ----
 
@@ -196,6 +208,7 @@ class Script:
     # ---- the transport's three calls ----
 
     def _start(self, head, data, n_bytes, write):
+        self._asked = 0
         f = Frame(bool(write), bytes(head[:5]), n_bytes, start=self.clock)
         if f.write:
             f.data = bytes(data[:n_bytes])
@@ -251,7 +264,54 @@ class Script:
         return OK
 
     def _now(self):
+        # a caller that asks again and again is waiting: from the third call on, time passes
+        self._asked += 1
+        if self._asked > 2:
+            self.clock += self.spin_ticks
         return self.clock & 0xFFFFFFFF
+
+
+# an image of ten slots with the data code, as a configuration leaves its registers
+IMAGE = {
+    R.ID: R.ID_VALUE, R.VERSION: R.VERSION_ALL, R.N_CHANNELS: 10, R.N_SUMS: 8, R.N_INPUTS: 2,
+    R.CODE_LEN_MAX: 10230, R.BUILD_ID: 0x1B859A70,
+}  # fmt: skip
+# what a soft reset zeroes, of the registers the tests look at
+RESET_TO_ZERO = (R.CTRL, R.PLAYBACK_LEN, R.INPUT_FMT, R.LINK_STATUS, R.LINK_STATUS2, R.DUMP_PENDING)
+
+
+class Registers(Script):
+    """A far end with registers: reads answer from `regs`, writes land in it, a soft reset
+    zeroes what the core's does. `silent` stops every answer, as an FPGA being configured
+    does; `faults` maps a frame's number to the step to play in the place of the answer."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.regs: dict[int, int] = dict(IMAGE)
+        self.reset_to_zero = RESET_TO_ZERO
+        self.silent = False
+        self.resets = 0
+        self.faults: dict[int, Step] = {}
+        self.stuck: set[int] = set()  # registers a write does not change
+
+    def answer(self, f: Frame) -> Step:
+        fault = self.faults.pop(len(self.frames) - 1, None)
+        if fault:
+            return fault
+        if self.silent:
+            return Step("raw", level=0x00)
+        addrs = [f.addr + i if f.incr else f.addr for i in range(f.n)]
+        if not f.write:
+            return Step("reply", [self.regs.get(a, 0) for a in addrs])
+        for a, w in zip(addrs, f.words, strict=True):
+            if a == R.CTRL and w & R.CTRL_RESET:
+                self.resets += 1
+                for name in self.reset_to_zero:
+                    if name not in self.stuck:
+                        self.regs[name] = 0
+            elif a not in self.stuck:
+                self.regs[a] = w
+        return Step("write")
 
 
 def status_words(rejected: int = 0, overruns: int = 0, underruns: int = 0, lost: int = 0) -> tuple[int, int]:
@@ -301,6 +361,10 @@ class Link:
     def write(self, addr: int, words, incr: bool = False) -> int:
         words = list(words)
         return self.lib.link_write(addr, (c_uint32 * len(words))(*words), len(words), int(incr))
+
+    def open(self) -> tuple[int, Session]:
+        s = Session()
+        return self.lib.link_open(byref(s)), s
 
     def counters(self, fill: int = 0) -> tuple[int, Counters]:
         c = Counters(fill, fill, fill, fill)

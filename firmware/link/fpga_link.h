@@ -36,6 +36,18 @@ struct link_counters {
     uint16_t write_lost;   /* write frames whose last word did not land */
 };
 
+/* What link_open found: the image's shape and the counters after the reset. */
+struct link_session {
+    uint32_t number;         /* 1 for the first session since link_init */
+    uint32_t n_channels;     /* 1 to 32 */
+    uint32_t n_sums;         /* 6, or 8 in a build with the data code */
+    uint32_t n_inputs;       /* 1 or 2 */
+    uint32_t code_len_max;
+    uint32_t build_id;
+    uint32_t input_fmt;      /* INPUT_FMT as the reset left it */
+    struct link_counters baseline;
+};
+
 struct dump {
     uint32_t count;     /* DUMP_CNT: 1 for the first dump after a reset */
     int32_t ie, qe, ip, qp, il, ql;
@@ -82,6 +94,18 @@ uint32_t link_read_failures(void);
    none since the reset */
 int link_read_dump(int k, uint32_t n_sums, uint32_t last, struct dump *d);
 void link_read_measurement(int k, struct measurement *m);
+/* Begin a session: wait for the FPGA's identity (ID and VERSION right, looked at every
+   10 ms for open_timeout_ms at most), write a soft reset and make sure that it landed, read
+   the image's shape and the counters. Every setting is to be written again after it.
+   LINK_OK and `s`; LINK_NOT_READY when the identity never came; LINK_STATE when the reset
+   did not show; LINK_BAD_ARG for a shape this code does not serve; or a read's failure.
+   `s` is set only with LINK_OK. This call waits. */
+int link_open(struct link_session *s);
+/* 1 once unanswered_limit read frames in a row had no answer (a closing byte that is not
+   one, or no end in time): the FPGA was reset, reloaded or unplugged, and what it held is
+   gone. Every read and write then returns LINK_SESSION_OVER until link_open succeeds. */
+int link_session_over(void);
+
 /* The slave's counters of what went wrong on the link, from LINK_STATUS and LINK_STATUS2.
    A read's status; `out` is set only with LINK_OK, so a failed read is never a reading in
    which nothing moved. */
