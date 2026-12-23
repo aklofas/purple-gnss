@@ -16,6 +16,7 @@ from tb.conftest import (
     image_path,
     run_cocotb,
     sources_digest,
+    tools_version,
 )
 
 SRC = [Path("rtl/channel.v")]
@@ -113,6 +114,35 @@ def test_a_failed_build_leaves_no_marker(source, monkeypatch):
     os.utime(source, (an_hour_ago, an_hour_ago))
     build("top", [source])
     assert image(source) == "B"
+
+
+@icarus_only
+def test_a_change_in_a_later_source_is_built_again(source, monkeypatch):
+    sources = [source.parent / "sub.v", source]
+    sources[0].write_text("module sub; endmodule\n")
+    image = image_path(build_dir_for("top", sources, {}), "top")
+    build("top", sources)
+    assert "IMAGE A" in image.read_text()
+    new_run(monkeypatch)
+    source.write_text(B)
+    build("top", sources)
+    assert "IMAGE B" in image.read_text()
+
+
+def test_a_build_made_by_another_simulator_or_cocotb_is_built_again(source, monkeypatch):
+    # a rebuilt environment brings newer tools and leaves the build directories: an image
+    # an older simulator made is not current, and a parallel worker refuses it
+    assert SIM in tools_version().lower() and "cocotb 2." in tools_version()
+    build("top", [source])
+    built = image_file(source).stat().st_mtime_ns
+    monkeypatch.setattr(conftest, "tools_version", lambda: "another simulator, cocotb 9")
+    new_run(monkeypatch, worker=True)
+    with pytest.raises(pytest.fail.Exception, match="without -n"):
+        build("top", [source])
+    new_run(monkeypatch)
+    build("top", [source])
+    assert image_file(source).stat().st_mtime_ns != built
+    assert marker(source).read_text() == sources_digest([source])
 
 
 def test_a_parallel_worker_refuses_a_bench_that_is_not_built(source, monkeypatch):

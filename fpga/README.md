@@ -123,8 +123,8 @@ spent in the simulator, not in Python; the core and SPI benches load the playbac
 register writes. Run the benches serially: the cases of a bench share its build directory,
 and the workers of a `pytest -n` run would all build it at once, so a worker never builds:
 it fails its cases, and says so, unless the build directory holds an image and a
-`built-from` marker with the digest of the sources as they are now (a serial run writes
-it; the files' times decide nothing). A case that draws random
+`built-from` marker with the digest of the sources as they are now and of the simulator's
+and cocotb's versions (a serial run writes it; the files' times decide nothing). A case that draws random
 numbers logs its seed, and `COCOTB_RANDOM_SEED=N` with the same case repeats the run (cocotb
 derives each case's numbers from the seed and the case's name, so another case, or a copy of
 the bench under another module name, draws other numbers).
