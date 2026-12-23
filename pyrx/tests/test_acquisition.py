@@ -179,7 +179,9 @@ def test_a_doppler_between_the_last_two_bins_is_interpolated(doppler, cn0):
 
 
 def test_a_doppler_beyond_the_search_reads_as_its_limit():
-    for doppler in (5150.0, 5400.0, -5150.0, -5400.0):
+    # at 5700 Hz the three powers rise outward ever faster: the parabola through them has
+    # no maximum, and its lowest point, 320 Hz inside the limit, is not the answer
+    for doppler in (5150.0, 5400.0, 5700.0, -5150.0, -5400.0, -5700.0):
         x = synth_l1ca(7, FS, 0.0, doppler, 1000, int(FS * 0.020), 48.0, True, seed=3)
         assert acquire_l1ca(x, FS, 0.0, 7).doppler == (5000.0 if doppler > 0 else -5000.0)
 
