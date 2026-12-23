@@ -353,12 +353,29 @@ void link_read_measurement(int k, struct measurement *m)
     m->sample = ((uint64_t)w[5] << 32) | w[4];
 }
 
-uint32_t link_status(void)
+int link_counters(struct link_counters *out)
 {
-    return read1(FPGA_LINK_STATUS);
+    uint32_t status, status2;
+    int result = link_read(FPGA_LINK_STATUS, &status, 1, 0);
+
+    if (result == LINK_OK) {
+        result = link_read(FPGA_LINK_STATUS2, &status2, 1, 0);
+    }
+    if (result != LINK_OK) {
+        return result;
+    }
+    out->rejected = (uint16_t)(status & FPGA_LINK_STATUS_REJECTED_MASK);
+    out->overruns = (uint8_t)(status >> FPGA_LINK_STATUS_OVERRUN_SHIFT);
+    out->underruns = (uint8_t)(status >> FPGA_LINK_STATUS_UNDERRUN_SHIFT);
+    out->write_lost = (uint16_t)(status2 & FPGA_LINK_STATUS2_LOST_MASK);
+    return LINK_OK;
 }
 
-uint32_t link_status2(void)
+/* Each field wraps at its width, so a reading is compared for equality, never for size.
+   A read that underran failed its own check and was sent again: it says nothing about a
+   write. */
+int link_counters_moved(const struct link_counters *before, const struct link_counters *after)
 {
-    return read1(FPGA_LINK_STATUS2);
+    return before->rejected != after->rejected || before->overruns != after->overruns
+        || before->write_lost != after->write_lost;
 }

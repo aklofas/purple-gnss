@@ -53,6 +53,11 @@ class Config(Structure):
     ]  # fmt: skip
 
 
+class Counters(Structure):
+    _fields_ = [("rejected", c_uint16), ("overruns", c_uint8), ("underruns", c_uint8),
+                ("write_lost", c_uint16)]  # fmt: skip
+
+
 def build(sanitize: bool = False) -> Path:
     """The library's path, built by make. LINK_LIB names a library already built (the
     sanitizer run sets it, so that nothing is compiled under the sanitizer's preload)."""
@@ -78,6 +83,9 @@ def load() -> ctypes.CDLL:
         getattr(lib, name).argtypes = [c_uint16, words, c_uint32, c_int]
         getattr(lib, name).restype = c_int
     lib.link_read_failures.restype = c_uint32
+    lib.link_counters.argtypes, lib.link_counters.restype = [POINTER(Counters)], c_int
+    lib.link_counters_moved.argtypes = [POINTER(Counters), POINTER(Counters)]
+    lib.link_counters_moved.restype = c_int
     lib.link_host_set_stop.argtypes, lib.link_host_set_stop.restype = [STOP], None
     return lib
 
@@ -293,6 +301,10 @@ class Link:
     def write(self, addr: int, words, incr: bool = False) -> int:
         words = list(words)
         return self.lib.link_write(addr, (c_uint32 * len(words))(*words), len(words), int(incr))
+
+    def counters(self, fill: int = 0) -> tuple[int, Counters]:
+        c = Counters(fill, fill, fill, fill)
+        return self.lib.link_counters(byref(c)), c
 
     # ---- the diagnostics header ----
 

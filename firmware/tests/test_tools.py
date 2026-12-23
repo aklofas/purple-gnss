@@ -95,6 +95,15 @@ def test_a_playback_console_with_a_failed_read_fails():
     assert not judge_playback([*lines[:-2], "READ_FAILED 0x0000000C 0x00000001", *lines[-2:]])
 
 
+def test_a_playback_console_with_a_failure_behind_a_name_fails():
+    # the read failed while its name was already on the console
+    lines = playback_console()
+    old = f"CODE_LEN_MAX {word(10230)}"
+    garbled = ["CODE_LEN_MAX READ_FAILED 0x0000000B 0x00000001", word(0)]
+    i = lines.index(old)
+    assert not judge_playback(lines[:i] + garbled + lines[i + 1 :])
+
+
 def test_a_playback_console_with_a_failed_write_fails():
     lines = playback_console()
     assert not judge_playback([*lines[:-2], "WRITE_FAILED 0x00000101 0x00000003", *lines[-2:]])

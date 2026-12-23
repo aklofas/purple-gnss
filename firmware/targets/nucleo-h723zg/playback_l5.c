@@ -19,6 +19,7 @@
  * Lanes and clock come from the make command line. Wiring and console as in id.c.
  */
 #include "board.h"
+#include "report.h"
 #ifndef PILOT_DATA_H
 #define PILOT_DATA_H "data_l5.h"
 #endif
@@ -27,43 +28,6 @@
 #define MAX_DUMPS 16u
 #define MAX_POLLS 100000u   /* playback lasts about 2 ms; this is seconds */
 #define NONE 0xFFFFFFFFu    /* no channel for this signal in this run */
-
-/* One register. A read that failed prints its address and status and gives 0: a pass with
-   such a line has failed. */
-static uint32_t rd(uint16_t addr)
-{
-    uint32_t v = 0;
-    int status = link_read(addr, &v, 1, 0);
-
-    if (status != LINK_OK) {
-        console_puts("READ_FAILED ");
-        console_hex(addr);
-        console_putc(' ');
-        console_hex((uint32_t)status);
-        console_puts("\n");
-    }
-    return v;
-}
-
-/* A write that did not go out prints its address and status: a pass with such a line has
-   failed. */
-static void wrn(uint16_t addr, const uint32_t *words, uint32_t n)
-{
-    int status = link_write(addr, words, n, 0);
-
-    if (status != LINK_OK) {
-        console_puts("WRITE_FAILED ");
-        console_hex(addr);
-        console_putc(' ');
-        console_hex((uint32_t)status);
-        console_puts("\n");
-    }
-}
-
-static void wr(uint16_t addr, uint32_t v)
-{
-    wrn(addr, &v, 1);
-}
 
 static void label(uint32_t k, const char *name)
 {
@@ -134,7 +98,7 @@ static void run(uint32_t k_ca, uint32_t k_pilot, uint32_t n_sums)
     const uint32_t slot[2] = {k_ca, k_pilot};
     uint32_t n[2] = {0, 0}, dropped[2] = {0, 0}, last[2] = {0, 0};
     uint32_t polls = 0, pending, status = 0, mask = 0;
-    uint32_t failures = link_read_failures();
+    uint32_t failures = link_read_failures(), link_status, link_status2;
 
     console_puts("run\n");
     wr(FPGA_CTRL, FPGA_CTRL_RESET);                     /* counters and registers; the RAMs keep */
@@ -224,10 +188,12 @@ static void run(uint32_t k_ca, uint32_t k_pilot, uint32_t n_sums)
     console_hex(status);
     console_puts("\nPOLLS ");
     console_hex(polls);
-    console_puts("\nLINK_STATUS ");
-    console_hex(link_status());
+    console_puts("\n");
+    counter_words(&link_status, &link_status2);
+    console_puts("LINK_STATUS ");
+    console_hex(link_status);
     console_puts("\nLINK_STATUS2 ");
-    console_hex(link_status2());
+    console_hex(link_status2);
     console_puts("\nREAD_FAILURES ");
     console_hex(link_read_failures() - failures);
     console_puts("\nend run\n");

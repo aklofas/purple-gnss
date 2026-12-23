@@ -29,6 +29,13 @@ struct link_config {
 };
 extern const struct link_config LINK_CONFIG_DEFAULT;
 
+struct link_counters {
+    uint16_t rejected;     /* frames rejected by their header */
+    uint8_t overruns;      /* requests that came before the last one was served */
+    uint8_t underruns;     /* reads whose word was not ready in time */
+    uint16_t write_lost;   /* write frames whose last word did not land */
+};
+
 struct dump {
     uint32_t count;     /* DUMP_CNT: 1 for the first dump after a reset */
     int32_t ie, qe, ip, qp, il, ql;
@@ -75,7 +82,12 @@ uint32_t link_read_failures(void);
    none since the reset */
 int link_read_dump(int k, uint32_t n_sums, uint32_t last, struct dump *d);
 void link_read_measurement(int k, struct measurement *m);
-uint32_t link_status(void);   /* 15:0 rejected frames, 23:16 request overruns, 31:24 read underruns */
-uint32_t link_status2(void);  /* 15:0 write frames whose last word did not land */
+/* The slave's counters of what went wrong on the link, from LINK_STATUS and LINK_STATUS2.
+   A read's status; `out` is set only with LINK_OK, so a failed read is never a reading in
+   which nothing moved. */
+int link_counters(struct link_counters *out);
+/* 1 when a count that can mean a lost write differs between two readings: rejected frames,
+   request overruns, write frames whose last word did not land. */
+int link_counters_moved(const struct link_counters *before, const struct link_counters *after);
 
 #endif

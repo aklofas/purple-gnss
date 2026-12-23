@@ -7,11 +7,13 @@
  * At a clock the link cannot carry, ID and VERSION do not read and the program stops there.
  */
 #include "board.h"
+#include "report.h"
 #include "fpga_link_diag.h"
 
 #define TARGET FPGA_PLAYBACK_LEN   /* a read-write register nothing else in the program uses */
 
 static uint32_t fails;
+static uint32_t failed_calls;   /* register calls that had failed before the pass */
 static uint32_t failures;   /* the layer's count of failed read frames before the pass */
 
 static void line(const char *name, uint32_t got, uint32_t want)
@@ -29,52 +31,16 @@ static void line(const char *name, uint32_t got, uint32_t want)
     }
 }
 
-/* One register. A read that failed prints its address and status and gives 0: a pass with
-   such a line has failed. */
-static uint32_t rd(uint16_t addr)
-{
-    uint32_t v = 0;
-    int status = link_read(addr, &v, 1, 0);
-
-    if (status != LINK_OK) {
-        console_puts("READ_FAILED ");
-        console_hex(addr);
-        console_putc(' ');
-        console_hex((uint32_t)status);
-        console_puts("\n");
-        fails++;
-    }
-    return v;
-}
-
-/* A write that did not go out prints its address and status: a pass with such a line has
-   failed. */
-static void wrn(uint16_t addr, const uint32_t *words, uint32_t n)
-{
-    int status = link_write(addr, words, n, 0);
-
-    if (status != LINK_OK) {
-        console_puts("WRITE_FAILED ");
-        console_hex(addr);
-        console_putc(' ');
-        console_hex((uint32_t)status);
-        console_puts("\n");
-        fails++;
-    }
-}
-
-static void wr(uint16_t addr, uint32_t v)
-{
-    wrn(addr, &v, 1);
-}
-
 /* the two counter words against the values before the frame plus what the frame must add */
 static void counters(const char *what, uint32_t s1, uint32_t s2, uint32_t add1, uint32_t add2)
 {
     console_puts(what);
     console_puts("\n");
-    line("  LINK_STATUS ", link_status(), s1 + add1);
-    line("  LINK_STATUS2", link_status2(), (s2 + add2) & 0xFFFFu);
+    uint32_t now1, now2;
+
+    counter_words(&now1, &now2);
+    line("  LINK_STATUS ", now1, s1 + add1);
+    line("  LINK_STATUS2", now2, (s2 + add2) & 0xFFFFu);
 }
 
 /* one frame as its bytes: the register layer's own calls send no damaged frame */
@@ -83,10 +49,7 @@ static void raw(const uint8_t head[5], uint8_t *data, uint32_t n_bytes, int writ
     int status = link_diag_raw(head, data, n_bytes, write);
 
     if (status != LINK_OK) {
-        console_puts("RAW_FAILED ");
-        console_hex((uint32_t)status);
-        console_puts("\n");
-        fails++;
+        report_failure("RAW_FAILED", head[0], status);
     }
 }
 
@@ -119,7 +82,7 @@ static void run(void)
 
     /* 1. a write whose check byte is wrong: rejected by its header, counted in LINK_STATUS
           bits 15:0 and nowhere else, nothing written */
-    s1 = link_status(); s2 = link_status2();
+    counter_words(&s1, &s2);
     write_frame(head, data, 0xBAD00001u);
     head[4] ^= 0x01u;
     raw(head, data, 6, 1);
@@ -128,7 +91,7 @@ static void run(void)
 
     /* 2. a read whose check byte is wrong: the slave stays off the lanes, the master's
           check fails on the closing byte, one more rejected frame */
-    s1 = link_status(); s2 = link_status2();
+    counter_words(&s1, &s2);
     (void)link_diag_header(head, (uint8_t)(FPGA_CMD_SIGNATURE | lanes()), FPGA_ID, 1);
     head[4] ^= 0x80u;
     raw(head, data, 7, 0);
@@ -138,7 +101,7 @@ static void run(void)
 
     /* 3. a write whose CRC-16 is wrong in one bit: its one word does not land, counted in
           LINK_STATUS2 and nowhere else */
-    s1 = link_status(); s2 = link_status2();
+    counter_words(&s1, &s2);
     write_frame(head, data, 0xBAD00002u);
     data[5] ^= 0x01u;
     raw(head, data, 6, 1);
@@ -146,7 +109,7 @@ static void run(void)
     counters("a write with a wrong CRC-16: +1 in LINK_STATUS2", s1, s2, 0, 1);
 
     /* 4. a write cut short inside its CRC-16: the same */
-    s1 = link_status(); s2 = link_status2();
+    counter_words(&s1, &s2);
     write_frame(head, data, 0xBAD00003u);
     raw(head, data, 5, 1);
     line("TARGET after a write cut short", rd(TARGET), 0x600D0001u);
@@ -154,7 +117,7 @@ static void run(void)
 
     /* 5. a write in the frame format before this one (command 0x96, the address, one word,
           seven bytes in all): rejected at the command byte */
-    s1 = link_status(); s2 = link_status2();
+    counter_words(&s1, &s2);
     head[0] = (uint8_t)(0x96u | lanes());
     head[1] = (uint8_t)(TARGET >> 8); head[2] = (uint8_t)TARGET;
     head[3] = 0xBAu; head[4] = 0xD0u;
@@ -164,7 +127,7 @@ static void run(void)
     counters("a write in the old frame format: +1 rejected frame", s1, s2, 1, 0);
 
     /* 6. the link still works, and a good write is counted nowhere */
-    s1 = link_status(); s2 = link_status2();
+    counter_words(&s1, &s2);
     wr(TARGET, 0x600D0002u);
     line("TARGET after a good write", rd(TARGET), 0x600D0002u);
     line("ID", rd(FPGA_ID), FPGA_ID_VALUE);
@@ -175,11 +138,13 @@ static void run(void)
           closing byte, and LINK_STATUS bits 31:24 count it. That outcome is only printed
           above the rated clock; at a rated clock the read must pass, begin with ID and
           count nothing. */
-    s1 = link_status();
+    counter_words(&s1, &s2);
     {
         static uint32_t burst[8];
         int result = link_diag_read_frame(FPGA_ID, burst, 8, 1);
-        uint32_t after = link_status();
+        uint32_t after, after2;
+
+        counter_words(&after, &after2);
         eight_failed = result != LINK_OK;   /* the one read that may fail, and is counted */
         console_puts("a read of eight words: ");
         console_puts(result == LINK_OK ? "passed" : result == LINK_BAD_CRC ? "failed on the CRC-16"
@@ -196,7 +161,7 @@ static void run(void)
         }
     }
     line("read frames that did not pass their check", link_read_failures() - failures, eight_failed);
-    console_puts(fails ? "corrupt: FAIL\n" : "corrupt: PASS\n");
+    console_puts(fails || report_failures() != failed_calls ? "corrupt: FAIL\n" : "corrupt: PASS\n");
 }
 
 int main(void)
@@ -214,6 +179,7 @@ int main(void)
         console_puts("\n");
         fails = 0;
         failures = link_read_failures();
+        failed_calls = report_failures();
         id = rd(FPGA_ID);
         version = rd(FPGA_VERSION);
         console_puts("ID ");
