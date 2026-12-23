@@ -28,7 +28,7 @@ PRESCALER ?= 14
 SSHIFT ?= 0
 IOSPEED ?= 1
 # HEADER_ALT=1 sends the header's count and check byte as two alternate bytes; the default
-# sends them as the low half of a 32-bit address (see link.h).
+# sends them as the low half of a 32-bit address (see ospi.h).
 HEADER_ALT ?= 0
 # The pilot signal of the two-band playback program, l5 or e5a: each has its own data files.
 PILOT ?= l5
@@ -81,7 +81,8 @@ define compile
 $(call objects,$(1)): $(1) $(BUILD)/options | paths
 	$$(CC) $$(CFLAGS) $(2) -c $$< -o $$@
 endef
-$(foreach source,$(DEVICE_SOURCES) link/fpga_link.c,$(eval $(call compile,$(source),)))
+BOARD_SOURCES = $(TARGET)/board.c $(TARGET)/ospi.c link/fpga_link.c
+$(foreach source,$(DEVICE_SOURCES) $(BOARD_SOURCES),$(eval $(call compile,$(source),)))
 $(foreach program,id playback corrupt,$(eval $(call compile,$(TARGET)/$(program).c,)))
 $(eval $(call compile,$(TARGET)/playback_l5.c,'-DPILOT_DATA_H="data_$(PILOT).h"'))
 $(foreach source,$(KERNEL_SOURCES) $(TARGET)/kernel_check.c,$(eval $(call compile,$(source),$$(KERNEL_CFLAGS))))
@@ -93,7 +94,7 @@ $(BUILD)/$(1).elf: $(call objects,$(2)) $(TARGET)/h723zg.ld
 	$$(SIZE) $$@
 endef
 $(eval $(call link,kernel_check,$(TARGET)/kernel_check.c $(KERNEL_SOURCES) $(DEVICE_SOURCES)))
-$(foreach program,$(PROGRAMS),$(eval $(call link,$(program),$(TARGET)/$(program).c link/fpga_link.c $(DEVICE_SOURCES))))
+$(foreach program,$(PROGRAMS),$(eval $(call link,$(program),$(TARGET)/$(program).c $(BOARD_SOURCES) $(DEVICE_SOURCES))))
 
 # The playback programs are built with the samples they play and the words they load: a
 # header is made again when its generator, the model or the recordings' directory changes.
@@ -112,20 +113,19 @@ data: $(BUILD)/data.h $(BUILD)/data_$(PILOT).h
 regs:
 	$(PYTHON) tools/gen_regmap.py
 
-# Host test of the register layer, which touches no hardware: it is held to frames written
-# from the model's reference code. The second target runs it under the address and
-# undefined-behavior sanitizers, where an out-of-bounds access stops the run.
-$(BUILD)/frame_vectors.h: tests/host/gen_vectors.py $(MODEL)
-	$(PYTHON) tests/host/gen_vectors.py $@
-vectors: $(BUILD)/frame_vectors.h
-HOST_CFLAGS = -std=c11 -Wall -Wextra -Werror -ffp-contract=off -Ilink -I$(BUILD)
+# The portable link code as a shared library for the host tests, which drive it from Python
+# through a scripted transport; a debug build, so that it checks its one-owner rule. The
+# second library is built under the address and undefined-behavior sanitizers, where an
+# out-of-bounds access stops the run.
+HOST_CFLAGS = -std=c11 -Wall -Wextra -Werror -ffp-contract=off -Ilink -DLINK_DEBUG -fPIC -shared
 SANITIZE = -g -fsanitize=address,undefined -fno-sanitize-recover=all
-test: $(BUILD)/frame_vectors.h
-	$(HOST_CC) $(HOST_CFLAGS) -o $(BUILD)/fpga_link_test tests/host/fpga_link_test.c link/fpga_link.c
-	$(BUILD)/fpga_link_test
-test-sanitize: $(BUILD)/frame_vectors.h
-	$(HOST_CC) $(HOST_CFLAGS) $(SANITIZE) -o $(BUILD)/fpga_link_test_san tests/host/fpga_link_test.c link/fpga_link.c
-	$(BUILD)/fpga_link_test_san
+HOST_LIB_SOURCES = $(wildcard link/*.c) tests/host/debug_host.c
+$(BUILD)/liblink.so: $(HOST_LIB_SOURCES) $(wildcard link/*.h)
+	$(HOST_CC) $(HOST_CFLAGS) -o $@ $(HOST_LIB_SOURCES)
+$(BUILD)/liblink_san.so: $(HOST_LIB_SOURCES) $(wildcard link/*.h)
+	$(HOST_CC) $(HOST_CFLAGS) $(SANITIZE) -o $@ $(HOST_LIB_SOURCES)
+host-lib: $(BUILD)/liblink.so
+host-lib-sanitize: $(BUILD)/liblink_san.so
 
 # Flash over the on-board ST-LINK.
 flash-id: $(BUILD)/id.elf
@@ -143,5 +143,5 @@ clean:
 
 -include $(wildcard $(BUILD)/obj/*.d)
 
-.PHONY: all paths third-party-check data vectors regs test test-sanitize clean \
+.PHONY: all paths third-party-check data regs host-lib host-lib-sanitize clean \
         flash-id flash-playback flash-playback-l5 flash-corrupt

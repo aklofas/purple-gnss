@@ -11,36 +11,34 @@
  * MISO PD12 (CN10-21), CS PG6 (CN10-13), GND CN10-17 and CN10-22 (two ground wires); a quad
  * build adds IO2 PE2 (CN10-25) to JP5-26 and IO3 PD13 (CN10-19) to JP5-18.
  */
-#include "link.h"
+#include "board.h"
 
 static void report(const char *name, uint32_t got, uint32_t expected)
 {
-    puts_(name);
-    puts_(" = ");
-    puthex(got);
-    puts_(got == expected ? "  ok\n" : "  MISMATCH, expected ");
+    console_puts(name);
+    console_puts(" = ");
+    console_hex(got);
+    console_puts(got == expected ? "  ok\n" : "  MISMATCH, expected ");
     if (got != expected) {
-        puthex(expected);
-        puts_("\n");
+        console_hex(expected);
+        console_puts("\n");
     }
 }
 
 int main(void)
 {
-    uart_init();
-    led_init();
-    ospi_init();
-    link_init(ospi_xfer, LINK_QUAD);
-    link_banner("nucleo-evn-id");
+    board_init();
+    link_init(&board_transport, board_frame(), LINK_QUAD, &LINK_CONFIG_DEFAULT);
+    board_banner("nucleo-evn-id");
 
     uint32_t pass = 0;
     for (;;) {
         uint32_t idver[2] = {0, 0};
         uint32_t scratch, back = 0;
 
-        puts_("pass ");
-        puthex(pass++);
-        puts_("\n");
+        console_puts("pass ");
+        console_hex(pass++);
+        console_puts("\n");
 
         (void)link_read(FPGA_ID, idver, 2, 1);     /* one burst: ID then VERSION */
         report("ID      ", idver[0], FPGA_ID_VALUE);
@@ -56,7 +54,7 @@ int main(void)
         report("LINK_STATUS2", link_status2(), 0);
         report("READ_FAILURES", link_read_failures(), 0);
 
-        GPIOB->ODR ^= GPIO_ODR_OD0;
-        delay_ms(1000);
+        led_toggle();
+        board_delay_ms(1000);
     }
 }

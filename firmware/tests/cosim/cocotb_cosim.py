@@ -1,4 +1,4 @@
-"""Serve a host-built bench program (cosim/link.h) from the simulated receiver behind its
+"""Serve a host-built bench program (cosim/board_cosim.c) from the simulated receiver behind its
 SPI slave.
 
 The program is the SPI master: each line it prints is one frame, byte for byte what its

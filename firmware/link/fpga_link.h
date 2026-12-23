@@ -1,6 +1,7 @@
 /*
  * Register access to the FPGA receiver core (register map 0x0500, checked frames) through a
- * transfer function, so the same code runs on OCTOSPI1 and, with a fake transfer, on a host.
+ * transport of three calls, so the same code runs on OCTOSPI1 and, with a scripted one, on a
+ * host. The layer has one owner: its calls are made from one thread of control.
  * A frame is a five-byte header (command, 16-bit word address, word count, CRC-8 of those
  * four), the words, and a CRC-16 of header and words from the side that sent the words; a
  * read ends in a closing byte, the complement of the CRC's low byte.
@@ -11,23 +12,22 @@
 #include <stdint.h>
 
 #include "fpga_regs.h"
+#include "link_transport.h"
 
-#define LINK_READ_TRIES    4u     /* a read frame that fails its check is sent again three times */
 #define LINK_MAX_SUMS      8u     /* sums per dump in a build with the data code */
+/* the bytes of the longest frame after its header: 256 words, the CRC-16, the closing byte */
+#define LINK_FRAME_BYTES   (4u * FPGA_CMD_MAX_WORDS + 3u)
 
-/* One frame: the five header bytes on lane 0, then `n_bytes` of data on the lanes the
-   command's quad bit names: sent from `data` (a write: the words and the CRC-16), or, after
-   eight dummy clocks, sampled into `data` (a read: the words, the CRC-16, the closing
-   byte). */
-typedef void (*link_xfer_fn)(const uint8_t head[5], uint8_t *data, uint32_t n_bytes, int write);
-
-enum {
-    LINK_OK = 0,
-    LINK_BAD_CLOSE = 1,   /* the closing byte is not the complement of the byte before it:
-                             nobody answered (a rejected header, an FPGA in reset) */
-    LINK_BAD_CRC = 2      /* the CRC-16 is not that of the header and the words: a damaged
-                             frame, or the slave's mark of an underrun */
+/* The link's limits. A frame may take frame_base_us + frame_word_us for each of its words. */
+struct link_config {
+    uint32_t read_tries;         /* times a read frame is sent before its failure is returned */
+    uint32_t frame_base_us, frame_word_us;
+    uint32_t unanswered_limit;   /* consecutive unanswered read frames that end a session */
+    uint32_t open_timeout_ms;    /* how long opening a session waits for the identity */
+    uint32_t torn_tries;         /* re-reads of a torn dump in one service pass */
+    uint32_t set_tries;          /* re-reads of a measurement set whose sequence moved */
 };
+extern const struct link_config LINK_CONFIG_DEFAULT;
 
 struct dump {
     uint32_t count;     /* DUMP_CNT: 1 for the first dump after a reset */
@@ -53,10 +53,13 @@ uint8_t link_crc8(const uint8_t *p, uint32_t n);                 /* polynomial 0
 uint16_t link_crc16(uint16_t crc, const uint8_t *p, uint32_t n); /* polynomial 0x1021; start 0xFFFF */
 void link_header(uint8_t head[5], uint8_t cmd, uint16_t addr, uint32_t n);   /* n: 1 to 256 */
 
-void link_init(link_xfer_fn xfer, int quad);
+/* `frame` is the caller's buffer of LINK_FRAME_BYTES, where a mover that needs it reaches
+   it; `transport` and `config` are kept by reference. */
+void link_init(const struct link_transport *transport, uint8_t *frame, int quad,
+               const struct link_config *config);
 /* one read frame of 1 to 256 words, sent once: LINK_OK and the words, or what failed */
 int link_read_frame(uint16_t addr, uint32_t *words, uint32_t n, int incr);
-/* any number of words as frames of at most 256, each sent up to LINK_READ_TRIES times:
+/* any number of words as frames of at most 256, each sent up to read_tries times:
    LINK_OK, or the failure of the frame that never passed (the words from it on are not set) */
 int link_read(uint16_t addr, uint32_t *words, uint32_t n, int incr);
 /* any number of words as frames of at most 256 words, each with its CRC-16; with a fixed

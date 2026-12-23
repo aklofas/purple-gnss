@@ -6,24 +6,23 @@
  * function itself, under the register layer.
  * At a clock the link cannot carry, ID and VERSION do not read and the program stops there.
  */
-#include "link.h"
+#include "board.h"
 
 #define TARGET FPGA_PLAYBACK_LEN   /* a read-write register nothing else in the program uses */
-#define RATED (OSPI_PRESCALER >= 2u)   /* CLK at or under the 25 MHz the slave is rated for */
 
 static uint32_t fails;
 
 static void line(const char *name, uint32_t got, uint32_t want)
 {
-    puts_(name);
-    putc_(' ');
-    puthex(got);
+    console_puts(name);
+    console_putc(' ');
+    console_hex(got);
     if (got == want) {
-        puts_(" ok\n");
+        console_puts(" ok\n");
     } else {
-        puts_(" FAIL, expected ");
-        puthex(want);
-        puts_("\n");
+        console_puts(" FAIL, expected ");
+        console_hex(want);
+        console_puts("\n");
         fails++;
     }
 }
@@ -31,10 +30,17 @@ static void line(const char *name, uint32_t got, uint32_t want)
 /* the two counter words against the values before the frame plus what the frame must add */
 static void counters(const char *what, uint32_t s1, uint32_t s2, uint32_t add1, uint32_t add2)
 {
-    puts_(what);
-    puts_("\n");
+    console_puts(what);
+    console_puts("\n");
     line("  LINK_STATUS ", link_status(), s1 + add1);
     line("  LINK_STATUS2", link_status2(), (s2 + add2) & 0xFFFFu);
+}
+
+/* one frame as its bytes, past the register layer, which sends no damaged frame */
+static void raw(const uint8_t head[5], uint8_t *data, uint32_t n_bytes, int write)
+{
+    board_transport.start(head, data, n_bytes, write);
+    (void)board_transport.finish(board_transport.ticks_per_ms);
 }
 
 static uint8_t lanes(void)
@@ -69,7 +75,7 @@ static void run(void)
     s1 = link_status(); s2 = link_status2();
     write_frame(head, data, 0xBAD00001u);
     head[4] ^= 0x01u;
-    ospi_xfer(head, data, 6, 1);
+    raw(head, data, 6, 1);
     line("TARGET after a write with a wrong check byte", link_read1(TARGET), 0x600D0001u);
     counters("a write with a wrong check byte: +1 rejected frame", s1, s2, 1, 0);
 
@@ -78,7 +84,7 @@ static void run(void)
     s1 = link_status(); s2 = link_status2();
     link_header(head, (uint8_t)(FPGA_CMD_SIGNATURE | lanes()), FPGA_ID, 1);
     head[4] ^= 0x80u;
-    ospi_xfer(head, data, 7, 0);
+    raw(head, data, 7, 0);
     line("closing byte of a read nobody answered is not a complement",
          (uint32_t)(data[6] != (uint8_t)~data[5]), 1);
     counters("a read with a wrong check byte: +1 rejected frame", s1, s2, 1, 0);
@@ -88,14 +94,14 @@ static void run(void)
     s1 = link_status(); s2 = link_status2();
     write_frame(head, data, 0xBAD00002u);
     data[5] ^= 0x01u;
-    ospi_xfer(head, data, 6, 1);
+    raw(head, data, 6, 1);
     line("TARGET after a write with a wrong CRC-16", link_read1(TARGET), 0x600D0001u);
     counters("a write with a wrong CRC-16: +1 in LINK_STATUS2", s1, s2, 0, 1);
 
     /* 4. a write cut short inside its CRC-16: the same */
     s1 = link_status(); s2 = link_status2();
     write_frame(head, data, 0xBAD00003u);
-    ospi_xfer(head, data, 5, 1);
+    raw(head, data, 5, 1);
     line("TARGET after a write cut short", link_read1(TARGET), 0x600D0001u);
     counters("a write cut short in its CRC-16: +1 in LINK_STATUS2", s1, s2, 0, 1);
 
@@ -106,7 +112,7 @@ static void run(void)
     head[1] = (uint8_t)(TARGET >> 8); head[2] = (uint8_t)TARGET;
     head[3] = 0xBAu; head[4] = 0xD0u;
     data[0] = 0x00u; data[1] = 0x04u;
-    ospi_xfer(head, data, 2, 1);
+    raw(head, data, 2, 1);
     line("TARGET after a write in the old format", link_read1(TARGET), 0x600D0001u);
     counters("a write in the old frame format: +1 rejected frame", s1, s2, 1, 0);
 
@@ -128,56 +134,55 @@ static void run(void)
         static uint32_t burst[8];
         int result = link_read_frame(FPGA_ID, burst, 8, 1);
         uint32_t after = link_status();
-        puts_("a read of eight words: ");
-        puts_(result == LINK_OK ? "passed" : result == LINK_BAD_CRC ? "failed on the CRC-16"
+        console_puts("a read of eight words: ");
+        console_puts(result == LINK_OK ? "passed" : result == LINK_BAD_CRC ? "failed on the CRC-16"
                                                                     : "failed on the closing byte");
-        puts_("\n  LINK_STATUS before ");
-        puthex(s1);
-        puts_(" after ");
-        puthex(after);
-        puts_("\n");
-        if (RATED) {
+        console_puts("\n  LINK_STATUS before ");
+        console_hex(s1);
+        console_puts(" after ");
+        console_hex(after);
+        console_puts("\n");
+        if (board_link_rated()) {
             line("  the read passed at a rated clock", (uint32_t)(result == LINK_OK), 1);
             line("  its first word, ID", result == LINK_OK ? burst[0] : 0, FPGA_ID_VALUE);
             line("  LINK_STATUS after it", after, s1);
         }
     }
     line("read frames that did not pass their check", link_read_failures(), 0);
-    puts_(fails ? "corrupt: FAIL\n" : "corrupt: PASS\n");
+    console_puts(fails ? "corrupt: FAIL\n" : "corrupt: PASS\n");
 }
 
 int main(void)
 {
-    uart_init();
-    led_init();
-    ospi_init();
-    link_init(ospi_xfer, LINK_QUAD);
-    link_banner("nucleo-evn-corrupt");
+    board_init();
+    link_init(&board_transport, board_frame(), LINK_QUAD, &LINK_CONFIG_DEFAULT);
+    board_banner("nucleo-evn-corrupt");
 
     uint32_t pass = 0;
     for (;;) {
         uint32_t id, version;
 
-        puts_("pass ");
-        puthex(pass++);
-        puts_("\n");
+        console_puts("pass ");
+        console_hex(pass++);
+        console_puts("\n");
         fails = 0;
-        link_init(ospi_xfer, LINK_QUAD);   /* the read failures count from here */
+        /* the read failures count from here */
+        link_init(&board_transport, board_frame(), LINK_QUAD, &LINK_CONFIG_DEFAULT);
         id = link_read1(FPGA_ID);
         version = link_read1(FPGA_VERSION);
-        puts_("ID ");
-        puthex(id);
-        puts_("\nVERSION ");
-        puthex(version);
-        puts_("\n");
+        console_puts("ID ");
+        console_hex(id);
+        console_puts("\nVERSION ");
+        console_hex(version);
+        console_puts("\n");
         if (id == FPGA_ID_VALUE && version == FPGA_VERSION_ALL) {
             run();
         } else {
-            puts_("corrupt: FAIL (ID or VERSION)\n");
+            console_puts("corrupt: FAIL (ID or VERSION)\n");
         }
-        puts_("end pass\n");
+        console_puts("end pass\n");
 
-        GPIOB->ODR ^= GPIO_ODR_OD0;
-        delay_ms(3000);
+        led_toggle();
+        board_delay_ms(3000);
     }
 }

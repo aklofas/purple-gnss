@@ -5,4 +5,4 @@ extend-exclude = ["third_party", "build"]
 extend-select = ["I", "FURB", "PLW"]
 
 [lint.isort]
-known-first-party = ["fpgamodel", "tb", "paths", "check", "check_l5", "console"]
+known-first-party = ["fpgamodel", "tb", "paths", "check", "check_l5", "console", "linklib"]
