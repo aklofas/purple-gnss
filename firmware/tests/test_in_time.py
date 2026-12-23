@@ -2,10 +2,10 @@
 puts it, and a commit placed to the tick."""
 
 import pytest
-from servicelib import Core, Service, allowed
 
 from fpgamodel import regmap as R
 from linklib import OK, Link, Step, status_words
+from servicelib import Core, Service, allowed
 
 K = 3
 FT = 100  # the ticks a frame takes

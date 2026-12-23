@@ -3,10 +3,9 @@ and where a request's frames go."""
 
 from ctypes import byref
 
-from servicelib import BURST, Core, Service, allowed
-
 from fpgamodel import regmap as R
 from linklib import BAD_CLOSE, BAD_CRC, MOVED, OK, SESSION_OVER, Link, Step, slot_cfg, status_words
+from servicelib import BURST, Core, Service, allowed
 
 SLOTS = (2, 5, 7)
 FT = 100
