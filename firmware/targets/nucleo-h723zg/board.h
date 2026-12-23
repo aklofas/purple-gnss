@@ -20,9 +20,10 @@ void console_putc(char c);
 void console_puts(const char *s);   /* a line feed goes out as the console's line end */
 void console_hex(uint32_t v);       /* 0x and eight digits */
 /* For a program that must not wait for the console: after console_defer(1) text is set
-   aside, and each console_drain sends as much of it as the port takes at once. */
+   aside, and each console_drain sends as much of it as the port takes at once; 1 while
+   text is left. One writer at a time. */
 void console_defer(int on);
-void console_drain(void);
+int console_drain(void);
 
 void board_delay_ms(uint32_t ms);
 void led_toggle(void);
@@ -49,6 +50,10 @@ link_ticks board_now(void);
 int board_irq_level(void);
 int board_irq_capture(link_ticks *t);
 void board_irq_wait(link_ticks timeout);
+/* For a program that sleeps until the line rises: each rise is an interrupt that keeps
+   the instant for board_irq_capture and then calls the function, at an urgency from
+   which a kernel may be called. NULL ends it. */
+void board_irq_notify(void (*rise_from_isr)(void));
 
 /* Start the edges on the FPGA's event input, one every so many ticks of the transport's
    clock: that number, or 0 on a board without them. */

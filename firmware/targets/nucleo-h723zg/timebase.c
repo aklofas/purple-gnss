@@ -3,6 +3,7 @@
 
 static volatile link_ticks captured_;
 static volatile int have_, by_irq_;
+static void (*rise_)(void);
 
 void timebase_init(void)
 {
@@ -52,22 +53,19 @@ int timebase_capture(link_ticks *t)
     return 1;
 }
 
-void timebase_capture_irq(int on)
+void timebase_capture_irq(void (*rise_from_isr)(void))
 {
     TIM2->DIER &= ~TIM_DIER_CC1IE;
-    by_irq_ = on;
+    rise_ = rise_from_isr;
+    by_irq_ = rise_from_isr != 0;
     have_ = 0;
-    if (on) {
+    if (by_irq_) {
         NVIC_SetPriority(TIM2_IRQn, TIMEBASE_CAPTURE_PRIORITY);
         NVIC_EnableIRQ(TIM2_IRQn);
         TIM2->DIER |= TIM_DIER_CC1IE;
     } else {
         NVIC_DisableIRQ(TIM2_IRQn);
     }
-}
-
-__attribute__((weak)) void timebase_rise_from_isr(void)
-{
 }
 
 void TIM2_IRQHandler(void);
@@ -77,7 +75,7 @@ void TIM2_IRQHandler(void)
     if (TIM2->SR & TIM_SR_CC1IF) {
         captured_ = TIM2->CCR1;
         have_ = 1;
-        timebase_rise_from_isr();
+        rise_();
     }
 }
 

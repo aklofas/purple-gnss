@@ -29,12 +29,9 @@ link_ticks timebase_now(void);
 int timebase_capture(link_ticks *t);
 /* 1 while the dump line is high. */
 int timebase_irq_level(void);
-/* With `on`, a capture raises TIM2's interrupt, whose handler keeps the instant for
-   timebase_capture and calls timebase_rise_from_isr. */
-void timebase_capture_irq(int on);
-/* Called by the capture's handler. The default does nothing; a program that sleeps until
-   the line rises supplies its own. */
-void timebase_rise_from_isr(void);
+/* With a function, a capture raises TIM2's interrupt, whose handler keeps the instant for
+   timebase_capture and then calls the function; with NULL the capture is polled again. */
+void timebase_capture_irq(void (*rise_from_isr)(void));
 
 /* Start or stop the event output: a rising edge every TIMEBASE_EDGE_TICKS. */
 void timebase_event_edges(int on);

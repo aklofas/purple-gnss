@@ -67,6 +67,7 @@ def test_a_program_builds_against_another_checkout(tmp_path):
     assert run.returncode == 0, run.stdout + run.stderr
     paths = printed_paths(run.stdout)
     assert all(paths[variable] == tmp_path / name for name, variable in VARIABLES.items())
-    # nothing of the build came from the tree's own checkouts
+    # every tree is in the build, and nothing of it came from the tree's own checkouts
     deps = "".join(p.read_text() for p in (tmp_path / "build").rglob("*.d"))
-    assert "third_party" not in deps and str(tmp_path) in deps
+    assert "third_party/" not in deps
+    assert all(f"{tmp_path / name}/" in deps for name in VARIABLES)

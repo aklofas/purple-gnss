@@ -161,6 +161,11 @@ int board_irq_capture(link_ticks *t)
     return timebase_capture(t);
 }
 
+void board_irq_notify(void (*rise_from_isr)(void))
+{
+    timebase_capture_irq(rise_from_isr);
+}
+
 void board_irq_wait(link_ticks timeout)
 {
     const link_ticks began = timebase_now();
@@ -177,9 +182,9 @@ uint32_t board_event_edges(void)
 
 /* ---- console ---- */
 
-/* Text set aside by console_defer: a second's report of the service program several times
-   over. */
-#define KEPT 4096u
+/* Text set aside by console_defer: a second's report of the service program on ten slots
+   with its measurement sets, twice over. */
+#define KEPT 16384u
 static char kept_[KEPT];
 static uint32_t kept_in_, kept_out_;
 static int defer_;
@@ -201,11 +206,12 @@ static void console_init(uint32_t hz)
     USART3->CR1 |= USART_CR1_UE;
 }
 
-void console_drain(void)
+int console_drain(void)
 {
     while (kept_out_ != kept_in_ && (USART3->ISR & USART_ISR_TXE_TXFNF)) {
         USART3->TDR = (uint8_t)kept_[kept_out_++ % KEPT];
     }
+    return kept_out_ != kept_in_;
 }
 
 void console_defer(int on)
@@ -314,6 +320,7 @@ void board_init(void)
             }
         }
     }
+    SystemCoreClock = CORE_HZ;      /* a kernel's tick is counted from it */
     console_init(APB_HZ);
     timebase_init();
     ospi_init(LINK_QUAD);

@@ -1,0 +1,192 @@
+/*
+ * The service program under FreeRTOS: three tasks, every object static.
+ *
+ *   link     (4)  the link's only owner. It opens the session and runs the pass, and
+ *                 sleeps until the dump line rises, a request is handed over or the
+ *                 service's check period, a tick, has passed.
+ *   traffic  (2)  asks the service program for the traffic beside the dumps and hands
+ *                 each request to the link task through a queue.
+ *   report   (1)  prints each second's lines and sends the console's text as the port
+ *                 takes it.
+ *
+ * A task is woken for its work through notification entry 0; entry 1 is kept for the end
+ * of a transfer.
+ */
+#include "FreeRTOS.h"
+#include "queue.h"
+#include "task.h"
+
+#include "board.h"
+#include "service.h"
+
+#define OPTIONS " KERNEL 0x00000001"
+#define WORK 0u                 /* the notification entry */
+#define QUEUED 8u               /* requests the queue holds */
+#define TRAFFIC_POLL_MS 10u     /* between two looks for traffic when none is due */
+
+static StaticTask_t link_tcb_, traffic_tcb_, report_tcb_;
+static StackType_t link_stack_[1024], traffic_stack_[256], report_stack_[512];
+static TaskHandle_t link_task_, traffic_task_, report_task_;
+static StaticQueue_t queue_cb_;
+static uint8_t queue_store_[QUEUED * sizeof(struct link_request *)];
+static QueueHandle_t queue_;
+static uint32_t edge_ticks_;
+/* since the task now running was switched in; what the link task ran, and what the three
+   tasks ran, since the last second */
+static link_ticks since_, link_ran_, busy_ran_;
+
+/* The kernel has stopped: its tick timer is the delay's now. */
+static void stop(const char *what, const char *name)
+{
+    taskDISABLE_INTERRUPTS();
+    console_defer(0);
+    for (;;) {
+        console_puts("KERNEL_FAILED ");
+        console_puts(what);
+        console_puts(name);
+        console_puts("\n");
+        led_toggle();
+        board_delay_ms(1000);
+    }
+}
+
+void kernel_assert_failed(void)
+{
+    stop("assert", "");
+}
+
+void vApplicationStackOverflowHook(TaskHandle_t task, char *name)
+{
+    (void)task;
+    stop("stack ", name);
+}
+
+/* Called by the kernel where a task is switched out. An interrupt's time goes to the task
+   it interrupted. */
+void kernel_switched_out(void *task)
+{
+    const link_ticks t = board_now();
+    const link_ticks ran = t - since_;
+
+    since_ = t;
+    if (task == link_task_) {
+        link_ran_ += ran;
+    }
+    if (task == link_task_ || task == traffic_task_ || task == report_task_) {
+        busy_ran_ += ran;
+    }
+}
+
+/* The second's shares, from the link task. */
+static void shares(void)
+{
+    link_ticks ran, link, busy;
+
+    taskENTER_CRITICAL();
+    ran = board_now() - since_;
+    since_ += ran;
+    link = link_ran_ + ran;
+    busy = busy_ran_ + ran;
+    link_ran_ = busy_ran_ = 0;
+    taskEXIT_CRITICAL();
+    service_shares(link, busy);
+}
+
+static void rise_from_isr(void)
+{
+    BaseType_t woken = pdFALSE;
+
+    vTaskNotifyGiveIndexedFromISR(link_task_, WORK, &woken);
+    portYIELD_FROM_ISR(woken);
+}
+
+/* the pass's two calls for the traffic, in the link task */
+static struct link_request *take(void)
+{
+    struct link_request *r = 0;
+
+    (void)xQueueReceive(queue_, &r, 0);
+    return r;
+}
+
+static void done(void)
+{
+    (void)xTaskNotifyGiveIndexed(traffic_task_, WORK);
+}
+
+static void link_fn(void *arg)
+{
+    (void)arg;
+    service_traffic_from(take, done);
+    board_irq_notify(rise_from_isr);
+    for (;;) {
+        struct link_session session;
+        int status;
+
+        board_options(SERVICE_PROGRAM, OPTIONS);
+        status = link_open(&session);
+        if (status != LINK_OK) {
+            console_puts("OPEN_FAILED ");
+            console_hex((uint32_t)status);
+            console_puts("\n");
+        } else if (service_setup(&session, board_irq_level, board_irq_capture, edge_ticks_) == 0) {
+            (void)xTaskNotifyGiveIndexed(report_task_, WORK);
+            while (!service_done() && status != LINK_SESSION_OVER) {
+                if (!board_irq_level()) {
+                    (void)ulTaskNotifyTakeIndexed(WORK, pdTRUE, 1);
+                }
+                status = service_pass();
+                if (service_second()) {
+                    shares();
+                    (void)xTaskNotifyGiveIndexed(report_task_, WORK);
+                }
+            }
+        }
+        (void)xTaskNotifyGiveIndexed(report_task_, WORK);   /* this task's own lines */
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+}
+
+static void traffic_fn(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        struct link_request *r = service_traffic_next();
+
+        if (!r) {
+            vTaskDelay(pdMS_TO_TICKS(TRAFFIC_POLL_MS));
+            continue;
+        }
+        (void)xQueueSend(queue_, &r, portMAX_DELAY);
+        (void)xTaskNotifyGiveIndexed(link_task_, WORK);
+        (void)ulTaskNotifyTakeIndexed(WORK, pdTRUE, portMAX_DELAY);     /* until it is done */
+    }
+}
+
+static void report_fn(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        /* The port takes sixteen characters at once and sends eleven in a tick: while
+           text is left, a tick's sleep; else until there are lines. */
+        (void)ulTaskNotifyTakeIndexed(WORK, pdTRUE, console_drain() ? 1 : portMAX_DELAY);
+        service_print();
+    }
+}
+
+int main(void)
+{
+    board_init();
+    link_init(&board_transport, board_frame(), LINK_QUAD, &LINK_CONFIG_DEFAULT);
+    board_banner(SERVICE_PROGRAM, OPTIONS);
+    edge_ticks_ = board_event_edges();
+    console_defer(1);
+
+    queue_ = xQueueCreateStatic(QUEUED, sizeof(struct link_request *), queue_store_, &queue_cb_);
+    link_task_ = xTaskCreateStatic(link_fn, "link", 1024, 0, 4, link_stack_, &link_tcb_);
+    traffic_task_ = xTaskCreateStatic(traffic_fn, "traffic", 256, 0, 2, traffic_stack_, &traffic_tcb_);
+    report_task_ = xTaskCreateStatic(report_fn, "report", 512, 0, 1, report_stack_, &report_tcb_);
+    vTaskStartScheduler();
+    for (;;) {
+    }
+}

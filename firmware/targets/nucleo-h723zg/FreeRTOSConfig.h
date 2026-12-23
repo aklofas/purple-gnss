@@ -6,6 +6,7 @@
 
 extern uint32_t SystemCoreClock;
 void kernel_assert_failed(void);
+void kernel_switched_out(void *task);
 
 #define configUSE_PREEMPTION 1
 #define configCPU_CLOCK_HZ SystemCoreClock
@@ -36,8 +37,12 @@ void kernel_assert_failed(void);
 #define configKERNEL_INTERRUPT_PRIORITY (15 << (8 - configPRIO_BITS))
 #define configMAX_SYSCALL_INTERRUPT_PRIORITY (5 << (8 - configPRIO_BITS))
 
+/* With vTaskSuspend a wait without a limit is one. */
 #define INCLUDE_vTaskDelay 1
-#define INCLUDE_xTaskGetCurrentTaskHandle 1
+#define INCLUDE_vTaskSuspend 1
+
+/* The program keeps each task's processor time: told where a task is switched out. */
+#define traceTASK_SWITCHED_OUT() kernel_switched_out(pxCurrentTCB)
 
 /* The port's three handlers under the names of the device's vector table. */
 #define vPortSVCHandler SVC_Handler

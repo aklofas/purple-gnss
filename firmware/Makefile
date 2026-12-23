@@ -39,11 +39,14 @@ CLOCK ?= hsi
 ifeq ($(filter hsi pll,$(CLOCK)),)
 $(error CLOCK is hsi or pll, not '$(CLOCK)')
 endif
-# The service program: KERNEL 0 is one loop without a kernel; PERIOD_SAMPLES is the code
-# period of its slots in samples; a run lasts SECONDS; SET_READ=1 reads a measurement set
-# at each strobe and BULK=1 writes a playback memory beside the service; STANDIN=0 leaves
-# out the stand-in for a loop's arithmetic.
+# The service program: KERNEL 0 is one loop without a kernel, KERNEL 1 three tasks under
+# FreeRTOS; PERIOD_SAMPLES is the code period of its slots in samples; a run lasts SECONDS;
+# SET_READ=1 reads a measurement set at each strobe and BULK=1 writes a playback memory
+# beside the service; STANDIN=0 leaves out the stand-in for a loop's arithmetic.
 KERNEL ?= 0
+ifeq ($(filter 0 1,$(KERNEL)),)
+$(error KERNEL is 0 or 1, not '$(KERNEL)')
+endif
 PERIOD_SAMPLES ?= 37500
 SECONDS ?= 60
 SET_READ ?= 0
@@ -106,12 +109,15 @@ $(call objects,$(1)): $(1) $(BUILD)/options | paths
 endef
 BOARD_SOURCES = $(TARGET)/board.c $(TARGET)/ospi.c $(TARGET)/timebase.c $(TARGET)/report.c \
                 $(wildcard link/*.c)
-SERVICE_SOURCES = $(TARGET)/service.c $(TARGET)/service_bare.c
+SERVICE_SHELL_0 = $(TARGET)/service_bare.c
+SERVICE_SHELL_1 = $(TARGET)/service_rtos.c $(KERNEL_SOURCES)
+service_sources = $(TARGET)/service.c $(SERVICE_SHELL_$(1)) $(BOARD_SOURCES) $(DEVICE_SOURCES)
 $(foreach source,$(DEVICE_SOURCES) $(BOARD_SOURCES),$(eval $(call compile,$(source),)))
 $(foreach program,id playback corrupt,$(eval $(call compile,$(TARGET)/$(program).c,)))
 $(eval $(call compile,$(TARGET)/playback_l5.c,'-DPILOT_DATA_H="data_$(PILOT).h"'))
-$(foreach source,$(SERVICE_SOURCES),$(eval $(call compile,$(source),$$(SERVICE_CFLAGS))))
-$(foreach source,$(KERNEL_SOURCES) $(TARGET)/kernel_check.c,$(eval $(call compile,$(source),$$(KERNEL_CFLAGS))))
+$(foreach source,$(TARGET)/service.c $(TARGET)/service_bare.c,$(eval $(call compile,$(source),$$(SERVICE_CFLAGS))))
+$(eval $(call compile,$(TARGET)/service_rtos.c,$$(SERVICE_CFLAGS) $$(KERNEL_CFLAGS)))
+$(foreach source,$(KERNEL_SOURCES),$(eval $(call compile,$(source),$$(KERNEL_CFLAGS))))
 
 # link(program, sources): the rule for one program.
 define link
@@ -119,9 +125,10 @@ $(BUILD)/$(1).elf: $(call objects,$(2)) $(TARGET)/h723zg.ld
 	$$(CC) $(call objects,$(2)) $$(LDFLAGS) -Wl,-Map=$(BUILD)/$(1).map -lm -o $$@
 	$$(SIZE) $$@
 endef
-$(eval $(call link,kernel_check,$(TARGET)/kernel_check.c $(KERNEL_SOURCES) $(DEVICE_SOURCES)))
 $(foreach program,$(PROGRAMS),$(eval $(call link,$(program),$(TARGET)/$(program).c $(BOARD_SOURCES) $(DEVICE_SOURCES))))
-$(eval $(call link,service,$(SERVICE_SOURCES) $(BOARD_SOURCES) $(DEVICE_SOURCES)))
+$(eval $(call link,service,$(call service_sources,$(KERNEL))))
+# the service under the kernel, whatever KERNEL says: every third-party tree is in it
+$(eval $(call link,third_party_check,$(call service_sources,1)))
 
 # The playback programs are built with the samples they play and the words they load: a
 # header is made again when its generator, the model or the recordings' directory changes.
@@ -170,7 +177,7 @@ flash-%:
 	$(FLASH_TOOL) -c port=SWD -w $< -v -rst
 
 # The three third-party trees compile and link together under the firmware's own flags.
-third-party-check: $(BUILD)/kernel_check.elf
+third-party-check: $(BUILD)/third_party_check.elf
 
 clean:
 	rm -rf $(BUILD)
