@@ -1,6 +1,7 @@
 /*
  * The service program without a kernel: one loop that runs the pass without pause, so
- * DUMP_PENDING is read as often as the link allows.
+ * DUMP_PENDING is read as often as the link allows. The console's text is set aside and
+ * sent between passes, as much as the port takes at once.
  *
  * Built with SERVICE_IRQ=1 the loop sleeps on the dump line instead, as a kernel's link
  * task does, and the line's captured rises are the pass's evidence: the form the host
@@ -15,25 +16,32 @@
 #ifndef SERVICE_CHECK_US
 #define SERVICE_CHECK_US 1000u
 #endif
+#define OPTIONS " KERNEL 0x00000000"
 
 int main(void)
 {
+    uint32_t edge_ticks = 0;
+
     board_init();
     link_init(&board_transport, board_frame(), LINK_QUAD, &LINK_CONFIG_DEFAULT);
-    board_banner(SERVICE_PROGRAM);
+    board_banner(SERVICE_PROGRAM, OPTIONS);
+#ifndef SERVICE_RATIO_Q32
+    edge_ticks = board_event_edges();
+#endif
 
     for (;;) {
         struct link_session session;
         int status;
 
-        board_options(SERVICE_PROGRAM);
+        console_defer(1);
+        board_options(SERVICE_PROGRAM, OPTIONS);
         status = link_open(&session);
         if (status != LINK_OK) {
             console_puts("OPEN_FAILED ");
             console_hex((uint32_t)status);
             console_puts("\n");
         } else if (service_setup(&session, SERVICE_IRQ ? board_irq_level : 0,
-                                 SERVICE_IRQ ? board_irq_capture : 0) == 0) {
+                                 SERVICE_IRQ ? board_irq_capture : 0, edge_ticks) == 0) {
 #ifdef SERVICE_RATIO_Q32
             service_ratio(SERVICE_RATIO_Q32);   /* a board whose two clocks are one */
 #endif
@@ -46,8 +54,10 @@ int main(void)
                 if (service_second()) {
                     service_print();
                 }
+                console_drain();
             }
         }
+        console_defer(0);       /* what is left goes out before the pause */
         board_delay_ms(1000);
     }
 }

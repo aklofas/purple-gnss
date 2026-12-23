@@ -1,13 +1,21 @@
 /*
- * The NUCLEO-H723ZG as the programs see it. The microcontroller stays on the 64 MHz HSI it
- * boots with, every bus and timer clock at that rate. Console on USART3 (PD8 TX, PD9 RX),
- * the ST-LINK's virtual COM port, 115200 8N1; LD1 (green) on PB0; time from TIM2.
+ * The NUCLEO-H723ZG as the programs see it. Console on USART3 (PD8 TX, PD9 RX), the
+ * ST-LINK's virtual COM port, 115200 8N1; LD1 (green) on PB0; time from the timer base.
+ *
+ * Two clock trees, by BOARD_CLOCK_PLL. 0: the microcontroller stays on the 64 MHz HSI it
+ * boots with, every bus and timer clock at that rate, the caches off. 1: PLL1 makes
+ * 520 MHz for the core from the HSI (64 MHz / 32 x 260), the highest rate that needs no
+ * option byte, at the regulator's scale 0; the buses run at 260 MHz (AHB) and 130 MHz
+ * (APB, so the timers count 260 MHz), the flash with three wait states, both caches on;
+ * PLL2 makes 200 MHz for the OCTOSPI (64 MHz / 32 x 200 / 2), which divides to 25 MHz.
  */
 #include "stm32h7xx.h"
 #include "board.h"
 #include "ospi.h"
+#include "timebase.h"
 
-#define CLOCK_HZ 64000000u
+#define CORE_HZ (BOARD_CLOCK_PLL ? 520000000u : 64000000u)
+#define APB_HZ (BOARD_CLOCK_PLL ? 130000000u : 64000000u)
 
 static uint8_t frame_[LINK_FRAME_BYTES];
 
@@ -15,7 +23,7 @@ const struct link_transport board_transport = {
     .start = ospi_start,
     .finish = ospi_finish,
     .now = board_now,
-    .ticks_per_ms = CLOCK_HZ / 1000u,
+    .ticks_per_ms = TIMEBASE_HZ / 1000u,
 };
 
 uint8_t *board_frame(void)
@@ -28,26 +36,110 @@ int board_link_rated(void)
     return OSPI_KERNEL_MHZ <= 25u * (OSPI_PRESCALER + 1u);
 }
 
-/* ---- time: TIM2, 32 bits, free-running at the timer clock ---- */
+/* ---- clocks ---- */
 
-static void time_init(void)
+#if BOARD_CLOCK_PLL
+#define READINGS 4000000u   /* of a status bit: tens of milliseconds on the HSI and above */
+
+/* 1 once the register's masked bits read `want`, 0 when they never did. */
+static int reached(const volatile uint32_t *reg, uint32_t mask, uint32_t want)
 {
-    RCC->APB1LENR |= RCC_APB1LENR_TIM2EN;
-    (void)RCC->APB1LENR;
-    TIM2->PSC = 0;
-    TIM2->ARR = 0xFFFFFFFFu;
-    TIM2->EGR = TIM_EGR_UG;
-    TIM2->CR1 = TIM_CR1_CEN;
+    for (uint32_t i = 0; i < READINGS; i++) {
+        if ((*reg & mask) == want) {
+            return 1;
+        }
+    }
+    return 0;
 }
+
+/* 0, or the number of the step that did not come about: the clocks are then as that step
+   found them, the HSI unless the last one failed. */
+static int clock_init(void)
+{
+    const uint32_t flash = FLASH_ACR_LATENCY_3WS | FLASH_ACR_WRHIGHFREQ_0 | FLASH_ACR_WRHIGHFREQ_1;
+
+    /* The regulator's scale 0 before the frequency rises: its output must be in use and
+       ready (the supply itself is chosen by the device's start code). */
+    PWR->D3CR &= ~PWR_D3CR_VOS;
+    if (!reached(&PWR->D3CR, PWR_D3CR_VOSRDY, PWR_D3CR_VOSRDY)
+        || !reached(&PWR->CSR1, PWR_CSR1_ACTVOS | PWR_CSR1_ACTVOSRDY, PWR_CSR1_ACTVOSRDY)) {
+        return 1;
+    }
+
+    /* Both PLLs from the HSI, 2 MHz at their inputs, wide-range oscillators: 520 MHz
+       undivided on PLL1's P output, 400 MHz halved on PLL2's R output. */
+    RCC->CR &= ~(RCC_CR_PLL1ON | RCC_CR_PLL2ON);
+    if (!reached(&RCC->CR, RCC_CR_PLL1RDY | RCC_CR_PLL2RDY, 0)) {
+        return 2;
+    }
+    RCC->PLLCKSELR = (RCC->PLLCKSELR & ~(RCC_PLLCKSELR_PLLSRC | RCC_PLLCKSELR_DIVM1 | RCC_PLLCKSELR_DIVM2))
+                   | (32u << RCC_PLLCKSELR_DIVM1_Pos) | (32u << RCC_PLLCKSELR_DIVM2_Pos);
+    RCC->PLLCFGR = (RCC->PLLCFGR
+                    & ~(RCC_PLLCFGR_PLL1RGE | RCC_PLLCFGR_PLL1VCOSEL | RCC_PLLCFGR_PLL1FRACEN
+                        | RCC_PLLCFGR_PLL2RGE | RCC_PLLCFGR_PLL2VCOSEL | RCC_PLLCFGR_PLL2FRACEN
+                        | RCC_PLLCFGR_DIVQ1EN | RCC_PLLCFGR_DIVR1EN
+                        | RCC_PLLCFGR_DIVP2EN | RCC_PLLCFGR_DIVQ2EN))
+                 | RCC_PLLCFGR_PLL1RGE_1 | RCC_PLLCFGR_PLL2RGE_1
+                 | RCC_PLLCFGR_DIVP1EN | RCC_PLLCFGR_DIVR2EN;
+    RCC->PLL1DIVR = (259u << RCC_PLL1DIVR_N1_Pos) | (0u << RCC_PLL1DIVR_P1_Pos)
+                  | (1u << RCC_PLL1DIVR_Q1_Pos) | (1u << RCC_PLL1DIVR_R1_Pos);
+    RCC->PLL2DIVR = (199u << RCC_PLL2DIVR_N2_Pos) | (1u << RCC_PLL2DIVR_P2_Pos)
+                  | (1u << RCC_PLL2DIVR_Q2_Pos) | (1u << RCC_PLL2DIVR_R2_Pos);
+    RCC->CR |= RCC_CR_PLL1ON | RCC_CR_PLL2ON;
+    if (!reached(&RCC->CR, RCC_CR_PLL1RDY | RCC_CR_PLL2RDY, RCC_CR_PLL1RDY | RCC_CR_PLL2RDY)) {
+        return 3;
+    }
+
+    /* The flash's wait states for a 260 MHz bus at scale 0, read back, and the buses'
+       dividers, before the switch: the core's clock undivided, AHB and every APB halved. */
+    FLASH->ACR = (FLASH->ACR & ~(FLASH_ACR_LATENCY | FLASH_ACR_WRHIGHFREQ)) | flash;
+    if (!reached(&FLASH->ACR, FLASH_ACR_LATENCY | FLASH_ACR_WRHIGHFREQ, flash)) {
+        return 4;
+    }
+    RCC->D1CFGR = (RCC->D1CFGR & ~(RCC_D1CFGR_D1CPRE | RCC_D1CFGR_HPRE | RCC_D1CFGR_D1PPRE))
+                | RCC_D1CFGR_HPRE_DIV2 | RCC_D1CFGR_D1PPRE_DIV2;
+    RCC->D2CFGR = (RCC->D2CFGR & ~(RCC_D2CFGR_D2PPRE1 | RCC_D2CFGR_D2PPRE2))
+                | RCC_D2CFGR_D2PPRE1_DIV2 | RCC_D2CFGR_D2PPRE2_DIV2;
+    RCC->D3CFGR = (RCC->D3CFGR & ~RCC_D3CFGR_D3PPRE) | RCC_D3CFGR_D3PPRE_DIV2;
+    RCC->CFGR = (RCC->CFGR & ~RCC_CFGR_SW) | RCC_CFGR_SW_PLL1;
+    if (!reached(&RCC->CFGR, RCC_CFGR_SWS, RCC_CFGR_SWS_PLL1)) {
+        return 5;
+    }
+
+    /* The caches, and with them a region that forbids the addresses of external memory,
+       0x60000000 to 0xDFFFFFFF, where nothing answers: the core may read ahead of a branch
+       it has guessed, and a read there would wait on a memory controller that is off. The
+       region covers the whole map with the eighths that hold flash, RAM, peripherals and
+       the core's own registers left to the default map. */
+    MPU->CTRL = 0;
+    MPU->RNR = 0;
+    MPU->RBAR = 0;
+    MPU->RASR = MPU_RASR_XN_Msk | (0x87u << MPU_RASR_SRD_Pos) | (31u << MPU_RASR_SIZE_Pos)
+              | MPU_RASR_ENABLE_Msk;
+    MPU->CTRL = MPU_CTRL_PRIVDEFENA_Msk | MPU_CTRL_ENABLE_Msk;
+    __DSB();
+    __ISB();
+    SCB_EnableICache();
+    SCB_EnableDCache();
+    return 0;
+}
+#else
+static int clock_init(void)
+{
+    return 0;
+}
+#endif
+
+/* ---- time ---- */
 
 link_ticks board_now(void)
 {
-    return TIM2->CNT;
+    return timebase_now();
 }
 
 void board_delay_ms(uint32_t ms)
 {
-    SysTick->LOAD = CLOCK_HZ / 1000u - 1u;
+    SysTick->LOAD = CORE_HZ / 1000u - 1u;
     SysTick->VAL = 0;
     SysTick->CTRL = SysTick_CTRL_CLKSOURCE_Msk | SysTick_CTRL_ENABLE_Msk;
     while (ms--) {
@@ -57,9 +149,43 @@ void board_delay_ms(uint32_t ms)
     SysTick->CTRL = 0;
 }
 
+/* ---- the dump line and the event output ---- */
+
+int board_irq_level(void)
+{
+    return timebase_irq_level();
+}
+
+int board_irq_capture(link_ticks *t)
+{
+    return timebase_capture(t);
+}
+
+void board_irq_wait(link_ticks timeout)
+{
+    const link_ticks began = timebase_now();
+
+    while (!timebase_irq_level() && (link_ticks)(timebase_now() - began) < timeout) {
+    }
+}
+
+uint32_t board_event_edges(void)
+{
+    timebase_event_edges(1);
+    return TIMEBASE_EDGE_TICKS;
+}
+
 /* ---- console ---- */
 
-static void console_init(void)
+/* Text set aside by console_defer: a second's report of the service program several times
+   over. */
+#define KEPT 4096u
+static char kept_[KEPT];
+static uint32_t kept_in_, kept_out_;
+static int defer_;
+
+/* `hz` is the port's clock, pclk1: the tree's, or the HSI's when the PLL did not start. */
+static void console_init(uint32_t hz)
 {
     RCC->AHB4ENR |= RCC_AHB4ENR_GPIODEN;
     RCC->APB1LENR |= RCC_APB1LENR_USART3EN;
@@ -68,12 +194,38 @@ static void console_init(void)
                  | GPIO_MODER_MODE8_1 | GPIO_MODER_MODE9_1;
     GPIOD->AFR[1] = (GPIOD->AFR[1] & ~(GPIO_AFRH_AFSEL8 | GPIO_AFRH_AFSEL9))
                   | (7u << GPIO_AFRH_AFSEL8_Pos) | (7u << GPIO_AFRH_AFSEL9_Pos);
-    USART3->BRR = (CLOCK_HZ + 57600u) / 115200u;   /* kernel clock pclk1 */
-    USART3->CR1 = USART_CR1_TE | USART_CR1_RE | USART_CR1_UE;
+    USART3->BRR = (hz + 57600u) / 115200u;
+    /* with the port's FIFO, so that one drain takes several characters; the FIFO is
+       chosen while the port is off */
+    USART3->CR1 = USART_CR1_FIFOEN | USART_CR1_TE | USART_CR1_RE;
+    USART3->CR1 |= USART_CR1_UE;
+}
+
+void console_drain(void)
+{
+    while (kept_out_ != kept_in_ && (USART3->ISR & USART_ISR_TXE_TXFNF)) {
+        USART3->TDR = (uint8_t)kept_[kept_out_++ % KEPT];
+    }
+}
+
+void console_defer(int on)
+{
+    while (kept_out_ != kept_in_) {
+        console_drain();
+    }
+    defer_ = on;
 }
 
 void console_putc(char c)
 {
+    if (defer_) {
+        /* nothing is dropped: with no room left, the port is waited for */
+        while (kept_in_ - kept_out_ == KEPT) {
+            console_drain();
+        }
+        kept_[kept_in_++ % KEPT] = c;
+        return;
+    }
     while (!(USART3->ISR & USART_ISR_TXE_TXFNF)) {
     }
     USART3->TDR = (uint8_t)c;
@@ -98,33 +250,36 @@ void console_hex(uint32_t v)
     }
 }
 
-void board_options(const char *program)
+void board_options(const char *program, const char *more)
 {
-    static const struct { const char *name; uint32_t value; } options[5] = {
+    static const struct { const char *name; uint32_t value; } options[7] = {
         {" QUAD ", LINK_QUAD}, {" PRESCALER ", OSPI_PRESCALER}, {" SSHIFT ", OSPI_SSHIFT},
         {" IOSPEED ", LINK_IO_SPEED}, {" HEADER_ALT ", OSPI_HEADER_ALT},
+        {" CLOCK ", BOARD_CLOCK_PLL}, {" MOVER ", OSPI_MOVER_DMA},
     };
 
     console_puts("OPTIONS ");
     console_puts(program);
-    for (uint32_t i = 0; i < 5u; i++) {
+    for (uint32_t i = 0; i < 7u; i++) {
         console_puts(options[i].name);
         console_hex(options[i].value);
     }
+    console_puts(more);
     console_puts("\n");
 }
 
-void board_banner(const char *program)
+void board_banner(const char *program, const char *more)
 {
     console_puts("\n");
     console_puts(program);
-    console_puts(LINK_QUAD ? ": OCTOSPI1 four data lanes, CLK 64 MHz / "
-                           : ": OCTOSPI1 single line, CLK 64 MHz / ");
+    console_puts(LINK_QUAD ? ": OCTOSPI1 four data lanes, CLK " OSPI_KERNEL_TEXT " MHz / "
+                           : ": OCTOSPI1 single line, CLK " OSPI_KERNEL_TEXT " MHz / ");
     console_hex(OSPI_PRESCALER + 1u);
     console_puts(OSPI_SSHIFT ? ", sample shift on" : "");
+    console_puts(BOARD_CLOCK_PLL ? ", core 520 MHz" : "");
     console_puts(OSPI_HEADER_ALT ? ", count and check byte as alternate bytes\n"
                                  : ", count and check byte in the address\n");
-    board_options(program);
+    board_options(program, more);
 }
 
 /* ---- LD1 ---- */
@@ -143,8 +298,23 @@ void led_toggle(void)
 
 void board_init(void)
 {
-    console_init();
+    const int failed = clock_init();
+
     led_init();
-    time_init();
+    if (failed) {
+        /* Say so, at the HSI's rate when that is the clock still in use, and stop: a
+           program's times and its link clock would not be the ones it names. */
+        console_init(failed == 5 ? APB_HZ : 64000000u);
+        for (;;) {
+            console_puts("CLOCK_FAILED ");
+            console_hex((uint32_t)failed);
+            console_puts("\n");
+            led_toggle();
+            for (volatile uint32_t i = 0; i < 20000000u; i++) {
+            }
+        }
+    }
+    console_init(APB_HZ);
+    timebase_init();
     ospi_init(LINK_QUAD);
 }

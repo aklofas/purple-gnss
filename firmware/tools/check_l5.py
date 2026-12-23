@@ -2,7 +2,7 @@
 build/expected_l5.json, or build/expected_e5a.json with --signal e5a (the two-band playback
 program, playback_l5.c, register map 0x0500).
 
-    check_l5.py --channels N --build-id HEX --options QUAD PRESCALER SSHIFT IOSPEED HEADER_ALT
+    check_l5.py --channels N --build-id HEX --options QUAD PRESCALER SSHIFT IOSPEED HEADER_ALT CLOCK MOVER
 
 Exit status 0 when the pass came from the program, build and pilot signal the row asks for,
 the image is the one asked for, both runs of the pass put the two signals on the slots the

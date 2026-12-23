@@ -32,7 +32,7 @@ def test_the_scan_reads_the_programs():
 
 
 TARGET = FIRMWARE / "targets" / "nucleo-h723zg"
-PROGRAMS = ("id.c", "playback.c", "playback_l5.c", "corrupt.c")
+PROGRAMS = ("id.c", "playback.c", "playback_l5.c", "corrupt.c", "service.c", "service_bare.c")
 
 
 def code(path) -> str:
@@ -45,7 +45,7 @@ def test_a_program_reaches_the_board_through_board_h_alone(program):
     # so the same source runs on the Nucleo and, with another board file, on the host
     text = code(TARGET / program)
     assert '#include "board.h"' in text
-    for name in ("stm32", "GPIO", "OCTOSPI", "USART", "SysTick", "RCC->", "ospi_"):
+    for name in ("stm32", "GPIO", "OCTOSPI", "USART", "SysTick", "RCC->", "ospi_", "TIM1", "TIM2", "timebase_"):
         assert name not in text, name
 
 
@@ -65,3 +65,28 @@ def test_every_wait_of_the_mover_is_bounded():
     assert len(waits) >= 5
     for i in waits:
         assert "expired(" in "".join(lines[i : i + 3]), lines[i].strip()
+
+
+def body(text: str, name: str) -> str:
+    """A function's definition, from its name to the brace that closes it at the margin."""
+    start = re.search(rf"^\w[\w \*]*\b{name}\(.*\)\n{{", text, flags=re.MULTILINE).start()
+    return text[start : text.index("\n}\n", start)]
+
+
+def test_every_wait_of_the_clock_setup_is_bounded():
+    # a regulator or a PLL that never reports ready must end in a line on the console, not
+    # in a board that says nothing: the setup waits through one bounded function only
+    text = code(TARGET / "board.c")
+    setup = body(text, "clock_init")
+    assert setup.count("reached(") >= 5
+    assert not re.search(r"\b(while|for)\s*\(", setup)
+    wait = body(text, "reached")
+    assert re.search(r"for \(uint32_t i = 0; i < \w+; i\+\+\)", wait) and "while" not in wait
+
+
+def test_the_timer_base_is_one_file():
+    # the timers are named in timebase.c and nowhere else of the target (the check that
+    # the kernel builds has a timer interrupt of its own)
+    for path in sorted(TARGET.glob("*.[ch]")):
+        if path.name not in ("timebase.c", "kernel_check.c"):
+            assert not re.search(r"\bTIM\d", code(path)), path.name

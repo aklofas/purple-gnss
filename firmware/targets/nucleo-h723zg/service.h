@@ -37,10 +37,17 @@ static inline void service_step_pair(uint32_t slot, uint32_t count, uint32_t car
    the pass up for the session; the slots are then programmed one after the other as
    requests, each served from its first dump while the next is written. irq_level and
    irq_capture are the dump line's, as link_service_cfg takes them, or NULL. 0, or -1 after
-   a REFUSED line that names the word of the image that is too small: nothing was written. */
-int service_setup(const struct link_session *s, int (*irq_level)(void), int (*irq_capture)(link_ticks *t));
+   a REFUSED line that names the word of the image that is too small: nothing was written.
 
-/* Timer ticks per sample with 32 fraction bits, when the shell has measured it. */
+   ticks_per_edge is the period of the edges on the FPGA's event input, in the transport's
+   ticks: the program measures the two clocks' ratio from the stamps of two edges before it
+   programs a slot, and again every second of the run. Without two stamps within twenty
+   edges the run ends with a RATIO_FAILED line. 0 where the shell gives the ratio. */
+int service_setup(const struct link_session *s, int (*irq_level)(void), int (*irq_capture)(link_ticks *t),
+                  uint32_t ticks_per_edge);
+
+/* Timer ticks per sample with 32 fraction bits, from a shell that knows it: after
+   service_setup. */
 void service_ratio(uint64_t ticks_per_sample_q32);
 
 /* link_service_pass, with its time taken. */
@@ -50,8 +57,9 @@ int service_pass(void);
 int service_traffic_waiting(void);
 
 /* Between two passes, by the link's owner: 1 when a second of the run has ended; its
-   figures are set aside for service_print. A slot whose programming failed ends the run
-   here, with a SLOT_FAILED line and no END. */
+   figures are set aside for service_print. A slot whose programming failed, or a ratio
+   that could not be measured, ends the run here, with a SLOT_FAILED or RATIO_FAILED line
+   and no END. */
 int service_second(void);
 
 /* Print the lines of the second set aside, and END after the run's last. */

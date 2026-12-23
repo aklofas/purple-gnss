@@ -12,6 +12,10 @@
 void ospi_init(int quad)
 {
     RCC->AHB4ENR |= RCC_AHB4ENR_GPIOBEN | RCC_AHB4ENR_GPIODEN | RCC_AHB4ENR_GPIOGEN;
+#if BOARD_CLOCK_PLL
+    /* the kernel clock from PLL2's R output, chosen before the peripheral is clocked */
+    RCC->D1CCIPR = (RCC->D1CCIPR & ~RCC_D1CCIPR_OCTOSPISEL) | RCC_D1CCIPR_OCTOSPISEL_1;
+#endif
     RCC->AHB3ENR |= RCC_AHB3ENR_OSPI1EN | RCC_AHB3ENR_IOMNGREN;
     (void)RCC->AHB3ENR;
 
@@ -51,8 +55,9 @@ void ospi_init(int quad)
 
     OCTOSPI1->CR = 0;
     /* Clock idle low (mode 0), delay block bypassed, 8 CLK of NCS high between commands (the
-       slave wants five fabric clocks, 143 ns at the slowest: 250 ns at 32 MHz), device size
-       2^32 so the byte-based address check never binds on a word index. */
+       slave wants five fabric clocks, 143 ns at the slowest: 250 ns at 32 MHz, 320 ns at
+       25 MHz), device size 2^32 so the byte-based address check never binds on a word
+       index. */
     OCTOSPI1->DCR1 = (31u << OCTOSPI_DCR1_DEVSIZE_Pos) | (7u << OCTOSPI_DCR1_CSHT_Pos)
                    | OCTOSPI_DCR1_DLYBYP;
     OCTOSPI1->DCR2 = (uint32_t)OSPI_PRESCALER << OCTOSPI_DCR2_PRESCALER_Pos;
