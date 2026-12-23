@@ -1,0 +1,16 @@
+"""Read the Nucleo's console for N seconds into a file: readcon.py SECONDS FILE."""
+
+import sys
+import time
+from pathlib import Path
+
+import serial
+
+from paths import console_port
+
+with serial.Serial(console_port(), 115200, timeout=0.2) as s:
+    s.reset_input_buffer()
+    buf, end = b"", time.time() + float(sys.argv[1])
+    while time.time() < end:
+        buf += s.read(4096)
+Path(sys.argv[2]).write_text(buf.decode(errors="replace"))
