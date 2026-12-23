@@ -6,8 +6,10 @@
 
 ## Where we are today
 
-This project is early and pre-release. The hardware is in design. What exists
-today is the reference receiver, and its interfaces will change:
+This project is early and pre-release, and every interface will change. Two
+parts exist today: the reference receiver in Python, and the FPGA's tracking
+core, which has run on an evaluation board. The receiver's own hardware is in
+design:
 
 | Part                                   | Status                                                                                                                                                                   | Start here                         |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------- |
@@ -28,6 +30,12 @@ pip install -e pyrx
 pyrx-rinex L1_20211226_082401_24MHz_I.bin --fs 24e6 --f-if 6e6 --obs out.obs --nav out.nav
 pyrx-pvt out.obs out.nav
 ```
+
+`pyrx-rinex` takes about half a minute on a recent desktop. It prints a line for
+each satellite it tracked and decoded, seven in this recording, and closes with
+`EPOCHS 28  from 2021-12-26 08:24:22 to 2021-12-26 08:24:49`. `pyrx-pvt` then
+prints one line, `EPOCHS 28 of 28` followed by the mean latitude, longitude,
+height and receiver clock offset: a position from every epoch.
 
 After the install, `pyrx-rinex` acquires and tracks GPS satellites in a
 recording, decodes their navigation messages and writes the observations and
