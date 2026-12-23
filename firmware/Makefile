@@ -182,6 +182,9 @@ flash-corrupt: $(BUILD)/corrupt.elf
 flash-service: $(BUILD)/service.elf
 flash-%:
 	$(FLASH_TOOL) -c port=SWD -w $< -v -rst
+# Start the program on the board again.
+reset:
+	$(FLASH_TOOL) -c port=SWD -rst
 
 # The three third-party trees compile and link together under the firmware's own flags.
 third-party-check: $(BUILD)/third_party_check.elf
@@ -192,4 +195,4 @@ clean:
 -include $(wildcard $(BUILD)/obj/*.d)
 
 .PHONY: all paths third-party-check data regs host-lib host-lib-sanitize clean \
-        flash-id flash-playback flash-playback-l5 flash-corrupt flash-service
+        flash-id flash-playback flash-playback-l5 flash-corrupt flash-service reset

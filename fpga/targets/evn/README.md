@@ -132,10 +132,15 @@ PE2 on CN10 with it in place).
 | 26 | N5 | SPI lane 2 (pulled down) | in / out | 25 | PE2 | IO2 |
 | 18 | K7 | SPI lane 3 (pulled down) | in / out | 19 | PD13 | IO3 |
 | 24 | P6 | SPI CS (active low, pulled up) | in | 13 | PG6 | NCS |
-| 22 | K5 | DUMP_IRQ (high while any bit of `DUMP_PENDING` is set) | out | 20 | PE7 | a GPIO input |
-| 29 | K8 | event input (pulled down) | in | 24 | PE10 | TIM1_CH2N, as a test pulse |
+| 22 | K5 | DUMP_IRQ (high while any bit of `DUMP_PENDING` is set) | out | 29 | PA0 | TIM2 channel 1, a capture input |
+| 29 | K8 | event input (pulled down) | in | 24 | PE10 | TIM1_CH2N, a rising edge every 100 ms |
 | 25 | | GND | | 17 | GND | |
 | 20 | | GND, the second ground wire | | 22 | GND | |
+
+DUMP_IRQ goes to a capture input of a 32-bit timer, PA0 with TIM2, so that the firmware has
+the instant of each rise in the count it measures every other time in. CN10 pin 20 (PE7),
+beside the lanes, does not serve: of the timers it reaches only TIM1's external trigger
+input, which captures nothing.
 
 Three rules: join the grounds with two wires, not one (JP5 pins 25 and 20 to CN10 pins 17
 and 22); set the MCU's four data pins to medium speed (`OSPEEDR` 01; the clock and chip
@@ -204,9 +209,13 @@ Before the first step: a header soldered on JP5; J33 on 1-2 (bank 6 at 3.3 V) an
 open; the Nucleo's solder bridges as shipped; the wires of the table above, with two ground
 wires and no supply wire between the boards.
 
-The repository holds no program for the Nucleo. Steps 2 to 4 say what one has to do, for
-the OCTOSPI as step 2 sets it up, and the reader writes it; the host side, steps 3 and 5,
-is Python on `pyrx` and `fpgamodel`.
+Programs for the Nucleo that take these steps are in
+[`firmware/`](../../../firmware/README.md#the-board-test): `id` reads the identity as step 2
+does, `playback` takes steps 2 to 4 with the L1 recording and `playback_l5` with both bands
+at once, each with a generator and a checker on the host for steps 3 and 5, and `corrupt`
+sends the frames a healthy master never sends. Steps 2 to 4 say what such a program has to
+do, for the OCTOSPI as step 2 sets it up, so that one can be written for another master;
+the host side, steps 3 and 5, is Python on `pyrx` and `fpgamodel`.
 
 1. Load `build/ca1/top.bit` (`./build.sh 1 ca`) over the board's FTDI JTAG. LED1 blinking shows the fabric running;
    LED0 on with LED4 blinking shows the PLL locked. If LED0 stays off, check that the PLL
