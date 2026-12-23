@@ -50,5 +50,5 @@ def pytest_collection_modifyitems(items) -> None:
     """Every test of a module that drives the link library is a `hostlib` test: the
     sanitizer run selects them by that mark, so a new host test file joins it unasked."""
     for item in items:
-        if any(getattr(value, "__module__", "") == "linklib" for value in vars(item.module).values()):
+        if any(getattr(v, "__module__", "") in ("linklib", "servicelib") for v in vars(item.module).values()):
             item.add_marker("hostlib")

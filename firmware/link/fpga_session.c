@@ -167,6 +167,16 @@ static int put(uint16_t addr, uint32_t value)
     return link_write(addr, &value, 1, 0);
 }
 
+/* The whole samples of a code period at the configuration's code step, which is in chips
+   per sample times 2^34; 0 for a step of zero. */
+static uint32_t code_period(const struct link_slot_cfg *c)
+{
+    const uint64_t step = ((uint64_t)(c->code_step_hi & 3u) << 32) | c->code_step;
+    const uint64_t period = step ? ((uint64_t)c->code_len << 34) / step : 0u;
+
+    return period > UINT32_MAX ? 0u : (uint32_t)period;
+}
+
 /* The next frame of the job. Several of a slot's words cannot be read back, so the link's
    counters are read before the first write and after the last: a slot is enabled only when
    no frame in between can have been lost. The words that can be read back are. */
@@ -230,7 +240,7 @@ static int slot_frame(struct link_slot_job *j, uint32_t words_max)
         return status == LINK_OK && link_counters_moved(&j->before, &after) ? LINK_MOVED : status;
     }
     case SLOT_ENABLE:
-        link_service_void_slot_(j->k);
+        link_service_slot_programmed_(j->k, code_period(c));
         return put(base + FPGA_CH_CTRL, enable);
     case SLOT_ENABLED:    /* a write is never repeated blindly: an enable that does not show
                              is reported */

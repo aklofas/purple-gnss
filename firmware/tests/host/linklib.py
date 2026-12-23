@@ -78,8 +78,11 @@ class Meas(Structure):
 
 
 class SetJob(Structure):
-    # the library's own state follows the public fields, a staging area of 32 slots in it
-    _fields_ = [("mask", c_uint32), ("out", POINTER(Meas)), ("seq", c_uint32), ("private", c_uint8 * 2048)]
+    _fields_ = [
+        ("mask", c_uint32), ("out", POINTER(Meas)), ("seq", c_uint32),
+        ("state", c_int), ("result", c_int), ("left", c_uint32), ("before", c_uint32),
+        ("rounds", c_uint32), ("staged", Meas * 32),
+    ]  # fmt: skip
 
 
 class SlotCfg(Structure):
@@ -92,9 +95,20 @@ class SlotCfg(Structure):
 
 
 class SlotJob(Structure):
-    # the library's own state follows the two public fields: room for more than it needs,
-    # and the sanitizer run would see a write past it
-    _fields_ = [("k", c_int), ("cfg", POINTER(SlotCfg)), ("private", c_uint8 * 256)]
+    _fields_ = [
+        ("k", c_int), ("cfg", POINTER(SlotCfg)),
+        ("state", c_int), ("result", c_int), ("index", c_uint32), ("word", c_uint32),
+        ("data", c_int), ("before", Counters),
+    ]  # fmt: skip
+
+
+def check_sizes(lib: ctypes.CDLL, mirrors: dict[str, type]) -> None:
+    """The structures here are written by the library: one of another size than the
+    library's would be written past its end, or read at the wrong place."""
+    for name, mirror in mirrors.items():
+        size = c_uint32.in_dll(lib, f"link_host_sizeof_{name}").value
+        if size != ctypes.sizeof(mirror):
+            raise AssertionError(f"struct {name} is {size} bytes in the library, {ctypes.sizeof(mirror)} here")
 
 
 def slot_cfg(code, data_code=None, **fields) -> SlotCfg:
@@ -155,6 +169,8 @@ def load() -> ctypes.CDLL:
     lib.link_slot_begin.restype = None
     lib.link_slot_step.argtypes, lib.link_slot_step.restype = [POINTER(SlotJob), c_uint32], c_int
     lib.link_slot_program.argtypes, lib.link_slot_program.restype = [c_int, POINTER(SlotCfg)], c_int
+    check_sizes(lib, {"link_set_job": SetJob, "link_slot_job": SlotJob, "link_session": Session,
+                      "link_slot_cfg": SlotCfg, "link_config": Config})  # fmt: skip
     return lib
 
 
@@ -360,6 +376,9 @@ class Registers(Script):
             return self.steps.pop(0)
         if self.silent:
             return Step("raw", level=0x00)
+        return self.registers(f)
+
+    def registers(self, f: Frame) -> Step:
         addrs = [f.addr + i if f.incr else f.addr for i in range(f.n)]
         if not f.write:
             return Step("reply", [self.regs.get(a, 0) for a in addrs])
@@ -369,6 +388,9 @@ class Registers(Script):
                 for name in self.reset_to_zero:
                     if name not in self.stuck:
                         self.regs[name] = 0
+                for k in range(R.N_SLOTS):  # every channel is disabled
+                    if R.ch(k, R.CH_CTRL) not in self.stuck:
+                        self.regs.pop(R.ch(k, R.CH_CTRL), None)
             elif a not in self.stuck:
                 self.regs[a] = w
         return Step("write")

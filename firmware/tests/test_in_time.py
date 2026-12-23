@@ -1,0 +1,303 @@
+"""The in-time rule alone: one slot, a clock that moves only on the wire and where the test
+puts it, and a commit placed to the tick."""
+
+import pytest
+from servicelib import Core, Service, allowed
+
+from fpgamodel import regmap as R
+from linklib import OK, Link, Step, status_words
+
+K = 3
+FT = 100  # the ticks a frame takes
+SERVICE = 4 * FT  # the pending read, the burst, the acknowledgment and the pair
+CHECK = 50_000
+
+
+def serving(check_period: int = CHECK, **kw) -> tuple[Core, Service]:
+    core = Core(frame_ticks=FT, clock=10_000)
+    core.spin_ticks = 0
+    return core, Service(Link(core), 1 << K, check_period=check_period, **kw)
+
+
+def idle(core: Core, svc: Service, at: int | None = None) -> int:
+    """A pass that finds nothing pending; the start of its pending read."""
+    core.clock = core.clock if at is None else at
+    start, n = core.clock, len(core.frames)
+    assert svc.run() == OK
+    assert core.tags(n)[0] == "P" and f"B{K}" not in core.tags(n)
+    return start
+
+
+def serve(core: Core, svc: Service, at: int) -> int:
+    """A pass that begins at `at` and serves the slot's pending dump; when its pair finished."""
+    core.clock = at
+    n = len(core.frames)
+    assert svc.run() == OK
+    assert core.tags(n)[:4] == ["P", f"B{K}", f"A{K}", f"C{K}"]
+    return core.frames[n + 3].end
+
+
+def settle(core: Core, svc: Service) -> list[tuple]:
+    """Let the check's period pass, so a check covers what was committed."""
+    core.clock += CHECK
+    assert svc.run() == OK
+    return svc.verdicts
+
+
+def test_evidence_is_the_start_of_the_last_read_that_showed_the_bit_clear():
+    core, svc = serving()
+    idle(core, svc)
+    e = idle(core, svc, at=core.clock + 700)
+    core.land(K)
+    finished = serve(core, svc, e + 600)
+    # from the last clear read, and from its start: the bit was read somewhere inside it.
+    # The serving pass's own read showed the bit set and is no evidence.
+    assert settle(core, svc) == [(K, 1, 1, finished - e)]
+    assert finished - e == 600 + SERVICE
+
+
+def test_after_a_zero_read_the_capture_is_the_evidence():
+    core, svc = serving(irq=True)
+    e = idle(core, svc)
+    core.land(K, at=e + 900)  # the line rises as the dump lands
+    finished = serve(core, svc, e + 1500)
+    assert settle(core, svc) == [(K, 1, 1, finished - (e + 900))]
+    # the evidence a capture gave is kept for the verdict: one tick inside, one outside
+    for late, in_time in ((-1, 1), (0, 0)):
+        core, svc = serving(irq=True)
+        e = idle(core, svc)
+        core.land(K, at=e + 900)
+        lat = allowed(1000) + late
+        serve(core, svc, e + 900 + lat - SERVICE)
+        assert settle(core, svc) == [(K, 1, in_time, lat)]
+
+
+@pytest.mark.parametrize("stale", [-1, -100_000, 300 - 2**32, None])
+def test_a_capture_older_than_the_zero_read_is_not_evidence(stale):
+    # A line that is not wired, or is stuck, captures nothing new: what the timer holds is
+    # some old rise, which after a turn of the clock looks like one of a moment ago.
+    core, svc = serving(irq=True)
+    e = core.clock
+    if stale is not None:
+        core.rise, core.rise_unread = e + stale, True
+    idle(core, svc)
+    core.line_stuck = True
+    core.land(K)
+    finished = serve(core, svc, e + 600)
+    assert settle(core, svc) == [(K, 1, 1, finished - e)]
+
+
+def test_a_capture_is_evidence_once():
+    core, svc = serving(irq=True)
+    e = idle(core, svc)
+    core.land(K, at=e + 900)
+    finished = serve(core, svc, e + 1500)
+    assert settle(core, svc) == [(K, 1, 1, finished - (e + 900))]
+    # the next dump's rise does not reach the pin: the old capture is not read again
+    e = idle(core, svc, at=core.clock + 3000)
+    core.line_stuck = True
+    core.land(K)
+    finished = serve(core, svc, e + 600)
+    assert settle(core, svc)[-1] == (K, 2, 1, finished - e)
+
+
+def test_a_repeat_that_did_not_go_out_marks_the_commit():
+    core, svc = serving()
+    e = idle(core, svc)
+    core.land(K)
+    serve(core, svc, e + 500)
+    core.regs[R.LINK_STATUS], core.regs[R.LINK_STATUS2] = status_words(lost=1)
+    core.clock += CHECK
+    n = len(core.frames)
+    core.faults = {n + 3: Step("hang")}  # the pending read, the two counter words, the pair
+    assert svc.run() == OK
+    assert core.tags(n)[:3] == ["P", "S", f"C{K}"]
+    # whether the first frame landed is not known, and the second did not go out
+    assert svc.verdicts == [(K, 1, 0, 500 + SERVICE)]
+
+
+@pytest.mark.parametrize(("late", "in_time"), [(-1, 1), (0, 0), (1, 0)])
+def test_one_tick_inside_the_margin_is_in_time_and_one_outside_is_marked(late, in_time):
+    core, svc = serving()
+    e = idle(core, svc)
+    core.land(K)
+    lat = allowed(1000) + late
+    assert serve(core, svc, e + lat - SERVICE) == e + lat
+    assert settle(core, svc) == [(K, 1, in_time, lat)]
+
+
+def test_the_margin_is_the_configurations():
+    # 1000 samples at 2 ticks a sample: 12 samples, 4 ticks and 50 parts per million off
+    assert allowed(1000) == (1000 - 1 - 12) * 2 - 4 - 1
+    for margin in ((0, 0, 0), (100, 0, 0), (12, 300, 0), (12, 4, 100_000)):
+        for late, in_time in ((-1, 1), (0, 0)):
+            core, svc = serving(margin=margin)
+            e = idle(core, svc)
+            core.land(K)
+            lat = allowed(1000, margin=margin) + late
+            serve(core, svc, e + lat - SERVICE)
+            assert settle(core, svc) == [(K, 1, in_time, lat)], margin
+
+
+def test_the_ratio_turns_samples_into_ticks():
+    for ratio in (1.0, 6.770833333, 0.75):
+        for late, in_time in ((-1, 1), (0, 0)):
+            core, svc = serving(ratio=ratio)
+            e = idle(core, svc)
+            core.land(K)
+            lat = allowed(1000, ratio=ratio) + late
+            serve(core, svc, e + lat - SERVICE)
+            assert settle(core, svc) == [(K, 1, in_time, lat)], ratio
+
+
+# what the handler returns with each dump's pair, after 1000 samples as programmed
+PERIODS = {1: 1000, 2: 1200, 3: 900, 4: 2000, 5: 1500, 6: 700}
+# While the commit after dump n is under way, the steps in effect are those of the pair
+# sent after dump n - 1, or, if that one has not landed yet, of the pair before it: the
+# smaller period of those two is the time there is. The pair being committed is not one
+# of them.
+BEFORE = [1000, 1000, 1000, 900, 900, 1500]
+
+
+@pytest.mark.parametrize(("late", "in_time"), [(-1, 1), (0, 0)])
+def test_the_period_is_the_smaller_of_the_last_two_pairs_less_a_sample(late, in_time):
+    core, svc = serving(steps=lambda k, count: (1, 2, PERIODS[count]))
+    for period in BEFORE:
+        e = idle(core, svc, at=core.clock + 3000)
+        core.land(K)
+        serve(core, svc, e + allowed(period) + late - SERVICE)
+    want = [(K, count, in_time, allowed(period) + late) for count, period in enumerate(BEFORE, 1)]
+    assert settle(core, svc) == want
+
+
+def test_the_first_commit_has_the_period_the_slot_was_programmed_with():
+    for period0 in (700, 4000):
+        for late, in_time in ((-1, 1), (0, 0)):
+            core, svc = serving(period0=period0, steps=lambda k, count: (1, 2, 123_456))
+            e = idle(core, svc)
+            core.land(K)
+            lat = allowed(period0) + late
+            serve(core, svc, e + lat - SERVICE)
+            assert settle(core, svc) == [(K, 1, in_time, lat)]
+
+
+def test_a_slot_whose_programming_the_service_did_not_see_is_marked():
+    # programmed before the service was set up: the period of its steps is not known
+    core, svc = serving(period0=None)
+    for count in (1, 2):
+        e = idle(core, svc, at=core.clock + 3000)
+        core.land(K)
+        serve(core, svc, e + 100)
+    # the second commit has one pair before it, and that one is in effect or the unknown one
+    assert settle(core, svc) == [(K, 1, 0, 100 + SERVICE), (K, 2, 0, 100 + SERVICE)]
+    e = idle(core, svc, at=core.clock + 3000)
+    core.land(K)
+    serve(core, svc, e + 100)
+    assert settle(core, svc)[-1] == (K, 3, 1, 100 + SERVICE)
+
+
+def test_a_period_no_longer_than_the_margin_is_never_in_time():
+    core, svc = serving(steps=lambda k, count: (1, 2, 13))
+    for _ in (1, 2):
+        e = idle(core, svc, at=core.clock + 3000)
+        core.land(K)
+        serve(core, svc, e + 100)
+    # the first by the programmed period, the second by the 13 samples of the first's pair
+    assert settle(core, svc) == [(K, 1, 1, 100 + SERVICE), (K, 2, 0, 100 + SERVICE)]
+
+
+@pytest.mark.parametrize("irq", [False, True])
+def test_a_slot_without_evidence_is_marked(irq):
+    # the dump is there at the first read: when it landed is not known, capture or not
+    core, svc = serving(irq=irq)
+    core.land(K)
+    serve(core, svc, core.clock)
+    assert settle(core, svc) == [(K, 1, 0, 0)]
+
+
+def test_no_ratio_marks_every_commit():
+    core, svc = serving(ratio=None)
+    for count in (1, 2):
+        e = idle(core, svc, at=core.clock + 3000)
+        core.land(K)
+        serve(core, svc, e + 100)
+    assert settle(core, svc) == [(K, count, 0, 100 + SERVICE) for count in (1, 2)]
+
+
+@pytest.mark.parametrize(("late", "in_time"), [(-1, 1), (0, 0)])
+def test_the_rule_holds_across_the_timer_wrap(late, in_time):
+    core, svc = serving()
+    e = idle(core, svc, at=2**32 - 1000)
+    core.land(K)
+    lat = allowed(1000) + late
+    finished = serve(core, svc, e + lat - SERVICE)
+    assert e < 2**32 < finished
+    assert settle(core, svc) == [(K, 1, in_time, lat)]
+    # a read after the wrap that shows the bit clear is later evidence than one before it
+    core, svc = serving()
+    idle(core, svc, at=2**32 - 3000)
+    e = idle(core, svc, at=2**32 + 500)
+    core.land(K)
+    serve(core, svc, e + lat - SERVICE)
+    assert settle(core, svc) == [(K, 1, in_time, lat)]
+    # and with the capture as evidence, taken before the wrap
+    core, svc = serving(irq=True)
+    e = idle(core, svc, at=2**32 - 2000)
+    core.land(K, at=2**32 - 500)
+    serve(core, svc, 2**32 - 500 + lat - SERVICE)
+    assert settle(core, svc) == [(K, 1, in_time, lat)]
+
+
+def test_a_repeated_pair_is_judged_by_the_repeat():
+    # the check comes at once and the repeat is inside the time allowed: in time, by the
+    # repeat's finish
+    core, svc = serving(check_period=300)
+    e = idle(core, svc)
+    core.land(K)
+    core.regs[R.LINK_STATUS], core.regs[R.LINK_STATUS2] = status_words(rejected=1)
+    core.clock = e + 500
+    n = len(core.frames)
+    assert svc.run() == OK
+    assert core.tags(n) == ["P", f"B{K}", f"A{K}", f"C{K}", "S", f"C{K}", f"A{K}", "P"]
+    repeat = core.frames[n + 6]
+    assert svc.verdicts == [(K, 1, 1, repeat.end - e)] and repeat.end - e == 500 + 7 * FT
+    assert svc.counts["repeats"] == 1
+    # the check comes a period later: the pair had landed in time or it had not, and the
+    # repeat is far too late to show it
+    core, svc = serving()
+    e = idle(core, svc)
+    core.land(K)
+    serve(core, svc, e + 500)
+    core.regs[R.LINK_STATUS], core.regs[R.LINK_STATUS2] = status_words(lost=1)
+    n = len(core.frames)
+    settle(core, svc)
+    assert core.tags(n) == ["P", "S", f"C{K}", f"A{K}"]
+    assert svc.verdicts == [(K, 1, 0, core.frames[n + 3].end - e)]
+
+
+def test_two_commits_under_one_moved_check_are_both_marked():
+    core, svc = serving()
+    for _ in range(2):
+        e = idle(core, svc, at=core.clock + 3000)
+        core.land(K)
+        serve(core, svc, e + 500)
+    core.regs[R.LINK_STATUS], core.regs[R.LINK_STATUS2] = status_words(overruns=1)
+    # which of the two frames was lost is not known: neither pair can be placed in time
+    assert [v[:3] for v in settle(core, svc)] == [(K, 1, 0), (K, 2, 0)]
+
+
+def test_the_verdict_comes_after_the_check_that_covered_it():
+    core, svc = serving()
+    e = idle(core, svc)
+    core.land(K)
+    serve(core, svc, e + 500)
+    assert svc.verdicts == []
+    # a check whose counters cannot be read covers nothing
+    core.clock += CHECK
+    n = len(core.frames)
+    core.faults = {n + 1 + i: Step("bad_crc", [0]) for i in range(4)}
+    assert svc.run() == OK
+    assert core.tags(n) == ["P", "S", "S", "S", "S"] and svc.verdicts == []
+    assert settle(core, svc) == [(K, 1, 1, 500 + SERVICE)]
+    # and it comes once
+    assert settle(core, svc) == [(K, 1, 1, 500 + SERVICE)]

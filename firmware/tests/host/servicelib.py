@@ -1,0 +1,287 @@
+"""The service pass under test: the library's structures, a far end whose slots hold dumps,
+and what a program gives the pass (a handler, the line's hooks, a queue of requests)."""
+
+from ctypes import (
+    CFUNCTYPE,
+    POINTER,
+    Structure,
+    addressof,
+    byref,
+    c_int,
+    c_uint16,
+    c_uint32,
+    c_uint64,
+    c_void_p,
+)  # fmt: skip
+
+from fpgamodel import regmap as R
+from linklib import (
+    OK,
+    Dump,
+    Frame,
+    Link,
+    Meas,
+    Registers,
+    SetJob,
+    SlotJob,
+    Step,
+    check_sizes,
+    slot_cfg,
+)
+
+DUMP_FN = CFUNCTYPE(
+    None, c_void_p, c_int, POINTER(Dump), c_uint32, POINTER(c_uint32), POINTER(c_uint32), POINTER(c_uint32)
+)
+VERDICT_FN = CFUNCTYPE(None, c_void_p, c_int, c_uint32, c_int, c_uint32)
+LEVEL_FN = CFUNCTYPE(c_int)
+CAPTURE_FN = CFUNCTYPE(c_int, POINTER(c_uint32))
+NEXT_FN = CFUNCTYPE(c_void_p, c_void_p)
+DONE_FN = CFUNCTYPE(None, c_void_p, c_void_p, c_int)
+
+REQ_SET, REQ_READ, REQ_WRITE, REQ_SLOT = range(4)
+
+
+class Handler(Structure):
+    _fields_ = [("ctx", c_void_p), ("dump", DUMP_FN), ("verdict", VERDICT_FN)]
+
+
+class Request(Structure):
+    _fields_ = [
+        ("kind", c_int), ("addr", c_uint16), ("words", POINTER(c_uint32)), ("n", c_uint32),
+        ("incr", c_int), ("set", SetJob), ("slot", SlotJob),
+        ("done", c_uint32), ("wrote", c_int), ("status", c_int),
+    ]  # fmt: skip
+
+
+class ServiceCfg(Structure):
+    _fields_ = [
+        ("slots", c_uint32), ("handler", Handler),
+        ("margin_samples", c_uint32), ("margin_ticks", c_uint32), ("margin_ppm", c_uint32),
+        ("check_period", c_uint32), ("request_words_max", c_uint32),
+        ("irq_level", LEVEL_FN), ("irq_capture", CAPTURE_FN),
+        ("next_request", NEXT_FN), ("request_done", DONE_FN), ("request_ctx", c_void_p),
+    ]  # fmt: skip
+
+
+class Counts(Structure):
+    _fields_ = [(name, c_uint32) for name in ("overloads", "repeats", "torn", "seen")]
+
+
+BURST = {R.ch(k, R.DUMP_BURST): k for k in range(R.N_SLOTS)}
+ACK = {R.dump_ack(k): k for k in range(R.N_SLOTS)}
+PAIR = {R.ch(k, R.CARR_STEP): k for k in range(R.N_SLOTS)}
+
+
+class Core(Registers):
+    """A far end whose slots hold dumps as the core's do: a dump lands when the test says
+    or on a slot's period of the fake clock, replaces the one held and sets the slot's
+    pending bit; an acknowledgment clears the bit when it names the count held; the line is
+    the OR of the bits, and `rise` is when it last rose, to be read once as a timer's capture
+    is."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.count: dict[int, int] = {}
+        self.pending: set[int] = set()
+        self.every: dict[int, list[int]] = {}  # slot -> [period, next landing]
+        self.rise: int | None = None
+        self.rise_unread = False  # a capture is given once
+        self.line_stuck = False  # the line does not reach the capture pin
+        self.torn: dict[int, int] = {}  # slot -> bursts still to answer with a wrong tail
+        self.acks: list[tuple[int, int]] = []
+        self.commits: list[tuple[int, list[int]]] = []
+
+    def land(self, k: int, at: int | None = None, n: int = 1) -> None:
+        if not self.pending and not self.line_stuck:
+            self.rise = self.clock if at is None else at
+            self.rise_unread = True
+        self.count[k] = (self.count.get(k, 0) + n) & 0xFFFFFFFF
+        self.pending.add(k)
+
+    def run(self) -> None:
+        """The landings due by now, in their order."""
+        while True:
+            due = [(nxt, k) for k, (_, nxt) in self.every.items() if nxt <= self.clock]
+            if not due:
+                return
+            nxt, k = min(due)
+            self.land(k, nxt)
+            self.every[k][1] += self.every[k][0]
+
+    @staticmethod
+    def sums(k: int, count: int) -> list[int]:
+        return [((k + 1) << 20) + ((count & 0xFFFF) << 4) + i for i in range(8)]
+
+    def registers(self, f: Frame) -> Step:
+        self.run()
+        if not f.write and f.addr == R.DUMP_PENDING:
+            return Step("reply", [sum(1 << k for k in self.pending)])
+        if not f.write and f.incr and f.addr in BURST:
+            k = BURST[f.addr]
+            count = self.count.get(k, 0)
+            tail = R.dump_tail_word(k, count)
+            if self.torn.get(k):
+                self.torn[k] -= 1
+                tail ^= 1
+            return Step("reply", [count, *self.sums(k, count)[: self.regs[R.N_SUMS]], tail])
+        if f.write and f.addr in ACK:
+            k = ACK[f.addr]
+            self.acks.append((k, f.words[0]))
+            if f.words[0] == self.count.get(k):
+                self.pending.discard(k)
+            return Step("write")
+        if f.write and f.incr and f.addr in PAIR and f.n == 2:
+            self.commits.append((PAIR[f.addr], f.words))
+        return super().registers(f)
+
+    def tags(self, start: int = 0) -> list[str]:
+        """The frames from `start` on by what they are: P a pending read, B2 slot 2's burst,
+        A2 its acknowledgment, C2 its step pair, S the two counter reads, and R or W with the
+        address and the word count for the rest."""
+        out = []
+        for f in self.frames[start:]:
+            if not f.write and f.addr == R.DUMP_PENDING:
+                out.append("P")
+            elif not f.write and f.addr in BURST:
+                out.append(f"B{BURST[f.addr]}")
+            elif f.write and f.addr in ACK:
+                out.append(f"A{ACK[f.addr]}")
+            elif f.write and f.addr in PAIR and f.n == 2:
+                out.append(f"C{PAIR[f.addr]}")
+            elif not f.write and f.addr == R.LINK_STATUS:
+                out.append("S")
+            elif not f.write and f.addr == R.LINK_STATUS2:
+                continue
+            else:
+                out.append(f"{'W' if f.write else 'R'}{f.addr:04X}x{f.n}")
+        return out
+
+
+class Service:
+    """The pass with a program's side in Python: `dumps` are what the handler was handed,
+    `verdicts` what it was told, `finished` the requests reported done with their status."""
+
+    def __init__(self, link: Link, slots: int, *, ratio: float | None = 2.0, irq: bool = False,
+                 steps=None, margin=(12, 4, 50), check_period: int = 1000, request_words_max: int = 64,
+                 period0: int | None = 1000):  # fmt: skip
+        self.link, self.core, self.lib = link, link.script, link.lib
+        self.dumps: list[tuple] = []  # (slot, count, sums, lost)
+        self.verdicts: list[tuple] = []  # (slot, count, in time, latency)
+        self.finished: list[tuple] = []  # (request, status)
+        self.queue: list[Request] = []
+        self._taken: dict[int, Request] = {}
+        self.steps = steps or (lambda k, count: (0x1000 + k, 0x2000 + count, 1000))
+        self.calls = {"level": 0, "capture": 0}
+        lib = self.lib
+        lib.link_service_init.argtypes, lib.link_service_init.restype = [POINTER(ServiceCfg), c_void_p], None
+        lib.link_service_set_ratio.argtypes, lib.link_service_set_ratio.restype = [c_uint64], None
+        lib.link_service_pass.restype = c_int
+        lib.link_service_counts.restype = POINTER(Counts)
+        check_sizes(lib, {"link_request": Request, "link_service_cfg": ServiceCfg})
+        self.session = link.serve()
+        self.cfg = ServiceCfg(
+            slots, Handler(None, DUMP_FN(self._dump), VERDICT_FN(self._verdict)), *margin,
+            check_period, request_words_max,
+            LEVEL_FN(self._level) if irq else LEVEL_FN(), CAPTURE_FN(self._capture) if irq else CAPTURE_FN(),
+            NEXT_FN(self._next), DONE_FN(self._done), None,
+        )  # fmt: skip
+        lib.link_service_init(byref(self.cfg), byref(self.session))
+        if ratio:
+            lib.link_service_set_ratio(int(ratio * 2**32))
+        # the slots are programmed as a program does it, with steps of `period0` samples a
+        # code period; None leaves them as they are, which no program does
+        for k in range(R.N_SLOTS) if period0 else ():
+            if slots >> k & 1:
+                cfg = slot_cfg([0, 0], code_len=CODE_LEN, integ=1, **steps_of_period(period0))
+                assert lib.link_slot_program(k, byref(cfg)) == OK
+        self.core.commits.clear()
+
+    def run(self) -> int:
+        return self.lib.link_service_pass()
+
+    @property
+    def counts(self) -> dict[str, int]:
+        c = self.lib.link_service_counts().contents
+        return {name: getattr(c, name) for name, _ in Counts._fields_}
+
+    def _dump(self, _ctx, k, d, lost, carr, code, period):
+        self.dumps.append((k, d.contents.count, list(d.contents.sums), lost))
+        carr[0], code[0], period[0] = self.steps(k, d.contents.count)
+
+    def _verdict(self, _ctx, k, count, in_time, latency):
+        self.verdicts.append((k, count, in_time, latency))
+
+    def _level(self):
+        self.calls["level"] += 1
+        self.core.run()
+        return int(bool(self.core.pending))
+
+    def _capture(self, t):
+        self.calls["capture"] += 1
+        self.core.run()
+        if not self.core.rise_unread:
+            return 0
+        self.core.rise_unread = False
+        t[0] = self.core.rise & 0xFFFFFFFF
+        return 1
+
+    def _next(self, _ctx):
+        if not self.queue:
+            return None
+        r = self.queue.pop(0)
+        self._taken[addressof(r)] = r
+        return addressof(r)
+
+    def _done(self, _ctx, r, status):
+        self.finished.append((self._taken.pop(r), status))
+
+    # ---- requests, as a requester fills them ----
+
+    def read(self, addr: int, n: int, incr: bool = False) -> Request:
+        r = Request(kind=REQ_READ, addr=addr, n=n, incr=int(incr))
+        r.buffer = (c_uint32 * n)(*([0xA5A5A5A5] * n))
+        r.words = r.buffer
+        self.queue.append(r)
+        return r
+
+    def write(self, addr: int, words: list[int], incr: bool = False) -> Request:
+        r = Request(kind=REQ_WRITE, addr=addr, n=len(words), incr=int(incr))
+        r.buffer = (c_uint32 * len(words))(*words)
+        r.words = r.buffer
+        self.queue.append(r)
+        return r
+
+    def set(self, mask: int) -> Request:
+        r = Request(kind=REQ_SET)
+        r.out = (Meas * 32)()
+        self.lib.link_set_begin(byref(r.set), mask, r.out)
+        self.queue.append(r)
+        return r
+
+    def slot(self, k: int, cfg) -> Request:
+        r = Request(kind=REQ_SLOT)
+        r.cfg = cfg
+        self.lib.link_slot_begin(byref(r.slot), k, byref(cfg))
+        self.queue.append(r)
+        return r
+
+
+CODE_LEN = 64
+
+
+def steps_of_period(period: int) -> dict[str, int]:
+    """The code step words of a slot of CODE_LEN chips whose code period is `period`
+    samples and a fraction: the step is in chips per sample times 2^34."""
+    step = -(-(CODE_LEN << 34) // (period + 1)) + 1
+    assert (CODE_LEN << 34) // step == period and step < 1 << 34, period
+    return {"code_step": step & 0xFFFFFFFF, "code_step_hi": step >> 32}
+
+
+def allowed(period: int, ratio: float = 2.0, margin=(12, 4, 50)) -> int:
+    """The ticks a commit may finish after the evidence and be shown in time: the ticks of
+    the period less a sample and the margin's samples, less the margin's ticks, less its
+    parts per million of that."""
+    ticks = ((period - 1 - margin[0]) * int(ratio * 2**32)) >> 32
+    ticks -= margin[1]
+    return ticks - -(-ticks * margin[2] // 10**6)
+
