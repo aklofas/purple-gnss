@@ -135,6 +135,16 @@ def test_a_playback_console_with_33_channels_fails():
     assert not judge_playback(playback_console(n_channels=33))
 
 
+@pytest.mark.parametrize("script", ["bench.sh", "bench_l5.sh"])
+def test_a_row_script_builds_and_checks_the_mover_it_is_given(script):
+    text = (FIRMWARE / "tools" / script).read_text()
+    assert "MOVER=${MOVER:-blocking}" in text
+    assert 'blocking) M=0' in text and 'dma) M=1' in text
+    make_line = next(line for line in text.splitlines() if line.startswith("make flash-"))
+    assert " CLOCK=$CLOCK MOVER=$MOVER " in make_line
+    assert '"$C" "$M"' in text and '"$C" 0' not in text
+
+
 def test_the_options_line_names_seven_options():
     assert check.options_line("p", ROW) == (
         "OPTIONS p QUAD 0x00000001 PRESCALER 0x00000002 SSHIFT 0x00000000 "

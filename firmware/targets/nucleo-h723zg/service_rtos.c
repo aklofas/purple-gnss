@@ -9,8 +9,8 @@
  *   report   (1)  prints each second's lines and sends the console's text as the port
  *                 takes it.
  *
- * A task is woken for its work through notification entry 0; entry 1 is kept for the end
- * of a transfer.
+ * A task is woken for its work through notification entry 0; through entry 1 the link
+ * task is woken where a frame ends, on a board whose link waits for an interrupt.
  */
 #include "FreeRTOS.h"
 #include "queue.h"
@@ -20,7 +20,8 @@
 #include "service.h"
 
 #define OPTIONS " KERNEL 0x00000001"
-#define WORK 0u                 /* the notification entry */
+#define WORK 0u                 /* the notification entries */
+#define MOVED 1u
 #define QUEUED 8u               /* requests the queue holds */
 #define TRAFFIC_POLL_MS 10u     /* between two looks for traffic when none is due */
 
@@ -100,6 +101,21 @@ static void rise_from_isr(void)
     portYIELD_FROM_ISR(woken);
 }
 
+/* The link's wait for a frame's end, in the link task: the bound in whole ticks, and one
+   more for the tick under way. */
+static void moved_wait(link_ticks timeout)
+{
+    (void)ulTaskNotifyTakeIndexed(MOVED, pdTRUE, pdMS_TO_TICKS(timeout / board_transport.ticks_per_ms + 1u) + 1u);
+}
+
+static void moved_from_isr(void)
+{
+    BaseType_t woken = pdFALSE;
+
+    vTaskNotifyGiveIndexedFromISR(link_task_, MOVED, &woken);
+    portYIELD_FROM_ISR(woken);
+}
+
 /* the pass's two calls for the traffic, in the link task */
 static struct link_request *take(void)
 {
@@ -119,6 +135,7 @@ static void link_fn(void *arg)
     (void)arg;
     service_traffic_from(take, done);
     board_irq_notify(rise_from_isr);
+    board_link_wait(moved_wait, moved_from_isr);
     for (;;) {
         struct link_session session;
         int status;
