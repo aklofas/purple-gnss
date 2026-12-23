@@ -2,9 +2,10 @@
 made again when what it was generated from changes."""
 
 import json
+import subprocess
 
 import pytest
-from conftest import BUILD, make, needs_captures, needs_cross, needs_submodules
+from conftest import BUILD, FIRMWARE, make, needs_captures, needs_cross, needs_submodules
 
 PROGRAMS = ("id", "playback", "playback_l5", "corrupt")
 
@@ -51,6 +52,61 @@ def test_the_service_builds_for_the_nucleo(clock, quad):
     # the program names itself and says that no kernel runs it
     text = elf.read_bytes()
     assert b"nucleo-evn-service" in text and b" KERNEL 0x00000000" in text
+
+
+@pytest.mark.parametrize("bulk", [0, 1])
+@pytest.mark.parametrize("set_read", [0, 1])
+@pytest.mark.parametrize("quad", [0, 1])
+@pytest.mark.parametrize("clock", ["hsi", "pll"])
+def test_the_service_builds_under_the_kernel(clock, quad, set_read, bulk):
+    needs_cross()
+    needs_submodules()
+    wanted = (f"CLOCK={clock}", f"QUAD={quad}", "KERNEL=1", f"SET_READ={set_read}", f"BULK={bulk}")
+    run = make("build/service.elf", *wanted)
+    assert run.returncode == 0, run.stdout + run.stderr
+    options = BUILD / "options"
+    assert all(f" {option} " in options.read_text() for option in wanted)
+    elf = BUILD / "service.elf"
+    assert elf.stat().st_mtime >= options.stat().st_mtime
+    assert b" KERNEL 0x00000001" in elf.read_bytes()
+    names = symbols(elf)
+    assert {"vTaskStartScheduler", "xQueueReceive", "link_service_pass"} <= names
+
+
+def symbols(elf) -> set[str]:
+    run = subprocess.run(["arm-none-eabi-nm", str(elf)], capture_output=True, text=True, check=True)
+    return {line.split()[-1] for line in run.stdout.splitlines()}
+
+
+def test_the_kernel_build_has_no_heap():
+    needs_cross()
+    needs_submodules()
+    run = make("build/service.elf", "KERNEL=1", "SET_READ=1", "BULK=1")
+    assert run.returncode == 0, run.stdout + run.stderr
+    # every task, queue and stack is the program's own static memory
+    names = symbols(BUILD / "service.elf")
+    assert not names & {"malloc", "_malloc_r", "free", "_free_r", "_sbrk", "_sbrk_r", "pvPortMalloc", "vPortFree"}
+    assert {"xTaskCreateStatic", "xQueueGenericCreateStatic"} <= names
+
+
+def test_the_pass_is_the_one_function_in_both_shells():
+    needs_cross()
+    needs_submodules()
+    for kernel, shell in ((0, "service_bare.c"), (1, "service_rtos.c")):
+        run = make("build/service.elf", f"KERNEL={kernel}")
+        assert run.returncode == 0, run.stdout + run.stderr
+        names = symbols(BUILD / "service.elf")
+        assert "link_service_pass" in names and ("vTaskStartScheduler" in names) == bool(kernel)
+        # a shell runs the pass through the service program and serves no dump itself
+        text = (FIRMWARE / "targets" / "nucleo-h723zg" / shell).read_text()
+        assert "service_pass()" in text
+        for name in ("link_service_pass", "link_pending", "link_take_dump", "link_commit", "link_check_writes"):
+            assert name not in text, f"{shell}: {name}"
+
+
+def test_a_kernel_that_is_not_one_of_the_two_is_refused():
+    run = make("build/service.elf", "KERNEL=2")
+    assert run.returncode != 0 and "KERNEL is 0 or 1" in run.stderr
 
 
 def test_the_pll_build_names_its_clock():

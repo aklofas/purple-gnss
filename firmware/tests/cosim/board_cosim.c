@@ -159,8 +159,9 @@ void console_defer(int on)
     (void)on;
 }
 
-void console_drain(void)
+int console_drain(void)
 {
+    return 0;
 }
 
 void board_banner(const char *program, const char *more)

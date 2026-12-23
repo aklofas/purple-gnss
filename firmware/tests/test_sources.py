@@ -32,7 +32,7 @@ def test_the_scan_reads_the_programs():
 
 
 TARGET = FIRMWARE / "targets" / "nucleo-h723zg"
-PROGRAMS = ("id.c", "playback.c", "playback_l5.c", "corrupt.c", "service.c", "service_bare.c")
+PROGRAMS = ("id.c", "playback.c", "playback_l5.c", "corrupt.c", "service.c", "service_bare.c", "service_rtos.c")
 
 
 def code(path) -> str:
@@ -85,8 +85,39 @@ def test_every_wait_of_the_clock_setup_is_bounded():
 
 
 def test_the_timer_base_is_one_file():
-    # the timers are named in timebase.c and nowhere else of the target (the check that
-    # the kernel builds has a timer interrupt of its own)
+    # the timers are named in timebase.c and nowhere else of the target
     for path in sorted(TARGET.glob("*.[ch]")):
-        if path.name not in ("timebase.c", "kernel_check.c"):
+        if path.name != "timebase.c":
             assert not re.search(r"\bTIM\d", code(path)), path.name
+
+
+def test_no_interrupt_above_the_syscall_priority_calls_the_kernel():
+    # The kernel masks interrupts up to its syscall priority and no further: a handler more
+    # urgent than that (a lower number) must not call it. Every interrupt the target
+    # enables is given its priority by name, and each name's value is at the limit or
+    # less urgent, so that any of the handlers may notify a task.
+    config = (TARGET / "FreeRTOSConfig.h").read_text()
+    limit = int(re.search(r"#define configMAX_SYSCALL_INTERRUPT_PRIORITY \((\d+) <<", config).group(1))
+    sources = {path.name: code(path) for path in sorted(TARGET.glob("*.[ch]"))}
+    everything = "\n".join(sources.values())
+    priorities = dict(re.findall(r"NVIC_SetPriority\((\w+)_IRQn, (\w+)\)", everything))
+    assert "TIM2" in priorities
+    for irq, name in priorities.items():
+        value = re.search(rf"#define {name} (\d+)u\b", everything)
+        assert value, f"{irq}: the priority {name} is not a named number"
+        assert int(value.group(1)) >= limit, f"{irq} at {value.group(1)} may not call the kernel"
+    # a handler exists only for an interrupt whose priority is set that way
+    handlers = set(re.findall(r"^void (\w+)_IRQHandler\(void\)\n{", everything, flags=re.MULTILINE))
+    assert handlers and handlers <= set(priorities)
+    # and the shell's functions that run in a handler use the kernel's calls for handlers
+    shell = sources["service_rtos.c"]
+    for name in re.findall(r"^static void (\w+_from_isr)\(", shell, flags=re.MULTILINE):
+        calls = re.findall(r"\b[vx]Task\w+|\bxQueue\w+", body(shell, name))
+        assert calls and all(call.endswith("FromISR") for call in calls), name
+
+
+def test_the_kernel_tick_counts_the_clock_the_board_set():
+    # the kernel divides SystemCoreClock for its tick: the board names the core clock it
+    # switched to, or a tick under the PLL would be an eighth of a millisecond
+    assert "#define configCPU_CLOCK_HZ SystemCoreClock" in code(TARGET / "FreeRTOSConfig.h")
+    assert "SystemCoreClock = CORE_HZ;" in body(code(TARGET / "board.c"), "board_init")

@@ -2,7 +2,7 @@
  * The service program's parts that are the same on every board and under every shell: the
  * slots it programs, what it does with a dump, the traffic it sends beside the dumps and
  * the lines it prints each second. A shell owns the loop around service_pass
- * (service_bare.c polls; a kernel's link task waits for the dump line).
+ * (service_bare.c polls; service_rtos.c's link task waits for the dump line).
  */
 #ifndef SERVICE_H
 #define SERVICE_H
@@ -56,11 +56,26 @@ int service_pass(void);
 /* 1 when traffic is waiting for a pass: a shell that sleeps on the dump line does not. */
 int service_traffic_waiting(void);
 
+/* The traffic beside the dumps, a measurement set at each strobe and the blocks of a
+   playback memory, comes one request at a time: the next when one is due and the one
+   before is done, else NULL. Without a source the pass asks for it itself. A shell with
+   tasks sets a source, asks here from a task of its own and hands the request to the
+   link's owner, whose pass takes it through `take` (the next one handed over, or NULL)
+   and calls `done` when it is finished. A request handed over when a run ends is sent in
+   the next. */
+struct link_request *service_traffic_next(void);
+void service_traffic_from(struct link_request *(*take)(void), void (*done)(void));
+
 /* Between two passes, by the link's owner: 1 when a second of the run has ended; its
    figures are set aside for service_print. A slot whose programming failed, or a ratio
    that could not be measured, ends the run here, with a SLOT_FAILED or RATIO_FAILED line
    and no END. */
 int service_second(void);
+
+/* After a service_second that returned 1, from a shell that measures them: the ticks of
+   that second the link's owner ran, and the ticks the processor did not idle. Without
+   the call both are the time of the passes that had work. */
+void service_shares(link_ticks link, link_ticks busy);
 
 /* Print the lines of the second set aside, and END after the run's last. */
 void service_print(void);

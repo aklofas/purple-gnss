@@ -82,13 +82,15 @@ struct report {
     } slot[N];
     struct figures f;
     uint32_t status, status2, read_failures, captures, requests[3];
+    link_ticks link, busy;
     struct link_service_counts counts;
     uint64_t ratio;
 };
 
 /* where the run is, and what the request under way asked for */
 enum { MEASURE, PROGRAM_SLOT, READ_START, WRITE_MEAS_PERIOD, RUN, HALT };
-enum { STAMP, STAMP_AGAIN, SLOT, START, MEAS_PERIOD, SET, BULK };
+enum { STAMP, STAMP_AGAIN, SLOT, START, MEAS_PERIOD };
+enum { SET, BULK };
 /* edges of the event input without a second stamp before the measurement is given up */
 #define MEASURE_EDGES 20u
 
@@ -102,9 +104,11 @@ static uint32_t captures_, work_, sec_;
 static uint64_t ratio_;
 static link_ticks second_ticks_, set_ticks_, bin_ticks_, second_due_, set_due_;
 static int running_, pending_report_, done_;
-/* the traffic: one request at a time */
-static struct link_request request_;
-static int phase_, asked_, request_out_, bulk_data_;
+/* the program's own requests, one at a time, and the traffic's, one at a time */
+static struct link_request request_, traffic_;
+static int phase_, asked_, request_out_, traffic_asked_, traffic_out_, bulk_data_;
+static struct link_request *(*traffic_take_)(void);
+static void (*traffic_done_)(void);
 static uint32_t slot_next_, words_[2], requests_[3], set_seq_;
 static const char *halt_name_;
 static uint32_t halt_words_[2], halt_n_;
@@ -279,12 +283,12 @@ static void write_request(struct link_request *r, uint16_t addr, uint32_t *words
     r->incr = 0;
 }
 
-static struct link_request *next_request(void *ctx)
+/* The program's own request, when one is due: a stamp, or the next step of the setup. */
+static struct link_request *own_request(void)
 {
     struct link_request *r = &request_;
 
-    (void)ctx;
-    if (request_out_ || phase_ == HALT) {
+    if (request_out_) {
         return 0;
     }
     if (stamp_due()) {
@@ -304,27 +308,63 @@ static struct link_request *next_request(void *ctx)
         asked_ = MEAS_PERIOD;
         words_[0] = SERVICE_MEAS_SAMPLES;
         write_request(r, FPGA_MEAS_PERIOD, words_, 1);
-    } else if (phase_ == RUN && set_due()) {
-        asked_ = SET;
+    } else {
+        return 0;
+    }
+    request_out_ = 1;
+    return r;
+}
+
+struct link_request *service_traffic_next(void)
+{
+    struct link_request *r = &traffic_;
+
+    if (traffic_out_ || phase_ != RUN || done_) {
+        return 0;
+    }
+    if (set_due()) {
+        traffic_asked_ = SET;
         r->kind = LINK_REQ_SET;
         link_set_begin(&r->set, cfg_.slots, set_);
+    } else if (SERVICE_BULK) {
 #if SERVICE_BULK
-    } else if (phase_ == RUN) {
         /* input 0's playback memory, which nothing plays: its address, then a block */
-        asked_ = BULK;
-        words_[0] = 0;
+        static uint32_t zero;
+
+        traffic_asked_ = BULK;
         if (bulk_data_) {
             write_request(r, FPGA_PB_DATA0, bulk_, BULK_WORDS);
         } else {
-            write_request(r, FPGA_PB_ADDR0, words_, 1);
+            write_request(r, FPGA_PB_ADDR0, &zero, 1);
         }
         bulk_data_ = !bulk_data_;
 #endif
     } else {
         return 0;
     }
-    work_++;
-    request_out_ = 1;
+    traffic_out_ = 1;
+    return r;
+}
+
+void service_traffic_from(struct link_request *(*take)(void), void (*done)(void))
+{
+    traffic_take_ = take;
+    traffic_done_ = done;
+}
+
+static struct link_request *next_request(void *ctx)
+{
+    struct link_request *r;
+
+    (void)ctx;
+    if (phase_ == HALT) {
+        return 0;
+    }
+    r = own_request();
+    if (!r && phase_ == RUN) {
+        r = traffic_take_ ? traffic_take_() : service_traffic_next();
+    }
+    work_ += r != 0;
     return r;
 }
 
@@ -361,8 +401,24 @@ static void stamp_done(int status)
 static void request_done(void *ctx, struct link_request *r, int status)
 {
     (void)ctx;
-    request_out_ = 0;
     requests_[status == LINK_OK ? 0 : status == LINK_MOVED ? 2 : 1]++;
+    if (r == &traffic_) {
+        /* each strobe's set once; before the first strobe the latches hold nothing */
+        if (traffic_asked_ == SET) {
+            set_due_ = board_now() + set_ticks_;
+            if (status == LINK_OK && r->set.seq != set_seq_ && r->set.seq != 0u && now_.n_sets < SETS) {
+                set_seq_ = r->set.seq;
+                now_.set_seq[now_.n_sets] = set_seq_;
+                memcpy(now_.sets[now_.n_sets++], set_, sizeof now_.sets[0]);
+            }
+        }
+        traffic_out_ = 0;
+        if (traffic_done_) {
+            traffic_done_();
+        }
+        return;
+    }
+    request_out_ = 0;
     switch (asked_) {
     case STAMP:
         stamp_half_ = status == LINK_OK;
@@ -402,15 +458,6 @@ static void request_done(void *ctx, struct link_request *r, int status)
         phase_ = RUN;
         set_due_ = board_now();
         break;
-    case SET:
-        set_due_ = board_now() + set_ticks_;
-        /* each strobe's set once; before the first strobe the latches hold nothing */
-        if (status == LINK_OK && r->set.seq != set_seq_ && r->set.seq != 0u && now_.n_sets < SETS) {
-            set_seq_ = r->set.seq;
-            now_.set_seq[now_.n_sets] = set_seq_;
-            memcpy(now_.sets[now_.n_sets++], set_, sizeof now_.sets[0]);
-        }
-        break;
     default:
         break;
     }
@@ -418,7 +465,8 @@ static void request_done(void *ctx, struct link_request *r, int status)
 
 int service_traffic_waiting(void)
 {
-    return request_out_ || phase_ < RUN || (phase_ == RUN && (SERVICE_BULK || set_due() || stamp_due()));
+    return request_out_ || traffic_out_ || phase_ < RUN
+        || (phase_ == RUN && (stamp_due() || (!traffic_take_ && (SERVICE_BULK || set_due()))));
 }
 
 /* ---- the run ---- */
@@ -481,7 +529,7 @@ int service_setup(const struct link_session *s, int (*irq_level)(void), int (*ir
     now_.lat_min = UINT32_MAX;
     memset(requests_, 0, sizeof requests_);
     captures_ = work_ = sec_ = set_seq_ = slot_next_ = 0;
-    running_ = pending_report_ = done_ = request_out_ = bulk_data_ = stamp_half_ = 0;
+    running_ = pending_report_ = done_ = request_out_ = traffic_out_ = bulk_data_ = stamp_half_ = 0;
     memset(&stamp_, 0, sizeof stamp_);
     edge_ticks_ = ticks_per_edge;
     ratio_ = 0;
@@ -604,6 +652,7 @@ int service_second(void)
         r->slot[k].start[1] = s->start[1];
     }
     r->f = now_;
+    r->link = r->busy = now_.work;
     memset(&now_, 0, sizeof now_);
     now_.lat_min = UINT32_MAX;
     /* the link's counters as the two words the FPGA keeps them in; all ones for a read
@@ -677,10 +726,9 @@ void service_print(void)
     field(" ", quantile(f, 99, 100));
     field(" ", f->lat_max);
     field(" pass ", f->pass_max);
-    /* without a kernel the link's share and the processor's are one: the passes that had
-       work, of the second */
-    field(" link ", (uint32_t)((uint64_t)f->work * 1000u / second_ticks_));
-    field(" busy ", (uint32_t)((uint64_t)f->work * 1000u / second_ticks_));
+    /* thousandths of the second: the link's owner, and everything but idling */
+    field(" link ", (uint32_t)((uint64_t)r->link * 1000u / second_ticks_));
+    field(" busy ", (uint32_t)((uint64_t)r->busy * 1000u / second_ticks_));
     field(" standin ", f->standin);
     field(" over ", r->counts.overloads);
     field(" tpms ", board_transport.ticks_per_ms);
@@ -698,6 +746,12 @@ void service_print(void)
         done_ = 1;
     }
     pending_report_ = 0;
+}
+
+void service_shares(link_ticks link, link_ticks busy)
+{
+    shown_.link = link;
+    shown_.busy = busy;
 }
 
 int service_done(void)
