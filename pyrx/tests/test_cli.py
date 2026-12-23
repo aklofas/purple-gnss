@@ -354,9 +354,10 @@ def test_pvt_main_weights_by_cn0_only_for_a_strength_in_db_hz(tmp_path, capsys, 
     assert not falls_back or ("SIGNAL STRENGTH UNIT S/N" in err and "rtklib" in err)
 
 
-def test_pvt_and_rtk_report_a_rejected_file_with_exit_2(tmp_path, capsys):
+def test_pvt_and_rtk_report_a_rejected_file_with_exit_2(tmp_path, capsys, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # the refusal names the file as the command line does
     ephs = constellation()
-    obs, nav = tmp_path / "s.obs", tmp_path / "s.nav"
+    obs, nav = Path("s.obs"), Path("s.nav")
     write_rinex_obs(obs, [truth_epoch(ephs, USUD, 1e-3, tow=28800.0)])
     write_rinex_nav(nav, ephs, {e.prn: 28800.0 for e in ephs})
     obs.write_text(obs.read_text().replace("     3.05", "     2.11", 1))
@@ -365,6 +366,31 @@ def test_pvt_and_rtk_report_a_rejected_file_with_exit_2(tmp_path, capsys):
     err = capsys.readouterr().err
     assert err.count("RINEX 3") == 2 and "Traceback" not in err
     check_golden("cli_rejected.err", err)
+
+
+def test_a_refusal_names_the_file_it_is_of(tmp_path, capsys, monkeypatch):
+    # a command reads two to four files or more: the line alone does not say which
+    monkeypatch.chdir(tmp_path)
+    ephs = constellation()
+    write_rinex_obs("rover.obs", [truth_epoch(ephs, USUD, 1e-3, tow=28800.0)])
+    write_rinex_nav("s.nav", ephs, {e.prn: 28800.0 for e in ephs})
+    text = Path("rover.obs").read_text()
+    at = text.index("\n> ") + 3
+    Path("base.obs").write_text(text[:at] + "xxxx" + text[at + 4 :])
+    Path("old.nav").write_text(Path("s.nav").read_text().replace("     3.05", "     2.11", 1))
+    line = text[:at].count("\n") + 1
+    xyz = ["--base-xyz", *map(str, USUD)]
+    for run, said in (
+        (lambda: rtk_main(["rover.obs", "base.obs", "s.nav", *xyz]), f"base.obs: line {line}: "),
+        (lambda: rtk_main(["base.obs", "rover.obs", "s.nav", *xyz]), f"base.obs: line {line}: "),
+        (lambda: pvt_main(["base.obs", "s.nav"]), f"base.obs: line {line}: "),
+        (lambda: rtk_main(["rover.obs", "rover.obs", "old.nav", *xyz]), "old.nav: a RINEX 3 "),
+        (lambda: rtk_main(["rover.obs", "rover.obs", "s.nav", "--nav-add", "old.nav", *xyz]), "old.nav: a RINEX 3 "),
+        (lambda: pvt_main(["rover.obs", "old.nav"]), "old.nav: a RINEX 3 "),
+    ):  # fmt: skip
+        assert run() == 2
+        err = capsys.readouterr().err
+        assert err.startswith(said) and err.count("\n") == 1 and err.count(".obs") + err.count(".nav") == 1
 
 
 def test_rtk_reports_a_malformed_header_with_exit_2(tmp_path, capsys):
@@ -1111,11 +1137,11 @@ def test_pvt_and_rtk_refuse_a_navigation_file_of_another_version_or_kind(
     other.write_text(f"{version:>9s}" + text[9:])
     rtk = [str(obs), str(obs), str(nav), "--base-xyz", *map(str, USUD), "--signals", "G1C"]
     for run, message in (
-        (lambda: pvt_main([str(obs), str(other)]), "a RINEX 3 navigation file is required"),
-        (lambda: pvt_main([str(obs), str(obs)]), "not a RINEX navigation file"),
-        (lambda: rtk_main([*rtk, "--nav-add", str(other)]), "a RINEX 3 navigation file is required"),
-        (lambda: rtk_main([*rtk, "--nav-add", str(obs)]), "not a RINEX navigation file"),
-    ):
+        (lambda: pvt_main([str(obs), str(other)]), f"{other}: a RINEX 3 navigation file is required"),
+        (lambda: pvt_main([str(obs), str(obs)]), f"{obs}: not a RINEX navigation file"),
+        (lambda: rtk_main([*rtk, "--nav-add", str(other)]), f"{other}: a RINEX 3 navigation file is required"),
+        (lambda: rtk_main([*rtk, "--nav-add", str(obs)]), f"{obs}: not a RINEX navigation file"),
+    ):  # fmt: skip
         assert run() == 2
         assert capsys.readouterr().err.strip() == message
 

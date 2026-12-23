@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import time
+from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime
 from math import degrees, inf, nan
@@ -561,18 +562,31 @@ def _solution_line(sol) -> str:
 
 def _refusal(e: Exception) -> str:
     """The line for a file a reader refuses (a file outside the profile the readers
-    accept) or cannot open, which names the path."""
+    accept; `_named` puts its path there) or cannot open, which names the path."""
     if isinstance(e, OSError) and e.filename is not None and e.strerror:
         return f"{e.filename}: {e.strerror}"
     return str(e)
 
 
+@contextmanager
+def _named(path):
+    """Puts the file's name in front of a reader's refusal that lacks it: a command reads
+    several files, and a line number alone does not say which."""
+    try:
+        yield
+    except ValueError as e:
+        if str(path) in str(e):
+            raise
+        raise ValueError(f"{path}: {e}") from None
+
+
 def _station_file(path, delta, signals, tlim):
     """The antenna offset (`delta` when given, else the header's) and the epochs of one
     observation file, from one expansion of it."""
-    lines = observation_lines(path)
-    delta = delta or read_rinex_header(path, lines).delta_enu
-    return delta, read_rinex_observations(path, signals, tlim, lines)
+    with _named(path):
+        lines = observation_lines(path)
+        delta = delta or read_rinex_header(path, lines).delta_enu
+        return delta, read_rinex_observations(path, signals, tlim, lines)
 
 
 def pvt_main(argv: list[str] | None = None) -> int:
@@ -592,11 +606,13 @@ def pvt_main(argv: list[str] | None = None) -> int:
     tlim = _time_limits(args.ts, args.te)
     t0 = time.perf_counter()
     try:
-        lines = observation_lines(args.obs)  # header and epochs from one expansion
-        epochs = read_rinex_obs(args.obs, tlim, lines)
-        unit = signal_strength_unit(args.obs, lines)
-        del lines
-        ephs, iono = read_rinex_nav(args.nav)
+        with _named(args.obs):
+            lines = observation_lines(args.obs)  # header and epochs from one expansion
+            epochs = read_rinex_obs(args.obs, tlim, lines)
+            unit = signal_strength_unit(args.obs, lines)
+            del lines
+        with _named(args.nav):
+            ephs, iono = read_rinex_nav(args.nav)
     except (ValueError, OSError) as e:
         print(_refusal(e), file=sys.stderr)
         return 2
@@ -633,7 +649,8 @@ def _navigation(paths: list[str]):
     system therefore changes nothing about it."""
     ephs, iono, zeros, systems = [], None, None, set()
     for path in paths:
-        more, more_iono = read_rinex_nav(path)
+        with _named(path):
+            more, more_iono = read_rinex_nav(path)
         new = {e.system for e in more} - systems
         ephs += [e for e in more if e.system in new]
         systems |= new
