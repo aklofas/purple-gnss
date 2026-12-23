@@ -81,7 +81,7 @@ define compile
 $(call objects,$(1)): $(1) $(BUILD)/options | paths
 	$$(CC) $$(CFLAGS) $(2) -c $$< -o $$@
 endef
-BOARD_SOURCES = $(TARGET)/board.c $(TARGET)/ospi.c link/fpga_link.c
+BOARD_SOURCES = $(TARGET)/board.c $(TARGET)/ospi.c $(TARGET)/report.c link/fpga_link.c
 $(foreach source,$(DEVICE_SOURCES) $(BOARD_SOURCES),$(eval $(call compile,$(source),)))
 $(foreach program,id playback corrupt,$(eval $(call compile,$(TARGET)/$(program).c,)))
 $(eval $(call compile,$(TARGET)/playback_l5.c,'-DPILOT_DATA_H="data_$(PILOT).h"'))

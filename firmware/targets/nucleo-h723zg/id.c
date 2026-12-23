@@ -12,6 +12,7 @@
  * build adds IO2 PE2 (CN10-25) to JP5-26 and IO3 PD13 (CN10-19) to JP5-18.
  */
 #include "board.h"
+#include "report.h"
 
 static void report(const char *name, uint32_t got, uint32_t expected)
 {
@@ -25,43 +26,6 @@ static void report(const char *name, uint32_t got, uint32_t expected)
     }
 }
 
-/* One register. A read that failed prints its address and status and gives 0: a pass with
-   such a line has failed. */
-static uint32_t rd(uint16_t addr)
-{
-    uint32_t v = 0;
-    int status = link_read(addr, &v, 1, 0);
-
-    if (status != LINK_OK) {
-        console_puts("READ_FAILED ");
-        console_hex(addr);
-        console_putc(' ');
-        console_hex((uint32_t)status);
-        console_puts("\n");
-    }
-    return v;
-}
-
-/* A write that did not go out prints its address and status: a pass with such a line has
-   failed. */
-static void wrn(uint16_t addr, const uint32_t *words, uint32_t n)
-{
-    int status = link_write(addr, words, n, 0);
-
-    if (status != LINK_OK) {
-        console_puts("WRITE_FAILED ");
-        console_hex(addr);
-        console_putc(' ');
-        console_hex((uint32_t)status);
-        console_puts("\n");
-    }
-}
-
-static void wr(uint16_t addr, uint32_t v)
-{
-    wrn(addr, &v, 1);
-}
-
 int main(void)
 {
     board_init();
@@ -71,7 +35,7 @@ int main(void)
     uint32_t pass = 0;
     for (;;) {
         uint32_t idver[2] = {0, 0};
-        uint32_t scratch, back = 0, failures;
+        uint32_t scratch, back = 0, failures, link_status, link_status2;
         int status;
 
         console_puts("pass ");
@@ -81,11 +45,7 @@ int main(void)
         failures = link_read_failures();
         status = link_read(FPGA_ID, idver, 2, 1);  /* one burst: ID then VERSION */
         if (status != LINK_OK) {
-            console_puts("READ_FAILED ");
-            console_hex(FPGA_ID);
-            console_putc(' ');
-            console_hex((uint32_t)status);
-            console_puts("\n");
+            report_failure("READ_FAILED", FPGA_ID, status);
         }
         report("ID      ", idver[0], FPGA_ID_VALUE);
         report("VERSION ", idver[1], FPGA_VERSION_ALL);
@@ -96,8 +56,9 @@ int main(void)
         wr(FPGA_PB_ADDR(0), scratch);
         back = rd(FPGA_PB_ADDR(0));
         report("PB_ADDR ", back, scratch);
-        report("LINK_STATUS", link_status(), 0);
-        report("LINK_STATUS2", link_status2(), 0);
+        counter_words(&link_status, &link_status2);
+        report("LINK_STATUS", link_status, 0);
+        report("LINK_STATUS2", link_status2, 0);
         report("READ_FAILURES", link_read_failures() - failures, 0);
 
         led_toggle();

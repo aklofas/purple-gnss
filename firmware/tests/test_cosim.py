@@ -63,7 +63,8 @@ def test_a_pass_against_the_simulated_core(program, lanes, judge, expected, para
     subprocess.run(
         ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", f"-DLINK_QUAD={int(lanes == 4)}",
          f"-I{TARGET}", f"-I{FIRMWARE / 'link'}", f"-I{BUILD}", "-o", str(exe),
-         str(TARGET / f"{program}.c"), str(COSIM / "board_cosim.c"), str(FIRMWARE / "link" / "fpga_link.c")],
+         str(TARGET / f"{program}.c"), str(TARGET / "report.c"), str(COSIM / "board_cosim.c"),
+         str(FIRMWARE / "link" / "fpga_link.c")],
         check=True,
     )  # fmt: skip
     console = OUT / f"{program}-{lanes}-{'-'.join(str(v) for v in parameters.values())}.console"

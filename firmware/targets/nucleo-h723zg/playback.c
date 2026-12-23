@@ -15,47 +15,11 @@
  * Wiring and console as in id.c.
  */
 #include "board.h"
+#include "report.h"
 #include "data.h"
 
 #define MAX_DUMPS 16u
 #define MAX_POLLS 100000u   /* playback lasts about 2 ms; this is seconds */
-
-/* One register. A read that failed prints its address and status and gives 0: a pass with
-   such a line has failed. */
-static uint32_t rd(uint16_t addr)
-{
-    uint32_t v = 0;
-    int status = link_read(addr, &v, 1, 0);
-
-    if (status != LINK_OK) {
-        console_puts("READ_FAILED ");
-        console_hex(addr);
-        console_putc(' ');
-        console_hex((uint32_t)status);
-        console_puts("\n");
-    }
-    return v;
-}
-
-/* A write that did not go out prints its address and status: a pass with such a line has
-   failed. */
-static void wrn(uint16_t addr, const uint32_t *words, uint32_t n)
-{
-    int status = link_write(addr, words, n, 0);
-
-    if (status != LINK_OK) {
-        console_puts("WRITE_FAILED ");
-        console_hex(addr);
-        console_putc(' ');
-        console_hex((uint32_t)status);
-        console_puts("\n");
-    }
-}
-
-static void wr(uint16_t addr, uint32_t v)
-{
-    wrn(addr, &v, 1);
-}
 
 static void label(uint32_t k, const char *name)
 {
@@ -81,7 +45,7 @@ static void run_channel(uint32_t k, uint32_t n_sums)
 {
     static struct dump dumps[MAX_DUMPS];
     uint32_t n = 0, dropped = 0, polls = 0, pending, status = 0, last = 0;
-    uint32_t failures = link_read_failures();
+    uint32_t failures = link_read_failures(), link_status, link_status2;
 
     wr(FPGA_CTRL, FPGA_CTRL_RESET);                     /* counters and registers; the RAMs keep */
 
@@ -157,8 +121,9 @@ static void run_channel(uint32_t k, uint32_t n_sums)
     show(k, "SAMPLE_CNT_LO", rd(FPGA_SAMPLE_CNT_LO));
     show(k, "STATUS", status);
     show(k, "POLLS", polls);
-    show(k, "LINK_STATUS", link_status());
-    show(k, "LINK_STATUS2", link_status2());
+    counter_words(&link_status, &link_status2);
+    show(k, "LINK_STATUS", link_status);
+    show(k, "LINK_STATUS2", link_status2);
     show(k, "READ_FAILURES", link_read_failures() - failures);
 }
 
