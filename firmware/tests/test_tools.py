@@ -156,6 +156,12 @@ def test_the_options_line_names_seven_options():
     )
 
 
+@pytest.mark.parametrize("given", [[], ["--archived", "--log", "x"]])
+def test_a_checker_judges_no_pass_without_the_rows_options(given):
+    with pytest.raises(SystemExit):
+        check.arguments("x").parse_args(["--channels", "2", "--build-id", "1", *given])
+
+
 # ---- the two-band playback program ----
 
 EXPECTED_L5 = {

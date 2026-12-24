@@ -78,31 +78,25 @@ def pass_values(lines: list[str]) -> dict[str, int]:
     return values
 
 
-def pass_checks(lines: list[str], n_channels: int, build_id: int, options: str | None) -> dict:
+def pass_checks(lines: list[str], n_channels: int, build_id: int, options: str) -> dict:
     """What a pass must show whatever its channels returned: name -> (got, expected)."""
     values = pass_values(lines)
     whole = bool(lines) and lines[0].startswith("pass ") and lines[-1] == "end pass"
-    checks = {
+    return {
         "the pass is whole, from its pass line to end pass": (whole, True),
         "N_CHANNELS of the image asked for": (values.get("N_CHANNELS"), n_channels),
         "BUILD_ID of the image asked for": (values.get("BUILD_ID"), build_id),
         # anywhere in a line: a failure can be printed behind a name already on the console
         "reads and writes that returned a failure": ([l for l in lines if "_FAILED " in l], []),
+        "the program and its make options": ([l for l in lines if l.startswith("OPTIONS ")], [options]),
+        "read frames that failed their check in the whole pass": (values.get("PASS_READ_FAILURES"), 0),
+        "a session was opened": ("SESSION" in values, True),
     }
-    if options is not None:
-        checks |= {
-            "the program and its make options": ([l for l in lines if l.startswith("OPTIONS ")], [options]),
-            "read frames that failed their check in the whole pass": (values.get("PASS_READ_FAILURES"), 0),
-            "a session was opened": ("SESSION" in values, True),
-        }
-    return checks
 
 
-def check(lines: list[str], expected: dict, n_channels: int, build_id: int, options: str | None) -> bool:
+def check(lines: list[str], expected: dict, n_channels: int, build_id: int, options: str) -> bool:
     """Print every check of a pass's console lines against the model's `expected` and the row:
-    an image of `n_channels` channels with `build_id`, the program's `options` line (None for
-    a log saved before a pass printed that line and its own count of failed reads: neither is
-    asked for)."""
+    an image of `n_channels` channels with `build_id`, the program's `options` line."""
     channels: dict[int, dict] = {}
     for line in lines:
         f = line.split()
@@ -164,11 +158,8 @@ def arguments(description: str) -> argparse.ArgumentParser:
                    help="N_CHANNELS of the image the row asks for")
     p.add_argument("--build-id", type=lambda s: int(s, 16), required=True, metavar="HEX",
                    help="BUILD_ID of that image (its report.txt has it)")
-    g = p.add_mutually_exclusive_group(required=True)
-    g.add_argument("--options", type=int, nargs=len(OPTIONS), metavar=OPTIONS, help="the make options the row asks for")
-    g.add_argument("--archived", action="store_true",
-                   help="with --log: the log is from before a pass printed its OPTIONS and "
-                        "PASS_READ_FAILURES lines, and neither is asked for")
+    p.add_argument("--options", type=int, nargs=len(OPTIONS), required=True, metavar=OPTIONS,
+                   help="the make options the row asks for")
     p.add_argument("--log", type=Path, help="judge every pass of this saved row log, not one from the console")
     p.add_argument("--passes", type=int, metavar="N",
                    help="with --log: the number of passes the row asked for (default: at least one)")
@@ -180,9 +171,9 @@ def run(parser: argparse.ArgumentParser, program: str, judge) -> int:
     """The exit status of a checker: `judge(lines, options)` on one pass from the console, or
     on every pass of a saved log, which must hold as many whole passes as were asked for."""
     args = parser.parse_args()
-    if args.log is None and (args.archived or args.passes is not None):
-        parser.error("--archived and --passes go with --log")
-    options = None if args.archived else options_line(program, args.options)
+    if args.log is None and args.passes is not None:
+        parser.error("--passes goes with --log")
+    options = options_line(program, args.options)
     if args.log is None:
         lines = read_pass(args.port or console_port())
         print("\n".join(lines))

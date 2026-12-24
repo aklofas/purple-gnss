@@ -94,20 +94,16 @@ def check(runs: list[dict], expected: dict, n_channels: int) -> list[tuple[str, 
     return out
 
 
-def check_pass(lines: list[str], expected: dict, n_channels: int, build_id: int, options: str | None) -> bool:
+def check_pass(lines: list[str], expected: dict, n_channels: int, build_id: int, options: str) -> bool:
     """Print every check of a pass's console lines against the model's `expected` and the row:
-    an image of `n_channels` channels with `build_id`, the program's `options` line (None for
-    a log saved before a pass printed that line, its signals and its own count of failed
-    reads: none of them is asked for)."""
-    checks = pass_checks(lines, n_channels, build_id, options)
-    if options is not None:
-        values = pass_values(lines)
-        checks |= {
-            "the pilot's signal": ([l for l in lines if l.startswith("PILOT_SIGNAL ")],
-                                   [f"PILOT_SIGNAL {expected['signal']}"]),
-            "the pilot's PRN": (values.get("PILOT_PRN"), expected["prn"]),
-            "the C/A PRN": (values.get("CA_PRN"), expected["ca_prn"]),
-        }
+    an image of `n_channels` channels with `build_id`, the program's `options` line."""
+    values = pass_values(lines)
+    checks = pass_checks(lines, n_channels, build_id, options) | {
+        "the pilot's signal": ([l for l in lines if l.startswith("PILOT_SIGNAL ")],
+                               [f"PILOT_SIGNAL {expected['signal']}"]),
+        "the pilot's PRN": (values.get("PILOT_PRN"), expected["prn"]),
+        "the C/A PRN": (values.get("CA_PRN"), expected["ca_prn"]),
+    }
     ok = True
     for name, (got, exp) in checks.items():
         good = got == exp
