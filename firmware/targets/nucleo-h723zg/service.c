@@ -45,6 +45,14 @@
 #ifndef SERVICE_MEAS_SAMPLES
 #define SERVICE_MEAS_SAMPLES 7500000u
 #endif
+/* The time the setup may take, from the SERVICE line to the last slot's start, and the
+   time after which a pass that still finds dumps pending returns to the shell. */
+#ifndef SERVICE_SETUP_US
+#define SERVICE_SETUP_US 5000000u
+#endif
+#ifndef SERVICE_PASS_US
+#define SERVICE_PASS_US 100000u
+#endif
 /* The sample clock's rated frequency: a measured ratio of the clocks far from the rated
    one is not taken. */
 #ifndef SERVICE_SAMPLE_HZ
@@ -108,7 +116,7 @@ static int (*capture_)(link_ticks *t);
 static uint32_t captures_, work_, sec_;
 static uint64_t ratio_;
 static link_ticks second_ticks_, set_ticks_, bin_ticks_, second_due_, set_due_;
-static int running_, pending_report_, done_;
+static int running_, pending_report_, done_, idle_;
 /* the program's own requests, one at a time, and the traffic's, one at a time */
 static struct link_request request_, traffic_;
 static int phase_, asked_, request_out_, traffic_asked_, traffic_out_, bulk_data_;
@@ -122,7 +130,7 @@ static uint32_t halt_words_[2], halt_n_;
 static struct link_ratio stamp_;
 static uint32_t edge_ticks_, stamp_words_[4];
 static int stamp_half_;
-static link_ticks stamp_due_, measure_end_;
+static link_ticks stamp_due_, measure_end_, setup_end_;
 static struct link_meas set_[FPGA_N_SLOTS];
 #if SERVICE_BULK
 static uint32_t bulk_[BULK_WORDS];
@@ -535,7 +543,7 @@ int service_setup(const struct link_session *s, int (*irq_level)(void), int (*ir
     now_.lat_min = UINT32_MAX;
     memset(requests_, 0, sizeof requests_);
     captures_ = work_ = sec_ = set_seq_ = slot_next_ = 0;
-    running_ = pending_report_ = done_ = request_out_ = traffic_out_ = bulk_data_ = stamp_half_ = 0;
+    running_ = pending_report_ = done_ = idle_ = request_out_ = traffic_out_ = bulk_data_ = stamp_half_ = 0;
     memset(&stamp_, 0, sizeof stamp_);
     stamp_.rated = (((uint64_t)board_transport.ticks_per_ms * 1000u) << 32) / SERVICE_SAMPLE_HZ;
     edge_ticks_ = ticks_per_edge;
@@ -574,6 +582,7 @@ int service_setup(const struct link_session *s, int (*irq_level)(void), int (*ir
         .handler = {.dump = on_dump, .verdict = on_verdict},
         .margin_samples = 12, .margin_ticks = 4, .margin_ppm = 50,
         .check_period = ticks(SERVICE_CHECK_US),
+        .pass_max = ticks(SERVICE_PASS_US),
         .request_words_max = 64,
         .irq_level = irq_level, .irq_capture = irq_capture ? capture : 0,
         .next_request = next_request, .request_done = request_done,
@@ -595,6 +604,7 @@ int service_setup(const struct link_session *s, int (*irq_level)(void), int (*ir
     }
     stamp_due_ = board_now();
     measure_end_ = stamp_due_ + MEASURE_EDGES * edge_ticks_;
+    setup_end_ = stamp_due_ + ticks(SERVICE_SETUP_US);
     return 0;
 }
 
@@ -614,10 +624,16 @@ int service_pass(void)
     if (took > now_.pass_max) {
         now_.pass_max = took;
     }
-    if (work_ != work) {
+    idle_ = work_ == work;
+    if (!idle_) {
         now_.work += took;      /* a pass that took a dump or sent a request's frame */
     }
     return status;
+}
+
+int service_idle(void)
+{
+    return idle_;
 }
 
 int service_second(void)
@@ -625,9 +641,15 @@ int service_second(void)
     struct report *r = &shown_;
     struct link_counters c = {0, 0, 0, 0};
 
+    if (phase_ < RUN && !done_ && due(setup_end_)) {
+        /* the dumps of the slots that run leave the next slot's programming no room, or
+           the link gives the requests no answer */
+        halt("SETUP_FAILED", (uint32_t)phase_, slot_next_, 2);
+    }
     if (phase_ == HALT && !done_) {
-        /* no run: SLOT_FAILED with the slot and what its programming returned, or
-           RATIO_FAILED with the event number last read */
+        /* no run: SLOT_FAILED with the slot and what its programming returned,
+           RATIO_FAILED with the event number last read, or SETUP_FAILED with where the
+           setup was (1: programming a slot) and the slot it had come to */
         line(halt_name_, halt_words_, halt_n_);
         done_ = 1;
         return 0;

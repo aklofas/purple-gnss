@@ -150,6 +150,9 @@ SERVICE = {
     # codes long enough that programming the last slot outlasts a code period of the others
     "service-slot-by-request": (4, PERIOD4, ("--short", "2", "--long", "2", "--long-len", "3600"), {}, 4, {}),
     "service-n1-refused": (4, PERIOD4, SHORT, {}, 1, {}),
+    # a code period a quarter of the one four slots can be served at: two slots' dumps
+    # take all the time there is, and the third is never programmed
+    "service-overloaded": (4, PERIOD4 // 4, SHORT, {"SERVICE_SETUP_US": 600, "SERVICE_PASS_US": 100}, 4, {}),
 }
 SECONDS, DUMPS_A_SECOND = 4, 10
 LINK_MOVED = 8  # a link counter moved while a job ran
@@ -169,7 +172,7 @@ def service(name: str) -> SimpleNamespace:
     options = {"LINK_QUAD": int(lanes == 4), "SERVICE_SECONDS": SECONDS,
                "SERVICE_SECOND_US": period * DUMPS_A_SECOND // 100, "SERVICE_CHECK_US": period // 40,
                "SERVICE_RATIO_Q32": "0xA00000000ull", "SERVICE_IRQ": 0,
-               "SERVICE_SAMPLE_HZ": "100000000u"} | options  # fmt: skip
+               "SERVICE_SAMPLE_HZ": "100000000u", "SERVICE_SETUP_US": 100000} | options  # fmt: skip
     options = {k: v for k, v in options.items() if v is not None}
     exe = out / "service"
     subprocess.run(
@@ -287,6 +290,17 @@ def test_a_slot_whose_programming_met_a_damaged_write_ends_the_run():
     # slot 0 was served to the end; no step of slots 2 and 3 was ever written
     assert [f for f in run.frames if f.write and f.addr == R.dump_ack(0)]
     assert not [f for f in run.frames if f.write and f.addr >= R.ch(2, 0)]
+
+
+def test_a_setup_that_does_not_finish_ends_the_run_with_a_line():
+    run = service("service-overloaded")
+    # where the setup was (1: programming a slot) and the slot it had come to
+    line = next(s for s in run.text.splitlines() if s.startswith("SETUP_FAILED"))
+    assert line.split()[1] == "0x00000001" and int(line.split()[2], 16) in (1, 2, 3)
+    assert "END" not in run.text and "S" not in run.lines
+    assert run.verdict.no_verdict and run.verdict.status == 2
+    # the slots that ran were served to the end
+    assert len([f for f in run.frames if f.write and f.addr == R.dump_ack(0)]) > 20
 
 
 def test_bulk_writes_go_between_the_dumps():

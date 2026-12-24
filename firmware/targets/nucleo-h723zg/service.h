@@ -53,6 +53,10 @@ void service_ratio(uint64_t ticks_per_sample_q32);
 /* link_service_pass, with its time taken. */
 int service_pass(void);
 
+/* 1 when the last pass took no dump and sent no frame of a request: a shell whose dump
+   line reads high all the same has nothing to serve on it. */
+int service_idle(void);
+
 /* 1 when traffic is waiting for a pass: a shell that sleeps on the dump line does not. */
 int service_traffic_waiting(void);
 
@@ -67,9 +71,10 @@ struct link_request *service_traffic_next(void);
 void service_traffic_from(struct link_request *(*take)(void), void (*done)(void));
 
 /* Between two passes, by the link's owner: 1 when a second of the run has ended; its
-   figures are set aside for service_print. A slot whose programming failed, or a ratio
-   that could not be measured, ends the run here, with a SLOT_FAILED or RATIO_FAILED line
-   and no END. */
+   figures are set aside for service_print. A slot whose programming failed, a ratio
+   that could not be measured, or a setup that has not started the last slot five seconds
+   after the SERVICE line ends the run here, with a SLOT_FAILED, RATIO_FAILED or
+   SETUP_FAILED line and no END. */
 int service_second(void);
 
 /* After a service_second that returned 1, from a shell that measures them: the ticks of

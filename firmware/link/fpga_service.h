@@ -151,6 +151,7 @@ struct link_service_cfg {
        time allowed (the error of the clock ratio) */
     uint32_t margin_samples, margin_ticks, margin_ppm;
     link_ticks check_period;        /* ticks between two checks of the link counters */
+    link_ticks pass_max;            /* ticks after which a pass returns with dumps pending; 0: never */
     uint32_t request_words_max;     /* words in one frame of a request, 256 at most */
     /* The DUMP_IRQ line, or both NULL where it is not read. irq_level: 1 while it is
        high. irq_capture: 1 and the instant of its newest rise, by the transport's clock,
@@ -204,16 +205,20 @@ void link_service_set_ratio(uint64_t ticks_per_sample_q32);
    when the nearest deadline of the slots still pending is farther off than such a frame
    takes (its timeout until one has been seen, then the longest seen) plus the longest
    service of a slot seen. With nothing pending, requests run a frame at a time between
-   reads of DUMP_PENDING, while the line is low where it is read. One write request at a
-   time is in doubt: its result comes with the next check, LINK_MOVED when a counter
-   moved (the frames are not sent again), and no other request starts before.
+   reads of DUMP_PENDING. Where the line is read, one that is high after such a read holds
+   the request back for one call, which serves the dump that landed; a line that is high
+   after the next read found nothing again (stuck, or a slot's that is not served) holds
+   nothing back. One write request at a time is in doubt: its result comes with the next
+   check, LINK_MOVED when a counter moved (the frames are not sent again), and no other
+   request starts before.
 
    The clock is compared by signed difference: a caller that stays away for half its
    range (2^31 ticks) has evidence that means nothing.
 
-   LINK_OK: nothing is pending. LINK_SESSION_OVER: the session ended, or the service was
-   not set up for it; a request under way has been reported with that status. Or the
-   failure of a read of DUMP_PENDING: call again. */
+   LINK_OK: nothing is pending. LINK_BUSY: dumps land faster than they are served, and the
+   pass has lasted pass_max ticks: call again. LINK_SESSION_OVER: the session ended, or the
+   service was not set up for it; a request under way has been reported with that status.
+   Or the failure of a read of DUMP_PENDING: call again. */
 int link_service_pass(void);
 
 struct link_service_counts {
