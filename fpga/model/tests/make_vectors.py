@@ -325,6 +325,22 @@ def _():
     return Vector("L5", 18, _plain(dumps))
 
 
+# a 20 ms sum whose parts are too large for their squares to be doubles (I = -191,271,811
+# and Q = 275,633,683: the sum of the two squares and their difference, formed of doubles,
+# are both off in the last place). It is the last sum before the second lock window closes,
+# so that both are in that window's lock value
+@vector("l5-sum-power")
+def _():
+    dumps = _coded(L5, 18, 2000)
+    code = L5.secondary(18)
+    for n in range(20):
+        count = SYNC + 1 + 20 * 23 + n
+        chip = int(code[(count - 1 - ORIGIN) % len(code)])
+        ip, qp = (-9_563_601, 13_781_687) if n == 0 else (-9_563_590, 13_781_684)
+        dumps[count - 1] = _with_prompt(dumps[count - 1], chip * ip, chip * qp)
+    return Vector("L5", 18, _plain(dumps))
+
+
 # noise alone: the window of the pull-in is not judged on phase, the two after it are bad,
 # and the track ends with the third; two dumps more find it ended
 @vector("l1-noise")

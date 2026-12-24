@@ -10,6 +10,7 @@ completed, coasted, and so on. A vector that shows other events is a defect of t
 of this table, and is never settled by filling the vector again.
 """
 
+import math
 from dataclasses import replace
 
 import make_vectors
@@ -119,6 +120,14 @@ EXPECTED = {
     "l5-limits": (
         1550,
         {"window": [999], "sync": [1506], "sum": [1526, 1546], "symbol": [1516, 1526, 1536, 1546]},
+        None,
+    ),
+    # one sum too large for doubles, the last before the second window closes; that window
+    # is bad on phase, the first such
+    "l5-sum-power": (
+        2000,
+        {"window": [999, 1999], "sync": [1506], "sum": every(1526, 1986, 20),
+         "symbol": every(1516, 1996, 10)},
         None,
     ),
     # the windows after the pull-in's are bad: the track ends with the third
@@ -328,3 +337,32 @@ def test_the_limits_are_the_channel_s():
     # a sum of twenty prompts at the limit is taken whole, without an error
     assert records["phase_valid"][1526] and records["phase_error"][1526] == 0.0
     assert not records["ended"].any()
+
+
+def test_a_sum_s_power_is_formed_in_integers():
+    _, records = _vector("l5-sum-power")
+    i, q = -191_271_811, 275_633_683  # the 20 ms sum that ends at record 1986
+    code = make_vectors.L5.secondary(18)
+    chips = [int(code[(k - make_vectors.ORIGIN) % len(code)]) for k in range(1967, 1987)]
+    sums = records["sums"][1967:1987].astype(np.int64)
+    assert int(sums[:, 2] @ chips) == i and int(sums[:, 3] @ chips) == q
+    assert (abs(sums[:, 2:4]) < 2**24).all()
+    # the squares of its parts are no doubles: their sum and their difference formed of
+    # doubles, of the parts or of the squares, are not the integers' rounded once
+    power, difference = float(i * i + q * q), float(i * i - q * q)
+    power_of_doubles = float(i) * float(i) + float(q) * float(q)
+    difference_of_doubles = float(i) * float(i) - float(q) * float(q)
+    assert power_of_doubles == float(i * i) + float(q * q) != power
+    assert difference_of_doubles == float(i * i) - float(q * q) != difference
+    # the second window's lock value: the 507 single prompts from epoch 1001 to the sync,
+    # 23 sums of twenty prompts of 1000 in phase, and this one. Either fault moves it
+    small = 507 * 1000**2 + 23 * 20_000**2
+    lock = (small + difference) / (small + power)
+    assert records["phase_lock"][1999] == lock and records["lock_valid"][1999]
+    assert lock != (small + difference) / (small + power_of_doubles)
+    assert lock != (small + difference_of_doubles) / (small + power)
+    assert lock != (small + difference_of_doubles) / (small + power_of_doubles)
+    assert -0.36 < lock < -0.34 and not records["ended"].any()
+    # the sum is taken: its twenty prompts lie along one line, 0.347 cycle from the carrier
+    assert records["phase_valid"][1986] and not records["coasting"][1986]
+    assert records["phase_error"][1986] == math.atan2(q, i) / (2.0 * math.pi)
