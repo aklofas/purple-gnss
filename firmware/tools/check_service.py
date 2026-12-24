@@ -12,8 +12,8 @@ K line with the count and the CRC at a slot's first mark: the dump after which a
 not shown to be in time, or the last one before a dump was lost.
 
 A run HOLDS when every slot's CRC equals the model's in every second and nothing went wrong:
-no mark, no lost dump, no overload, the link counters and the failed reads at zero, no
-failed request. A slot that was marked is compared through its mark and left out from there
+no mark, no lost dump, no second without a dump of a slot, no overload, the link counters
+and the failed reads at zero, no failed request. A slot that was marked is compared through its mark and left out from there
 on, and the run DOES NOT HOLD. A CRC or a latch that differs from the model's with no mark
 before it on that slot is an UNMARKED MISMATCH. A log that is not one whole run of the row
 asked for, line for line, gets NO VERDICT. Exit status 0 holds, 1 does not hold, 2 an
@@ -259,13 +259,15 @@ def _judge(text, period, slots, row, cache, jobs) -> tuple[list[str], list[str]]
 
     # what the model must give: each slot's stream through the last count that is compared,
     # and its latches up to the mark
-    jobs_, compared = [], []
+    jobs_, compared, stalled = [], [], {}
     for k in range(n_slots):
         mark = k_lines.get(k)
         rows = [s[sec, k] for sec in secs]
         for a, b in itertools.pairwise(rows):
             if any(y < x for x, y in zip((a[0], a[2], a[3]), (b[0], b[2], b[3]), strict=True)):
                 raise NoVerdict(f"slot {k}: a count that went back")
+        # the CRC through a count that stands still is the model's for as long as it does
+        stalled[k] = next((sec for sec, a, b in zip(secs, [(0,), *rows], rows, strict=False) if b[0] == a[0]), None)
         for count, _, gaps, marks in rows:
             if (marks and (mark is None or mark[0] > count)) or (gaps and not marks):
                 raise NoVerdict(f"slot {k}: a mark or a lost dump without the slot's K line before it")
@@ -298,6 +300,8 @@ def _judge(text, period, slots, row, cache, jobs) -> tuple[list[str], list[str]]
             reasons.append(f"slot {k}: marked at dump {mark[0]}")
         if s[seconds, k][2]:
             reasons.append(f"slot {k}: {s[seconds, k][2]} dumps lost")
+        if stalled[k]:
+            reasons.append(f"slot {k}: no dump in second {stalled[k]}")
     # the counts run on: each is reported in the first second that shows it
     counts = (
         (t, 8, "{} overloads"),
