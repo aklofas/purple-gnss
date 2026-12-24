@@ -16,8 +16,7 @@ from pyrx.acquisition import acquire_l1ca
 from pyrx.codes import gps_ca
 from pyrx.samples import read_samples
 
-from fpgamodel.channel import Channel, code_step, nco_step
-from fpgamodel.compare import start_phase
+from fpgamodel.channel import Channel, code_step, nco_step, start_phase
 from fpgamodel.quantize import code_bits, pack_words, to_sign_mag
 from paths import BUILD
 

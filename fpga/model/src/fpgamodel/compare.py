@@ -17,22 +17,10 @@ import numpy as np
 from pyrx.correlator import correlate
 from pyrx.signalspec import L1CA, SignalSpec
 
-from fpgamodel.channel import Channel, code_step, nco_step
+from fpgamodel.channel import Channel, code_step, nco_step, start_phase
 from fpgamodel.quantize import code_bits
 
 PROMPT = np.array([0.0])
-
-
-def start_phase(code_offset_s: float, chip_rate: float, code_len: int = 1023) -> tuple[int, int]:
-    """Quarter-chip index and 32-bit fraction of the code phase at sample 0 when a period of
-    the `code_len`-chip code starts `code_offset_s` seconds in."""
-    n_q = 4 * code_len
-    q = (-code_offset_s * 4.0 * chip_rate) % n_q  # n_q itself for a tiny positive offset
-    chip_q = int(np.floor(q))
-    frac = round((q - chip_q) * 2**32)
-    if frac == 2**32:
-        chip_q, frac = chip_q + 1, 0
-    return chip_q % n_q, frac
 
 
 def _chip_rate(doppler: float, spec: SignalSpec) -> float:
