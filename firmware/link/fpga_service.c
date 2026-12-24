@@ -491,28 +491,34 @@ static int run_check(void)
     }
     for (uint32_t k = 0; k < n_channels_; k++) {
         const uint32_t bit = 1u << k;
+        uint32_t kept = 0;
 
         if (repeated & bit) {
             counts_.repeats++;
         }
         for (uint32_t i = 0; i < n_verdicts_[k]; i++) {
             struct verdict *v = &verdicts_[k][i];
-            int in_time = v->in_time;
 
             if (unknown & bit) {
-                in_time = 0;
+                v->in_time = 0;
             } else if (repeated & bit) {
                 /* the pair may have landed only with the repeat */
                 if (i + 1u == n_verdicts_[k] && v->have_evidence) {
                     v->latency = link_commit_time((int)k) - v->evidence;
-                    in_time = in_time && v->latency < v->allowed;
+                    v->in_time = v->in_time && v->latency < v->allowed;
                 } else {
-                    in_time = 0;
+                    v->in_time = 0;
+                }
+                if (v->in_time) {
+                    /* in time if the repeat landed, which the next check says */
+                    verdicts_[k][0] = *v;
+                    kept = 1;
+                    break;
                 }
             }
-            tell(k, v, in_time);
+            tell(k, v, v->in_time);
         }
-        n_verdicts_[k] = 0;
+        n_verdicts_[k] = kept;
     }
     if (in_doubt_) {
         struct link_request *r = in_doubt_;
