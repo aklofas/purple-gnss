@@ -11,12 +11,13 @@ from math import atan, cos, pi, sin
 
 import numpy as np
 import pytest
+import scripted
 from pyrx.signalspec import L5
 from pyrx.tracking import MODEL_L1_PULL_IN, CarrierLoop, PullIn
 
 from fpgamodel import channel, loop
 from fpgamodel.channel import Dump, code_step, nco_step
-from fpgamodel.loop import PilotSeed, PilotTracker, Tracker
+from fpgamodel.loop import PilotTracker, Tracker
 
 FS, F_IF = 24e6, 6.0e6
 FS_BOARD = 38.4e6
@@ -31,7 +32,8 @@ def test_the_pinned_words():
     assert nco_step(f + 0.1, FS_BOARD) == 3_603_746_008
     # a pilot's code word with 1 Hz of Doppler and an eighth of a chip a second from the
     # DLL: in binary32 the factor is 1 and the offset is lost in the rate
-    tracker = PilotTracker(L5, 1, FS_BOARD, 0.0, seed=_seed(doppler=1.0, rate_offset=0.125))
+    tracker = PilotTracker(L5, 1, FS_BOARD, 0.0, 1.0)
+    tracker.rate_offset = 0.125
     assert tracker.steps()[1] == 4_576_824_585
     assert np.float32(1.0) + np.float32(1.0 / L5.carrier) == np.float32(1.0)
     assert np.float32(L5.chip_rate) + np.float32(0.125) == np.float32(L5.chip_rate)
@@ -72,14 +74,6 @@ def test_a_tie_goes_to_the_even_word_and_a_whole_turn_to_zero():
         code_step(-1.0, FS)
 
 
-def _seed(doppler=0.0, rate_offset=0.0, epoch=4000, cn0=45.0):
-    return PilotSeed(
-        epoch=epoch, doppler=doppler, cn0=cn0, sec_origin=0, sec_polarity=1,
-        carrier=CarrierLoop(), coh_acc=0j, coh_pow=0.0, coh_n=0,
-        sum_e=0.0, sum_l=0.0, rate_offset=rate_offset,
-    )  # fmt: skip
-
-
 def _finite(tracker) -> bool:
     return all(math.isfinite(x) for x in (tracker.doppler, tracker.cn0, tracker.rate_offset))
 
@@ -104,8 +98,9 @@ def test_powers_are_exact_at_the_largest_sum():
     assert abs(i) < part and abs(q) < part
     assert loop.sum_power(i, q) == float(i * i + q * q) == 1.1255883233609685e17
     assert float(i) * float(i) + float(q) * float(q) == 1.1255883233609683e17
-    # and through the pilot loop: fifty sums of prompts at the largest size
-    pilot = PilotTracker(L5, 1, FS, 0.0, seed=_seed())
+    # and through the pilot loop: the secondary code found on in-phase prompts at the
+    # largest size, then fifty sums of prompts at that size on both axes
+    pilot = scripted.synced_pilot(L5, 1, FS, 0.0, size=BIG, taps=BIG)
     sec = L5.secondary(1)
     for k in range(4000, 5000):
         s = BIG * int(sec[k % 20])

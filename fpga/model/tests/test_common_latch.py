@@ -1,37 +1,39 @@
 """GPS L1 C/A and L5 of one satellite on the two recordings of one front end: each band's loop
-closed on its own model channel, both channels latched on the same samples, and the latched
-code and carrier phases compared with pyrx's tracks of the two files."""
+closed on its own model channel from the acquisition, both channels latched on the same
+samples, and the latched code and carrier phases compared with pyrx's tracks of the two
+files."""
 
 from types import SimpleNamespace
 
+import baseline
+import freeze_set
 import numpy as np
 import pytest
+import record_streams
 from conftest import capture_file
-from pyrx.acquisition import acquire_l1ca, acquire_signal
-from pyrx.codes import CA_CHIP_RATE, CA_PERIOD, gps_ca
-from pyrx.samples import SampleFile, read_samples
-from pyrx.signals import L1_FREQ
+from pyrx.codes import CA_PERIOD
+from pyrx.samples import SampleFile
 from pyrx.signalspec import L1CA, L5
-from pyrx.tracking import track, track_l1ca
 
-from fpgamodel.channel import Channel, Measurement
-from fpgamodel.compare import start_phase
-from fpgamodel.loop import PilotTracker, Tracker, channel_start, pilot_seed, track_model
-from fpgamodel.quantize import code_bits, to_iq_sign, to_sign_mag
+from fpgamodel.channel import Measurement
+from fpgamodel.loop import track_model
+from fpgamodel.quantize import to_iq_sign, to_sign_mag
 
 FS, F_IF = 24e6, 6.0e6
-L1_RECORDING = "L1_20211226_082401_24MHz_I.bin"
-L5_RECORDING = "L5_20211226_082401_24MHz_IQ.bin"  # zero IF, sample for sample with the L1 one
+FROZEN = "loops/frozen"
+L1_RECORDING = freeze_set.source("parked", "L1")
+L5_RECORDING = freeze_set.source("parked", "L5")  # zero IF, sample for sample with the L1 one
 PRN = 18  # on both bands
-TRACK = 4.7  # s: the pilot's secondary code is found 1.5 s in, its loop starts 2 s later
-SEED_AFTER_SYNC = 2000  # epochs
+TRACK = 4.7  # s
+SETTLED = 2000  # epochs after the pilot's sync, 1.5 s in, before the first latch
 STROBE = 240_000  # samples between latches, 10 ms
-FIRST_STROBE = 1_200_000  # samples from the pilot channel's start to the first latch, 50 ms
+FIRST_STROBE = 86_400_000  # the first latch, 3.6 s in
+BLOCK = 6_000_000  # samples
 # measured: the largest difference between the bands of the code phase at the latch, as
 # time, against pyrx's (ns), and the largest change since the first latch of the
 # carrier-phase difference between the bands against pyrx's (cycles); the bounds are 1.5
 # times these
-MEASURED_NS, MEASURED_CYCLES = 0.980, 0.0038
+MEASURED_NS, MEASURED_CYCLES = 0.802, 0.0049
 
 
 def against_pyrx(ref, spec, f_if: float, sample: int, m: Measurement) -> tuple[float, float]:
@@ -83,60 +85,47 @@ def test_a_latch_of_pyrx_own_state_reads_zero_and_an_offset_reads_true():
     assert abs(code - (0.002 - (24_000 - 0.3) / FS * rate + L5.code_length) / rate) < 1e-13
 
 
-@pytest.mark.needs_captures(L1_RECORDING)
-@pytest.mark.needs_captures(L5_RECORDING)
+def _codes(samples, n: int, quantize) -> np.ndarray:
+    """The channel's codes of a recording's first `n` samples."""
+    blocks = (samples.read(start, min(BLOCK, n - start)) for start in range(0, n, BLOCK))
+    return np.concatenate([quantize(x) for x in blocks])
+
+
+@pytest.mark.needs_captures(FROZEN, L1_RECORDING.name, L5_RECORDING.name)
 def test_l1_and_l5_at_common_latches_agree_with_pyrx(captures):
-    l1 = capture_file(captures, L1_RECORDING)
-    l5 = capture_file(captures, L5_RECORDING)
-    acq1 = acquire_l1ca(read_samples(l1, FS, False, 0.0, 0.020), FS, F_IF, PRN)
-    acq5 = acquire_signal(read_samples(l5, FS, True, 0.0, 0.020), FS, 0.0, L5, PRN)
-    assert acq1.detected and acq5.detected
-    ref1 = track_l1ca(SampleFile(l1, FS, iq=False), F_IF, PRN, acq1.code_offset, acq1.doppler,
-                      acq1.cn0, duration=TRACK)  # fmt: skip
-    ref5 = track(SampleFile(l5, FS, True), 0.0, L5, PRN, acq5.code_offset, acq5.doppler,
-                 acq5.cn0, duration=TRACK)  # fmt: skip
-    assert ref1.locked and ref5.locked and ref5.sec_sync is not None
-
-    # the pilot loop takes over pyrx's track two seconds after the sync; the latches start
-    # 50 ms after that and come every 10 ms for more than a second
-    k0 = ref5.sec_sync + SEED_AFTER_SYNC
-    first, carr_phase, chip_q5, frac5 = channel_start(ref5, L5, k0, FS)
+    assert freeze_set.first_sample("parked") == 0  # a sample's index is the recording's
+    acq = baseline.read(capture_file(captures, f"{FROZEN}/acq/parked.acq"))
     n = round(TRACK * FS)
-    strobes = tuple(range(first + FIRST_STROBE, n, STROBE))
+    strobes = tuple(range(FIRST_STROBE, n, STROBE))
     assert (strobes[-1] - strobes[0]) / FS >= 1.0
-
-    # L1 C/A from the recording's first sample, through its own pull-in
-    codes = to_sign_mag(read_samples(l1, FS, False, 0.0, TRACK).real)
-    chip_q1, frac1 = start_phase(acq1.code_offset, CA_CHIP_RATE * (1 + acq1.doppler / L1_FREQ))
-    ch1 = Channel(code_bits(gps_ca(PRN)))
-    tracker1 = Tracker(FS, F_IF, acq1.doppler, acq1.cn0, skip_first=True)
-    ch1.set_steps(*tracker1.steps())
-    ch1.set_phase(0, frac1, chip_q1)
-    ch1.enabled = True
-    latched1: list[Measurement] = []
-    track_model(ch1, tracker1, codes, strobes=strobes, latched=latched1)
-
-    codes = to_iq_sign(read_samples(l5, FS, True, first / FS, (n - first) / FS))
-    ch5 = Channel(code_bits(L5.code(PRN)), code_len=L5.code_length, data_bits=code_bits(L5.data_code(PRN)))
-    ch5.sample_iq = True
-    tracker5 = PilotTracker(L5, PRN, FS, 0.0, seed=pilot_seed(ref5, L5, PRN, k0))
-    ch5.set_steps(*tracker5.steps())
-    ch5.set_phase(carr_phase, frac5, chip_q5)
-    ch5.enabled = True
-    latched5: list[Measurement] = []
-    track_model(ch5, tracker5, codes, strobes=tuple(s - first for s in strobes), latched=latched5)
-    assert tracker1.locked and tracker5.locked
-    assert [m.sample for m in latched1] == list(strobes) == [first + m.sample for m in latched5]
+    refs, latches = {}, {}
+    # each loop from its acquisition at the recording's first sample: L1 C/A through its
+    # pull-in, the pilot through its own and its search for the secondary code
+    for signal, rec in (("L1CA", L1_RECORDING), ("L5", L5_RECORDING)):
+        name = freeze_set.track_name("parked", signal, PRN)
+        track = capture_file(captures, f"{FROZEN}/tracks/{name}.track")
+        refs[signal] = baseline.to_track(baseline.read(track))
+        samples = SampleFile(capture_file(captures, rec.name), FS, rec.iq)
+        quantize = to_iq_sign if rec.iq else (lambda x: to_sign_mag(x.real))
+        ch, tracker = record_streams.started(name, acq)
+        latches[signal] = []
+        track_model(ch, tracker, _codes(samples, n, quantize), strobes=strobes,
+                    latched=latches[signal])  # fmt: skip
+        assert tracker.locked
+        assert [m.sample for m in latches[signal]] == list(strobes)
+    # the pilot loop found the secondary code where pyrx did, and the latches start once
+    # its rate estimate has settled
+    assert (refs["L5"].sec_sync + SETTLED) * CA_PERIOD * FS < FIRST_STROBE
 
     code, carrier = [], []
-    for s, m1, m5 in zip(strobes, latched1, latched5, strict=True):
-        code1, carr1 = against_pyrx(ref1, L1CA, F_IF, s, m1)
-        code5, carr5 = against_pyrx(ref5, L5, 0.0, s, m5)
+    for s, m1, m5 in zip(strobes, latches["L1CA"], latches["L5"], strict=True):
+        code1, carr1 = against_pyrx(refs["L1CA"], L1CA, F_IF, s, m1)
+        code5, carr5 = against_pyrx(refs["L5"], L5, 0.0, s, m5)
         code.append((code1 - code5) * 1e9)
         carrier.append(carr1 - carr5)
     code_max = float(np.max(np.abs(code)))
     # the carrier difference as a change since the first latch: a Costas loop settles on
-    # either half cycle, and the two L1 loops pulled in apart
+    # either half cycle, and each loop pulled in apart from pyrx's
     change = (np.array(carrier) - carrier[0] + 0.5) % 1.0 - 0.5
     carrier_max = float(np.max(np.abs(change)))
     print(f"PRN {PRN}, {len(strobes)} latches: code phases L1 less L5 within {code_max:.3f} ns "

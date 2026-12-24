@@ -22,13 +22,11 @@ differences from pyrx:
    pulls in on 2 ms then 5 ms coherent sums, so the two Dopplers agree only from the
    handover on.
 
-`PilotTracker` is the loop of a pilot signal (GPS L5, Galileo E5a) in its steady state, after
-the secondary code is known: the channel dumps every 1 ms code period, the tracker removes the
-secondary chip from each prompt and runs pyrx's carrier loop on coherent sums of 20 ms and
-pyrx's DLL every 10 ms, with differences 1 to 3 as above. It has no pull-in and no search
-for the secondary code: it starts from a `PilotSeed`, the state of a pyrx track at an epoch
-after the sync (`pilot_seed`), with the channel placed where pyrx's NCOs stood
-(`channel_start`).
+`PilotTracker` is the loop of a pilot signal (GPS L5, Galileo E5a) from the acquisition on:
+the channel dumps every 1 ms code period; the tracker pulls the carrier in on pyrx's pilot
+schedule, finds the secondary code in the prompts as pyrx does, and from the sync on removes
+the secondary chip from each prompt and runs pyrx's carrier loop on coherent sums of 20 ms.
+pyrx's DLL runs every 10 ms throughout, with differences 1 to 3 as above.
 
 The arithmetic
 --------------
@@ -122,7 +120,7 @@ loops can be compared result for result, byte for byte.
 """
 
 from dataclasses import dataclass, replace
-from math import ceil, isfinite, isnan, log10, nan, sqrt
+from math import isfinite, isnan, log10, nan, sqrt
 from typing import Protocol
 
 import numpy as np
@@ -141,7 +139,6 @@ from pyrx.tracking import (
     T_PILOT_COH,
     CarrierLoop,
     PullIn,
-    TrackResult,
     coherent_update,
     costas_update,
     dll_update,
@@ -152,7 +149,7 @@ from pyrx.tracking import (
     window_bad,
 )
 
-from fpgamodel.channel import Channel, Dump, Measurement, code_step, nco_step, start_phase
+from fpgamodel.channel import Channel, Dump, Measurement, code_step, nco_step
 
 MODEL_L1_PULL_IN = tracking.MODEL_L1_PULL_IN  # the L1 loop's pull-in, in epochs
 N_DLL = round(T_DLL / CA_PERIOD)  # dumps a DLL window, a coherent sum, a C/N0 window
@@ -459,119 +456,6 @@ def _cn0_from_moments(cn0: float, m2: float, m4: float) -> float:
     return cn0
 
 
-@dataclass(frozen=True)
-class PilotSeed:
-    """What a pilot loop holds before epoch `epoch` of a pyrx track (pyrx's count of 1 ms
-    epochs from the channel's start), an epoch after the secondary code's sync: the Doppler
-    and C/N0 in force, the secondary code's origin and polarity, the carrier loop's state,
-    and the sums in progress, since the 20 ms coherent sums count from the sync and the 10 ms
-    windows from the channel's start, so that in general an epoch starts neither.
-
-    The sums in progress and the hold's powers (`carrier.fade_sum`, `carrier.fade_ref`) are in
-    the gain of the correlator the track was made with. A tracker continues them with its own
-    channel's dumps, so the seed fits a channel whose prompts are about the size of that
-    track's: one at under 0.7 of the amplitude reads as a fade at the handover and holds the
-    carrier loop's integrator until the reference has followed, and a large mismatch either
-    way lowers the coherence of the first sum. A loop that runs on its channel's dumps from
-    the start has no such state to take over."""
-
-    epoch: int
-    doppler: float  # Hz
-    cn0: float  # dB-Hz
-    sec_origin: int
-    sec_polarity: int
-    carrier: CarrierLoop
-    coh_acc: complex  # the coherent sum in progress, its prompts' power and their count
-    coh_pow: float
-    coh_n: int
-    sum_e: float  # early and late magnitudes of the DLL window in progress
-    sum_l: float
-    rate_offset: float  # chips per second, from the last DLL update
-
-
-def pilot_seed(ref: TrackResult, spec: SignalSpec, prn: int, k0: int) -> PilotSeed:
-    """The seed for a pilot loop that takes over a pyrx track at its epoch `k0`.
-
-    pyrx returns its Doppler but not its loop's state, so that state is rebuilt by replaying
-    pyrx's own updates on its recorded sums, with the same calls in the same order, from the
-    FLL handover on: the Costas loop on single prompts up to and including the sync epoch,
-    then the hold's window and the coherent sums counted from the sync, and the early and
-    late magnitudes on the DLL's windows. `k0` must lie after the sync, within the track.
-    """
-    if ref.sec_sync is None or not ref.sec_sync < k0 <= len(ref.t):
-        raise ValueError(f"epoch {k0} is not after the secondary code's sync ({ref.sec_sync})")
-    sec = spec.secondary(prn)
-    n_dll, n_coh = N_DLL, N_COH
-    epoch_chips = spec.code_length // spec.epochs
-    pll = CarrierLoop()
-    coh_acc, coh_pow, coh_n = 0j, 0.0, 0
-    sum_e = sum_l = advance = 0.0
-    for k in range(k0):
-        c = ref.corr[k].astype(np.complex128)
-        prompt = complex(c[0])
-        epoch = k + 1
-        if epoch <= tracking.PILOT_PULL_IN[-1][0]:
-            pass  # the FLL's pull-in leaves the loop's state alone
-        elif k <= ref.sec_sync:
-            pll.update(prompt, epoch % n_dll == 0)
-        else:
-            pll.fade_window(prompt, epoch % n_dll == 0)
-            coh_acc += prompt * (sec[(k - ref.sec_origin) % len(sec)] * ref.sec_polarity)
-            coh_pow += abs(prompt) ** 2
-            coh_n += 1
-            if coh_n == n_coh:
-                pll.update_coherent(coh_acc, coh_pow, T_PILOT_COH)
-                coh_acc, coh_pow, coh_n = 0j, 0.0, 0
-        sum_e += float(abs(c[1]))
-        sum_l += float(abs(c[2]))
-        if epoch % n_dll == 0:
-            advance = dll_update(sum_e, sum_l, epoch_chips, spec.dll_slope)[1]
-            sum_e = sum_l = 0.0
-    return PilotSeed(
-        epoch=k0,
-        doppler=float(ref.doppler[k0 - 1]),
-        cn0=float(ref.cn0[k0 - 1]),
-        sec_origin=ref.sec_origin,
-        sec_polarity=ref.sec_polarity,
-        carrier=pll,
-        coh_acc=coh_acc,
-        coh_pow=coh_pow,
-        coh_n=coh_n,
-        sum_e=sum_e,
-        sum_l=sum_l,
-        rate_offset=advance * spec.chip_rate / T_DLL,
-    )
-
-
-ON_SAMPLE = 1e-6  # samples: how near a sample a code period's start counts as on it
-
-
-def channel_start(
-    ref: TrackResult, spec: SignalSpec, k0: int, fs: float, f_if: float = 0.0
-) -> tuple[int, int, int, int]:
-    """Where to start a channel that takes over a pyrx track at its epoch `k0`: the index of
-    the first sample of that epoch's code period, and the carrier phase word, quarter-chip
-    index and 32-bit fraction of pyrx's NCOs at that sample. The channel's first dump is then
-    epoch `k0`, whole. `f_if` is the IF the track was made with."""
-    doppler = float(ref.doppler[k0 - 1])  # in force during epoch k0
-    t_window = float(ref.t[k0])
-    t_code = t_window + (float(ref.code_offset[k0]) - t_window + 0.5 * CA_PERIOD) % CA_PERIOD
-    t_code -= 0.5 * CA_PERIOD  # the code period's exact start, within half a sample of the window's
-    first = ceil(t_code * fs)
-    offset = t_code - first / fs
-    # A start within a millionth of a sample of a sample is taken to be on it. The stored
-    # times resolve about 1e-8 sample, and rounding that puts such a start just after its
-    # sample, or the sample count just past it, would begin the channel one sample before
-    # the period (a first dump of one sample) or one sample into it.
-    on_sample = round(t_code * fs)
-    if abs(t_code * fs - on_sample) < ON_SAMPLE:
-        first, offset = on_sample, 0.0
-    phase = float(ref.phase[k0]) + (f_if + doppler) * (first - round(t_window * fs)) / fs
-    chip_rate = spec.chip_rate * (1.0 + doppler / spec.carrier)
-    chip_q, frac = start_phase(offset, chip_rate, spec.code_length)
-    return first, round((phase % 1.0) * 2**32) % 2**32, chip_q, frac
-
-
 class PilotTracker:
     """The loops of a pilot signal on a channel's 1 ms dumps, from the acquisition on. Per
     dump, in pyrx's order:
@@ -594,9 +478,8 @@ class PilotTracker:
       running sum of `symbol_term` over its epochs, given with EV_SYMBOL at its last.
 
     The loop starts from an acquisition's `doppler` and `cn0` (`skip_first` drops a partial
-    first dump as in `Tracker`), or, with `seed`, in its synced state at an epoch of a pyrx
-    track: then the lock window and the data symbol it begins inside are not judged or given.
-    Every dump is one code period, so the signal's code period must be 1 ms.
+    first dump as in `Tracker`). Every dump is one code period, so the signal's code period
+    must be 1 ms.
 
     `epoch` is the count of dumps taken, pyrx's count of epochs before the next dump.
     """
@@ -607,20 +490,17 @@ class PilotTracker:
         prn: int,
         fs: float,
         f_if: float,
-        doppler: float | None = None,
+        doppler: float,
         cn0: float = 45.0,
         skip_first: bool = False,
-        seed: PilotSeed | None = None,
     ):
-        if (doppler is None) == (seed is None):
-            raise ValueError("a pilot loop starts from a Doppler or from a seed: one of them")
         if spec.epochs != 1:
             raise ValueError(f"{spec.name}: the loop runs on dumps of one code period of 1 ms")
         self.spec = spec
         self.fs = fs
         self.f_if = f_if
-        self.doppler = float(doppler) if seed is None else seed.doppler
-        self.cn0 = float(cn0) if seed is None else seed.cn0
+        self.doppler = float(doppler)
+        self.cn0 = float(cn0)
         self.epoch = 0
         self.locked = True  # False once the track has ended, `ended` says why
         self.ended = ENDED_NO
@@ -656,39 +536,17 @@ class PilotTracker:
         self._sum_e = self._sum_l = 0.0
         # over the C/N0 window: the prompt's power and its square, the dumps counted, I^2 - Q^2
         # and I^2 + Q^2 of what the lock value is formed from, and the epoch of its scheduled
-        # close; a window a seed begins inside is not judged
+        # close
         self._m2 = self._m4 = 0.0
         self._n_window = 0
         self._sum_d = self._sum_ps = 0.0
         self._close = N_CN0
-        self._window_void = False
         self._bad_windows = 0
         self._no_power = 0  # the lock windows in a row that had no lock value
         self._epoch_chips = spec.code_length // spec.epochs
         self._lock = (0.0, False)  # the last window's lock value and whether it has one
-        if seed is not None:
-            self._take(seed)
         _check_start(fs, f_if, self.doppler, self.cn0)
         self._code_hi = self.steps()[1] >> 32  # the part of the code word a channel keeps
-
-    def _take(self, seed: PilotSeed) -> None:
-        """The state of a loop that continues a pyrx track from `seed`."""
-        self.epoch = seed.epoch
-        self.rate_offset = seed.rate_offset
-        self.coasting = seed.carrier.coasting
-        self._synced = True
-        self._sync_sums = SYNC_CONFIRM_SUMS  # the seed's sync has stood
-        self._sec_origin = int(seed.sec_origin)
-        self._sec_polarity = int(seed.sec_polarity)
-        self._pll = replace(seed.carrier)  # the seed stays as it is
-        # a sum the seed began is in pyrx's real sums; every later one is of integers
-        if seed.coh_n:
-            self._coh_i, self._coh_q = seed.coh_acc.real, seed.coh_acc.imag
-            self._coh_pow, self._in_sum = seed.coh_pow, True
-        self._coh_from = seed.epoch - seed.coh_n
-        self._sum_e, self._sum_l = seed.sum_e, seed.sum_l
-        self._close = (seed.epoch // N_CN0 + 1) * N_CN0
-        self._window_void = seed.epoch % N_CN0 != 0
 
     @property
     def fading(self) -> bool:
@@ -890,23 +748,21 @@ class PilotTracker:
         self._m4 += power * power
         self._n_window += 1
         if epoch >= self._close:  # the first dump at or after the scheduled close
-            if not self._window_void:
-                n = self._n_window
-                self.cn0 = _cn0_from_moments(self.cn0, self._m2 / n, self._m4 / n)
-                value, valid = self._lock = lock_value(self._sum_d, self._sum_ps)
-                self._no_power = 0 if valid else self._no_power + 1
-                self.phase_lock = value if valid else nan
-                events |= EV_WINDOW
-                # the carrier spins by design in the window that holds the pull-in
-                bad = window_bad(self.cn0, self._close > N_CN0, value, valid)
-                self._bad_windows = self._bad_windows + 1 if bad else 0
-                if self._bad_windows >= LOST_WINDOWS:
-                    self.ended = ENDED_LOCK
+            n = self._n_window
+            self.cn0 = _cn0_from_moments(self.cn0, self._m2 / n, self._m4 / n)
+            value, valid = self._lock = lock_value(self._sum_d, self._sum_ps)
+            self._no_power = 0 if valid else self._no_power + 1
+            self.phase_lock = value if valid else nan
+            events |= EV_WINDOW
+            # the carrier spins by design in the window that holds the pull-in
+            bad = window_bad(self.cn0, self._close > N_CN0, value, valid)
+            self._bad_windows = self._bad_windows + 1 if bad else 0
+            if self._bad_windows >= LOST_WINDOWS:
+                self.ended = ENDED_LOCK
             self._m2 = self._m4 = 0.0
             self._n_window = 0
             self._sum_d = self._sum_ps = 0.0
             self._close = (epoch // N_CN0 + 1) * N_CN0
-            self._window_void = False
         return self._result(epoch, events, error, lost, symbol)
 
 

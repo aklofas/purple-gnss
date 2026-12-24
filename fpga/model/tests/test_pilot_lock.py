@@ -1,20 +1,22 @@
-"""The pilot loop's loss rule and coast flag on directed dumps, without a recording: a seed
-made by hand at the start of a 1 s window and prompts of a chosen pattern."""
+"""The pilot loop's loss rule and coast flag on directed dumps, without a recording: a loop
+that found the secondary code on clean prompts, taken at the start of a 1 s window, and
+prompts of a chosen pattern from there."""
 
 import cmath
 import math
 
 import pytest
+import scripted
 from pyrx.signalspec import L5
-from pyrx.tracking import CN0_LOST, CarrierLoop
+from pyrx.tracking import CN0_LOST
 
 from fpgamodel.channel import Dump
-from fpgamodel.loop import PilotSeed, PilotTracker
+from fpgamodel.loop import PilotTracker
 
 FS = 24e6
 PRN = 18
 SEC = L5.secondary(PRN)
-K0 = 4000  # the seed's epoch: a 1 s window and, with the origin at 0, a 20 ms sum start here
+K0 = 4000  # where the patterns start: a 1 s window and a 20 ms sum start here
 WINDOW = 1000  # dumps per C/N0 window
 
 
@@ -39,12 +41,7 @@ PROMPTS = {
 
 
 def tracker(cn0: float = 40.0) -> PilotTracker:
-    seed = PilotSeed(
-        epoch=K0, doppler=100.0, cn0=cn0, sec_origin=0, sec_polarity=1,
-        carrier=CarrierLoop(fade_ref=1e6), coh_acc=0j, coh_pow=0.0, coh_n=0,
-        sum_e=0.0, sum_l=0.0, rate_offset=0.0,
-    )  # fmt: skip
-    return PilotTracker(L5, PRN, FS, 0.0, seed=seed)
+    return scripted.synced_pilot(L5, PRN, FS, 100.0, cn0, epochs=K0)
 
 
 def feed(tr: PilotTracker, pattern: str, n: int = WINDOW) -> None:

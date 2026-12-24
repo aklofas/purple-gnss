@@ -4,6 +4,7 @@ an integer, as a channel's is, and every sequence says what its loop should make
 from math import cos, sin
 
 from fpgamodel.channel import Dump
+from fpgamodel.loop import EV_SYNC, PilotTracker
 
 
 def tone(n, size=1000, turn=0.0, phase=0.0, first=1, early=0, late=0):
@@ -76,3 +77,17 @@ def noise(n, size, seed, first=1):
 
     return [Dump(count, draw(), draw(), draw(), draw(), draw(), draw(), 0) for count in range(first, first + n)]
 
+
+def synced_pilot(spec, prn, fs, doppler, cn0=45.0, size=1000, taps=100, epochs=4000):
+    """A pilot loop from an acquisition's `doppler` and `cn0` that has taken `epochs` clean
+    dumps: in-phase prompts of the magnitude `size` under the secondary code that starts at
+    epoch 0, early and late sums of `taps` each. It found the code at epoch 1,500; with the
+    4,000 epochs of the default a 20 ms sum and a 1 s lock window have just ended. Without a
+    phase error, a code error or noise in the prompts, the Doppler and the C/N0 are still
+    the start's and the rate offset is zero."""
+    loop = PilotTracker(spec, prn, fs, 0.0, doppler, cn0)
+    dumps = tone(epochs, size, early=taps, late=taps)
+    results = [loop.update(d) for d in with_secondary(dumps, spec.secondary(prn), 0)]
+    assert [r.epoch for r in results if r.events & EV_SYNC] == [1500]
+    assert (loop.doppler, loop.cn0, loop.rate_offset) == (doppler, cn0, 0.0)
+    return loop
