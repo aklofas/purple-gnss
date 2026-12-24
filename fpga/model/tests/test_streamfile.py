@@ -1,10 +1,14 @@
 """The file a loop's dump stream is kept in: a header, fixed-width records, a CRC."""
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
+import scripted
 
 from fpgamodel import stream
-from fpgamodel.stream import RECORD_V1, Header
+from fpgamodel.loop import EV_GAP, EV_LATE, Tracker
+from fpgamodel.stream import RECORD_V1, RECORD_V2, Header
 
 
 def _header(**changes) -> Header:
@@ -127,3 +131,66 @@ def test_a_damaged_file_is_refused(tmp_path):
     refused(more + stream.crc(more), "length")
     refused(whole[:100], "not a stream|length")
     refused(b"", "not a stream|length")
+
+
+def _told(lost_at=(), late_at=()):
+    """The version 2 records of an L1 loop on 1,200 dumps of a tone, told of five dumps
+    lost before the dumps `lost_at` and of a late commit before those of `late_at`."""
+    loop = Tracker(24e6, 6e6, 250.0)
+    records = np.zeros(1200, dtype=RECORD_V2)
+    count = 0
+    for i, d in enumerate(scripted.tone(1200, turn=0.01, early=300, late=200)):
+        lost = 5 if i in lost_at else 0
+        count += 1 + lost
+        if i in late_at:
+            loop.late_commit()
+        result = loop.update(replace(d, epoch=count), lost)
+        records[i] = stream.result_record(result)
+        records[i]["count"], records[i]["lost"], records[i]["late"] = count, lost, i in late_at
+        records[i]["sums"] = (d.ie, d.qe, d.ip, d.qp, d.il, d.ql, d.ipd, d.qpd)
+    return records
+
+
+def test_a_replay_tells_the_loop_what_was_lost_and_late():
+    records = _told(lost_at=(40, 700), late_at=(41, 900))
+    assert [int(e) & (EV_GAP | EV_LATE) for e in records["events"][[40, 41, 700, 900]]] == [
+        EV_GAP, EV_LATE, EV_GAP, EV_LATE
+    ]  # fmt: skip
+    got = stream.replay(Tracker(24e6, 6e6, 250.0), records)
+    assert got.tobytes() == records.tobytes()
+    assert stream.first_difference(got, records) is None
+    # a record that does not say the commit was late, or how many dumps were lost
+    changed = records.copy()
+    changed["late"][900] = 0
+    got = stream.replay(Tracker(24e6, 6e6, 250.0), changed)
+    assert stream.first_difference(got, changed) == (900, "events")
+    changed = records.copy()
+    changed["lost"][700] = 0
+    with pytest.raises(ValueError, match="dump epoch"):
+        stream.replay(Tracker(24e6, 6e6, 250.0), changed)
+
+
+def test_the_first_difference_is_the_first_record_and_its_first_field():
+    records = _told()
+    assert stream.first_difference(records, records.copy()) is None
+    changed = records.copy()
+    changed["cn0"][1100] += 1e-9
+    changed["doppler"][1000] = np.nextafter(changed["doppler"][1000], np.inf)
+    changed["carr_step"][[1000, 1100]] ^= 1
+    assert stream.first_difference(changed, records) == (1000, "carr_step")
+    # doubles are compared as bits: a zero of the other sign is another value
+    changed = records.copy()
+    assert changed["rate_offset"][3] == 0.0
+    changed["rate_offset"][3] = -0.0
+    assert stream.first_difference(changed, records) == (3, "rate_offset")
+    # what the channel gave and what the loop was told is not the loop's to differ in
+    changed = records.copy()
+    changed["sample"][5], changed["lost"][6] = 1, 1
+    assert stream.first_difference(changed, records) is None
+    with pytest.raises(ValueError, match="as many"):
+        stream.first_difference(records[:-1], records)
+
+
+def test_only_version_2_records_are_replayed():
+    with pytest.raises(ValueError, match="version 2"):
+        stream.replay(Tracker(24e6, 6e6, 250.0), np.zeros(3, dtype=RECORD_V1))

@@ -973,14 +973,18 @@ def code_start_time(epoch: Epoch, fs: float, chip_rate: float) -> float:
 
 
 def compare_with_pyrx(
-    history: list[Epoch], ref, fs: float, t_from: float, spec: SignalSpec = L1CA
+    history: list[Epoch] | np.ndarray, ref, fs: float, t_from: float, spec: SignalSpec = L1CA
 ) -> tuple[float, float]:
     """(Doppler RMS difference in Hz, largest code-start difference in chips) against a pyrx
-    TrackResult of the signal `spec`, over the epochs at or after `t_from` seconds. Every one
-    of those epochs is compared, each with a pyrx window of its own: a reference that ends
-    before the run does, or starts after `t_from`, is an error, and so is a history whose
-    compared epochs do not follow each other window by window (a dump missing or out of
-    its place)."""
+    TrackResult of the signal `spec`, over the epochs at or after `t_from` seconds. `history`
+    is a run's epochs or the records of a dump stream, whose sample counts are the
+    recording's. Every one of those epochs is compared, each with a pyrx window of its own:
+    a reference that ends before the run does, or starts after `t_from`, is an error, and so
+    is a history whose compared epochs do not follow each other window by window (a dump
+    missing or out of its place)."""
+    if isinstance(history, np.ndarray):
+        columns = (history[name].tolist() for name in ("sample", "doppler", "chip_q", "code_frac"))
+        history = [Epoch(s, d, q + frac / 2**32) for s, d, q, frac in zip(*columns)]
     ref_start = ref.t + ((ref.code_offset - ref.t + 0.5 * CA_PERIOD) % CA_PERIOD) - 0.5 * CA_PERIOD
     dopp, code = [], []
     paired: set[int] = set()

@@ -8,9 +8,9 @@ from math import log10, pi, sqrt
 
 import baseline
 import freeze_set
-import freeze_streams
 import numpy as np
 import pytest
+import record_streams
 import scripted
 from conftest import capture_file
 from freeze_set import BAND
@@ -19,7 +19,7 @@ from pyrx.samples import SampleFile
 from pyrx.signalspec import SIGNALS
 from pyrx.tracking import T_DLL, dll_update
 
-from fpgamodel.channel import Dump, start_phase
+from fpgamodel.channel import Dump
 from fpgamodel.loop import (
     ENDED_GAP,
     ENDED_LOCK,
@@ -384,22 +384,10 @@ def _codes(captures, set_name: str, band: str) -> np.ndarray:
 @cache
 def _withheld(captures, name: str, first: int = 0, n: int = 0) -> _Withheld:
     """The loop of a track run from the set's acquisition on SECONDS of its recording."""
-    set_name, signal, prn = freeze_set.parse(name)
-    spec = SIGNALS[signal]
-    rec = freeze_set.source(set_name, BAND[signal])
+    set_name, signal, _ = freeze_set.parse(name)
     acq = baseline.read(capture_file(captures, f"{FROZEN}/acq/{set_name}.acq"))
-    code_offset, doppler, cn0 = freeze_set.seed(acq, signal, prn)
-    chip_rate = spec.chip_rate * (1 + doppler / spec.carrier)
-    chip_q, frac = start_phase(code_offset, chip_rate, spec.code_length)
-    ch = freeze_streams.channel(signal, prn, rec.iq)
-    if spec.pilot:
-        tracker = PilotTracker(spec, prn, FS, rec.f_if, doppler, cn0, skip_first=True)
-    else:
-        tracker = Tracker(FS, rec.f_if, doppler, cn0, skip_first=True)
+    ch, tracker = record_streams.started(name, acq)
     run = _Withheld(tracker, first, n)
-    ch.set_steps(*tracker.steps())
-    ch.set_phase(0, frac, chip_q)
-    ch.enabled = True
     track_model(ch, run, _codes(captures, set_name, BAND[signal]))
     return run
 
