@@ -1,5 +1,6 @@
 import cmath
-from math import atan, isnan, pi
+from math import atan, ceil, isnan, pi
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -9,6 +10,7 @@ from support import assert_tracks_equal, synth_l1ca_faded, synth_l1ca_ramp
 from pyrx import tracking
 from pyrx.acquisition import acquire_l1ca
 from pyrx.codes import CA_CHIP_RATE, CA_PERIOD
+from pyrx.observables import code_starts
 from pyrx.samples import ArraySamples, SampleFile
 from pyrx.synth import synth_l1ca
 from pyrx.tracking import (
@@ -668,3 +670,141 @@ def test_a_window_s_lock_value_and_the_loss_rule():
     assert not bad(40.0, True, 0.0, False)  # a window without power is not bad on phase
     assert bad(CN0_LOST - 0.01, True, 0.0, False)
 
+
+class _Logged:
+    """A source that lists what is read from it."""
+
+    def __init__(self, source):
+        self.source, self.fs, self.n_samples, self.reads = source, source.fs, source.n_samples, []
+
+    def read(self, start, n):
+        self.reads.append((start, n))
+        return self.source.read(start, n)
+
+
+def _scripted(monkeypatch, script):
+    """Give the tracker correlator sums by script: `script(epoch, c)` changes the sums of an
+    epoch, counted from one, in place (prompt, early, late, noise)."""
+    correlate, calls = tracking.correlate, [0]
+
+    def scripted(*args):
+        c = correlate(*args)
+        calls[0] += 1
+        script(calls[0], c)
+        return c
+
+    monkeypatch.setattr(tracking, "correlate", scripted)
+
+
+def _nothing(seconds):
+    """Samples for a scripted track: the correlator's sums are replaced, so zeros do."""
+    return ArraySamples(np.zeros(int(FS * seconds), dtype=np.complex64), FS)
+
+
+def test_a_window_that_would_start_before_the_data_ends_the_track():
+    # a seed that puts the first window a sample before the data: nothing is read, the track
+    # has no epoch, and it is not a loss
+    src = _Logged(_src(seconds=0.1))
+    r = track_l1ca(src, 0.0, 7, -1 / FS, 1234.0, 45.0)
+    assert src.reads == [] and r.locked and r.lost_at is None
+    assert r.corr.shape == (0, 4) and r.corr.dtype == np.complex64
+    for name in ("t", "code_offset", "doppler", "carrier_phase", "phase", "cn0", "phase_lock"):
+        assert getattr(r, name).shape == (0,), name
+    assert r.carrier_error.shape == r.code_error.shape == r.held.shape == (0,)
+    # a start that rounds to the first sample is taken
+    r = track_l1ca(src, 0.0, 7, -0.4 / FS, 1234.0, 45.0)
+    assert src.reads[0] == (0, round(FS * CA_PERIOD)) and len(r.t) == len(src.reads) > 90
+
+
+def test_a_rate_with_a_fraction_of_a_sample_a_millisecond():
+    # 4000.2 samples a millisecond: every window is 4000 samples from the sample nearest the
+    # code's start, so a window in five begins 4001 samples after the one before, and no read
+    # leaves the data. What the loops make of the fifth of a sample left out each epoch is
+    # not asserted
+    fs, doppler = 4.0002e6, 1234.0
+    x = synth_l1ca(7, fs, 0.0, doppler, 1000, int(fs * 0.5), 45.0, True)
+    src = _Logged(ArraySamples(x, fs))
+    r = track_l1ca(src, 0.0, 7, 1000 / fs, doppler, 45.0)
+    starts = np.array([start for start, _ in src.reads])
+    assert {n for _, n in src.reads} == {4000} and len(r.t) == len(starts) > 490
+    assert starts[0] == 1000 and starts[-1] + 4000 <= len(x) < starts[-1] + 2 * 4000 + 2
+    assert set(np.diff(starts).tolist()) == {4000, 4001}
+    assert np.mean(np.diff(starts)) == pytest.approx(4000.2 * (1 - doppler / 1575.42e6), abs=0.01)
+    assert np.array_equal(r.t, starts / fs)
+    # the code's start, as the result documents it, is within half a sample of each window's
+    off = (r.code_offset - r.t + CA_PERIOD / 2) % CA_PERIOD - CA_PERIOD / 2
+    assert np.max(np.abs(off)) * fs <= 0.5 + 1e-6 and np.max(np.abs(off)) * fs > 0.45
+
+
+@pytest.mark.parametrize(
+    ("prompt", "raw"),
+    [(1.0, 10.0), (0.5, 10.0), (1.02**0.5, 13.0103), (2.0**0.5, 30.0)],
+)
+def test_the_noise_tap_s_floor_holds_the_estimate(monkeypatch, prompt, raw):
+    # a prompt power at or below the noise tap's reads as a hundredth of the noise, 10 dB-Hz
+    # over a window of a second, however far below it is; above the floor it reads the
+    # difference. The estimate moves halfway to each window's reading from the seed
+
+    def script(epoch, c):
+        c[:] = (prompt, 0.5, 0.5, 1.0)
+
+    _scripted(monkeypatch, script)
+    r = track_l1ca(_nothing(3.2), 0.0, 7, 0.0, 0.0, 44.0)
+    want = [44.0]
+    for _ in range(3):
+        want.append(want[-1] + 0.5 * (raw - want[-1]))
+    assert r.cn0[[0, 999, 1999, 2999]].tolist() == pytest.approx(want, abs=1e-4)
+    # 27, 18.5 and 14.25 dB-Hz at the floor: the second and third windows are below the loss
+    # rule's 25 and end the track; at 30 dB-Hz a window none is
+    assert len(r.t) == (3000 if raw < CN0_LOST else 3200) and r.locked is (raw > CN0_LOST)
+
+
+def test_the_l1_pull_in_s_updates_299_to_306(monkeypatch):
+    # sums of two epochs to epoch 300 at 5 Hz, sums of five from 301 at 2 Hz and started
+    # afresh. The sum of 299 and 300 stands an eighth of a cycle from the sum of 297 and 298:
+    # epoch 300 moves the Doppler by 4 x 5 Hz x 1/8. The sum of 301 to 305 stands an eighth
+    # of a cycle further and moves nothing, having no predecessor in its stage; the sum of
+    # 306 to 310 another eighth, and epoch 310 moves the Doppler by 4 x 2 Hz x 1/8
+
+    def script(epoch, c):
+        c[:] = 0.5
+        c[0] = 1 if epoch <= 298 else 1 + 1j if epoch <= 300 else 1j if epoch <= 305 else -1 + 1j
+
+    _scripted(monkeypatch, script)
+    r = track_l1ca(_nothing(0.4), 0.0, 7, 0.0, 0.0, 45.0)
+    steps = np.diff(r.doppler)
+    moved = np.flatnonzero(steps) + 2  # the epochs, counted from one, that moved the Doppler
+    assert moved.tolist() == [300, 310]
+    assert steps[[298, 308]].tolist() == pytest.approx([2.5, 1.0], abs=1e-12)
+    # the discriminator is recorded where a sum has a predecessor: on every second epoch to
+    # 300, then not before 310
+    recorded = np.flatnonzero(np.isfinite(r.carrier_error[:320])) + 1
+    assert recorded.tolist() == [*range(4, 301, 2), 310, 315, 320]
+    assert r.carrier_error[[299, 309]].tolist() == pytest.approx([-0.125, -0.125], abs=1e-15)
+
+
+def test_the_two_code_start_expressions_differ_where_known():
+    # the start of an epoch's code from its window's time and its code offset, the half
+    # period taken off before the window's time is added (the observations' form) and after
+    # (the form a receiver that continues a track from one of its epochs uses). The two agree
+    # to a few parts in 10^17 of a second, and where the start lies on a sample that is
+    # enough to put the first sample at or after it one sample apart. On these 21 windows,
+    # half a second apart at 24 MHz, each a sample past a period's start, it happens at four
+    fs = 24e6
+    apart = {}
+    for n in range(1, 240_000_002, 12_000_000):
+        t = n / fs
+        offset = t % CA_PERIOD
+        track = SimpleNamespace(t=np.array([t]), code_offset=np.array([offset]))
+        before = float(code_starts(track)[0])
+        after = t + (offset - t + 0.5 * CA_PERIOD) % CA_PERIOD
+        after -= 0.5 * CA_PERIOD
+        assert abs(before - after) * fs < 1e-6 and abs(before - t) * fs < 1e-6
+        if ceil(before * fs) != ceil(after * fs):
+            apart[n] = (ceil(before * fs) - n, ceil(after * fs) - n)
+    assert apart == {
+        12_000_001: (0, 1),
+        72_000_001: (1, 0),
+        84_000_001: (1, 0),
+        96_000_001: (0, 1),
+    }
