@@ -220,3 +220,23 @@ def test_a_refused_measurement_breaks_the_chain(lib):
     assert step(PERIOD, 400) == 0
     assert step(PERIOD) == 0
     assert step(PERIOD) == 1
+
+
+def test_seventeen_ticks_a_sample_are_past_the_limit(lib):
+    r = Ratio()
+    lib.link_ratio_update(byref(r), 1, 100, EDGE)
+    assert lib.link_ratio_update(byref(r), 2, 100 + EDGE // 17 - 1000, EDGE) == 0 and r.valid == 0
+
+
+def test_the_window_and_the_agreement_take_their_last_value(lib):
+    # a rated ratio of 8: nine and seven ticks a sample are an eighth away, and are taken
+    for ticks in (9, 7):
+        r = Ratio(rated=8 << 32)
+        lib.link_ratio_update(byref(r), 1, 0, 1000 * ticks)
+        assert lib.link_ratio_update(byref(r), 2, 1000, 1000 * ticks) == 0
+        assert lib.link_ratio_update(byref(r), 3, 2000, 1000 * ticks) == 1 and r.q32 == ticks << 32
+    # 8 + 1/1024 and then 8: one part in 8192 of the second apart, and the second is taken
+    r = Ratio(rated=8 << 32)
+    lib.link_ratio_update(byref(r), 1, 0, 8193)
+    assert lib.link_ratio_update(byref(r), 2, 1024, 8193) == 0
+    assert lib.link_ratio_update(byref(r), 3, 2048, 8192) == 1 and r.q32 == 8 << 32

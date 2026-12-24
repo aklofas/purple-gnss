@@ -1,10 +1,12 @@
 """The in-time rule alone: one slot, a clock that moves only on the wire and where the test
 puts it, and a commit placed to the tick."""
 
+from ctypes import byref
+
 import pytest
 
 from fpgamodel import regmap as R
-from linklib import OK, Link, Step, status_words
+from linklib import OK, Link, Step, slot_cfg, status_words
 from servicelib import Core, Service, allowed
 
 K = 3
@@ -301,3 +303,199 @@ def test_the_verdict_comes_after_the_check_that_covered_it():
     assert settle(core, svc) == [(K, 1, 1, 500 + SERVICE)]
     # and it comes once
     assert settle(core, svc) == [(K, 1, 1, 500 + SERVICE)]
+
+
+def test_the_first_slot_has_no_evidence_before_a_read_either():
+    core = Core(frame_ticks=FT, clock=10_000)
+    core.spin_ticks = 0
+    svc = Service(Link(core), 1, check_period=CHECK, irq=True)
+    core.land(0)
+    svc.run()
+    core.clock += CHECK
+    svc.run()
+    assert svc.verdicts == [(0, 1, 0, 0)]
+    # and its capture is evidence like any other slot's
+    e = core.clock
+    assert svc.run() == OK
+    core.land(0, at=e + 900)
+    core.clock = e + 1500
+    n = len(core.frames)
+    svc.run()
+    core.clock += CHECK
+    svc.run()
+    assert svc.verdicts[-1] == (0, 2, 1, core.frames[n + 3].end - (e + 900))
+
+
+def test_a_capture_one_tick_after_the_zero_read_is_the_evidence():
+    core, svc = serving(irq=True)
+    e = idle(core, svc)
+    core.land(K, at=e + 1)
+    finished = serve(core, svc, e + 1500)
+    assert settle(core, svc) == [(K, 1, 1, finished - (e + 1))]
+
+
+def test_a_capture_from_before_the_zero_read_does_not_replace_it():
+    # the timer holds a rise that the pass has not read and that is older than the read
+    # which showed the bit clear
+    core, svc = serving(irq=True)
+    e = idle(core, svc)
+    core.line_stuck = True
+    core.land(K)
+    core.rise, core.rise_unread = e - 50, True
+    finished = serve(core, svc, e + 600)
+    assert settle(core, svc) == [(K, 1, 1, finished - e)]
+
+
+def third_commit(late: int, *, period: int, ratio: float, margin, want: int):
+    """Two commits, then one whose period is the handler's: it finishes `want + late`
+    ticks after its evidence. What the handler was told of it."""
+    core, svc = serving(ratio=ratio, margin=margin, steps=lambda k, count: (1, 2, period))
+    for _ in (1, 2):
+        e = idle(core, svc, at=core.clock + 3000)
+        core.land(K)
+        serve(core, svc, e + 100)
+    e = idle(core, svc, at=core.clock + 3000)
+    core.land(K)
+    serve(core, svc, e + want + late - SERVICE)
+    return settle(core, svc)[-1]
+
+
+@pytest.mark.parametrize(
+    ("period", "ratio", "margin", "want"),
+    [
+        (14, 1000.0, (12, 4, 50), 995),  # one sample is left of the period
+        (1_000_002, 1.0, (0, 0, 1), 999_999),  # 1,000,001 ticks less one part in a million, rounded up
+        (0x60000001, 1.0, (0, 0, 0), 0x3FFFFFFF),  # no more than half the range a difference is good for
+        (0x40000001, 1.0, (0, 0, 0), 0x3FFFFFFF),
+    ],
+)
+def test_the_allowed_time_at_its_edges(period, ratio, margin, want):
+    assert third_commit(-1, period=period, ratio=ratio, margin=margin, want=want) == (K, 3, 1, want - 1)
+    assert third_commit(0, period=period, ratio=ratio, margin=margin, want=want) == (K, 3, 0, want)
+
+
+@pytest.mark.parametrize(
+    ("ratio", "margin"),
+    [(None, (12, 4, 50)), (2.0, (12, 5000, 50)), (2.0, (12, 1974, 0)), (2.0, (12, 4, 1_000_000))],
+)
+def test_a_slot_that_can_never_be_in_time_has_no_deadline(ratio, margin):
+    # no ratio yet, a margin as long as the period, or one of all of it: the commit is
+    # not shown in time, and its service is not counted as begun too late
+    core, svc = serving(ratio=ratio, margin=margin)
+    e = idle(core, svc)
+    core.land(K)
+    serve(core, svc, e + 100)
+    assert settle(core, svc) == [(K, 1, 0, 100 + SERVICE)]
+    assert svc.counts["overloads"] == 0
+
+
+def test_the_period_is_read_from_all_of_the_code_step():
+    # 64 chips in 200 samples: the step's high word is 1
+    for late, in_time in ((-1, 1), (0, 0)):
+        core, svc = serving(period0=200, ratio=8.0)
+        e = idle(core, svc)
+        core.land(K)
+        lat = allowed(200, ratio=8.0) + late
+        serve(core, svc, e + lat - SERVICE)
+        assert settle(core, svc) == [(K, 1, in_time, lat)]
+
+
+def test_a_check_is_due_on_the_tick_of_its_period():
+    for early, tags in ((0, ["P", "S"]), (1, ["P"])):
+        core, svc = serving(check_period=1500)
+        core.clock += 5000
+        a = core.clock
+        n = len(core.frames)
+        assert svc.run() == OK and core.tags(n) == ["P", "S"]  # the last check ended at a + 300
+        core.clock = a + 300 + 1500 - FT - early  # the pass looks at the time after its read
+        n = len(core.frames)
+        assert svc.run() == OK and core.tags(n) == tags
+
+
+@pytest.mark.parametrize(("late", "in_time"), [(-1, 1), (0, 0)])
+def test_a_repeat_on_the_last_tick_is_not_in_time(late, in_time):
+    core, svc = serving(check_period=1500)
+    core.clock += 5000
+    a = idle(core, svc)  # with a check, which ends at a + 300
+    e = idle(core, svc, at=a + 400)
+    core.land(K)
+    assert serve(core, svc, e + 100) == e + 500
+    core.regs[R.LINK_STATUS], core.regs[R.LINK_STATUS2] = status_words(lost=1)
+    # the read, the two counter words and the pair again: it lands 400 ticks into the pass
+    core.clock = e + allowed(1000) + late - 4 * FT
+    n = len(core.frames)
+    assert svc.run() == OK and core.tags(n)[:3] == ["P", "S", f"C{K}"]
+    assert svc.verdicts == [(K, 1, in_time, allowed(1000) + late)]
+
+
+def test_programming_a_slot_drops_the_commits_that_wait_for_a_check():
+    core, svc = serving()
+    e = idle(core, svc)
+    core.land(K)
+    serve(core, svc, e + 500)
+    del core.regs[R.ch(K, R.CH_CTRL)]  # disabled, as a slot is before it is programmed
+    cfg = slot_cfg([0, 0], code_len=64, integ=1)
+    assert svc.lib.link_slot_program(K, byref(cfg)) == OK
+    assert settle(core, svc) == []
+
+
+def spoil_counters(core: Core) -> None:
+    """While `core.spoiled`, the reads of the link counters fail their CRC."""
+    plain = core.registers
+    core.spoiled = False
+
+    def registers(f):
+        if core.spoiled and not f.write and f.addr in (R.LINK_STATUS, R.LINK_STATUS2):
+            return Step("bad_crc", [0])
+        return plain(f)
+
+    core.registers = registers
+
+
+def test_a_fifth_commit_without_a_check_tells_the_oldest_as_not_shown():
+    core, svc = serving(check_period=10**9)
+    spoil_counters(core)
+    core.spoiled = True
+    for count in range(1, 7):
+        e = idle(core, svc, at=core.clock + 3000)
+        core.land(K)
+        core.clock = e + 500
+        assert svc.run() == OK
+        # four commits wait at most: from the fifth on the oldest is told, as not shown
+        assert [v[:3] for v in svc.verdicts] == [(K, c, 0) for c in range(1, count - 3)], count
+    core.spoiled = False
+    core.clock += 3000
+    assert svc.run() == OK
+    assert [v[:3] for v in svc.verdicts] == [(K, 1, 0), (K, 2, 0), (K, 3, 1), (K, 4, 1), (K, 5, 1), (K, 6, 1)]
+
+
+def test_of_a_repeated_slot_only_the_last_commit_can_be_shown():
+    core = Core(frame_ticks=FT, clock=10_000)
+    core.spin_ticks = 0
+    svc = Service(Link(core, uncovered_max=2), 1 << K, check_period=10**9)
+    spoil_counters(core)
+    e = idle(core, svc)
+    core.land(K)
+    serve(core, svc, e + 500)
+    # the second commit brings a check, whose reads fail: two commits wait
+    core.spoiled = True
+    e = idle(core, svc, at=core.clock + 3000)
+    core.land(K)
+    serve(core, svc, e + 500)
+    assert svc.verdicts == []
+    # the third commit's own check finds nothing; then a frame is lost, and the check
+    # after the commit repeats the pair
+    e = idle(core, svc, at=core.clock + 3000)
+    core.spoiled = False
+    core.land(K)
+
+    def lose_the_pair(f):
+        if f.write and f.addr == R.ch(K, R.CARR_STEP):
+            core.regs[R.LINK_STATUS], core.regs[R.LINK_STATUS2] = status_words(lost=1)
+
+    core.on_start = lose_the_pair
+    core.clock = e + 500
+    n = len(core.frames)
+    assert svc.run() == OK
+    assert core.tags(n)[:7] == ["P", f"B{K}", f"A{K}", "S", f"C{K}", "S", f"C{K}"]
+    assert [v[:3] for v in svc.verdicts] == [(K, 1, 0), (K, 2, 0), (K, 3, 1)]

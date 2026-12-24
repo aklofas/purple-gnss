@@ -2,6 +2,7 @@
 diagnostics header that checks their size."""
 
 import random
+from ctypes import c_uint8
 
 import pytest
 from conftest import FIRMWARE
@@ -106,3 +107,32 @@ def test_a_raw_frame_goes_out_as_its_bytes():
 def test_the_public_header_names_no_raw_frame(name):
     assert name not in (FIRMWARE / "link" / "fpga_link.h").read_text()
     assert "link_diag_raw" in (FIRMWARE / "link" / "fpga_link_diag.h").read_text()
+
+
+def test_the_smallest_diagnostics_frames_are_frames():
+    link = Link(Script().raw().raw(level=0x5A))
+    status, head = link.diag_header(R.CMD_READ, R.ID, 1)
+    assert status == OK and head == frame.header(R.CMD_READ, R.ID, 1)
+    assert link.diag_raw(head, b"\x77", write=True) == (OK, b"")
+    assert link.diag_raw(head, 1, write=False) == (OK, b"\x5a")
+    assert [f.n_bytes for f in link.frames] == [1, 1]
+
+
+def test_a_raw_frame_has_the_time_of_its_words():
+    # the bytes count as the words they are part of, rounded up
+    head = frame.header(R.CMD_WRITE, R.PLAYBACK_LEN, 1)
+    sizes = {1: 1, 4: 1, 5: 2, 8: 2, 9: 3, 12: 3, 13: 4}
+    link = Link(Script())
+    for n in sizes:
+        link.script.raw()
+        assert link.diag_raw(head, bytes(n), write=True)[0] == OK
+    assert [f.timeout for f in link.frames] == [1000 + 20 * words for words in sizes.values()]
+
+
+def test_a_raw_read_fills_its_bytes_and_no_more():
+    head = frame.header(R.CMD_READ, R.ID, 1)
+    link = Link(Script().raw(level=0x11).raw(level=0x22))
+    assert link.diag_raw(head, 40, write=False) == (OK, b"\x11" * 40)  # the frame holds 0x11 past byte 7
+    buf = (c_uint8 * 8)(*([0xEE] * 8))
+    assert link.lib.link_diag_raw(head, buf, 7, 0) == OK
+    assert bytes(buf) == b"\x22" * 7 + b"\xee"

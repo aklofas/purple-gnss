@@ -4,8 +4,20 @@ and where a request's frames go."""
 from ctypes import byref
 
 from fpgamodel import regmap as R
-from linklib import BAD_CLOSE, BAD_CRC, MOVED, OK, SESSION_OVER, Link, Step, slot_cfg, status_words
-from servicelib import BURST, Core, Service, allowed
+from linklib import (
+    BAD_ARG,
+    BAD_CLOSE,
+    BAD_CRC,
+    MOVED,
+    OK,
+    SESSION_OVER,
+    TIMEOUT,
+    Link,
+    Step,
+    slot_cfg,
+    status_words,
+)  # fmt: skip
+from servicelib import BURST, Core, Request, Service, allowed
 
 SLOTS = (2, 5, 7)
 FT = 100
@@ -384,3 +396,268 @@ def test_a_new_session_begins_with_nothing_kept():
     core.clock += CHECK
     run(core, svc)
     assert svc.verdicts == [(2, 1, 0, 0)] and svc.dumps == [(2, 1, Core.sums(2, 1), 0)]
+
+
+def serving_with(slots=SLOTS, channels: int = 10, check_period: int = CHECK, limits=None, **kw):
+    """The same on an image of `channels` slots and a link with its own limits."""
+    core = Core(frame_ticks=FT, clock=10_000)
+    core.spin_ticks = 0
+    core.regs[R.N_CHANNELS] = channels
+    link = Link(core, **(limits or {}))
+    return core, Service(link, sum(1 << k for k in slots), check_period=check_period, **kw)
+
+
+def test_the_first_and_the_last_slot_of_the_largest_image_are_served():
+    core, svc = serving_with(slots=(0, 31), channels=32, irq=True)
+    first_dumps(core, svc, (0, 31))
+    core.clock += CHECK
+    e = core.clock
+    assert run(core, svc) == ["P", "S"]  # the first commits are covered
+    core.clock = e + 500
+    core.land(0)
+    core.land(31)
+    core.clock = e + 900
+    r = svc.read(R.BUILD_ID, 1)  # waits: slot 31's deadline is nearer than a frame's bound
+    assert run(core, svc) == ["P", *service(0), *service(31), "P", f"R{R.BUILD_ID:04X}x1", "P"]
+    assert svc.finished == [(r, OK)]
+    core.regs[R.LINK_STATUS], core.regs[R.LINK_STATUS2] = status_words(lost=1)
+    core.clock += CHECK
+    assert run(core, svc) == ["P", "S", "C0", "C31", "A0", "A31"]
+    # the line rose at e + 500 for both; each pair landed for sure with its repeat
+    done = core.frames[-4].end, core.frames[-3].end
+    assert [v for v in svc.verdicts if v[1] == 2] == [
+        (0, 2, 0, done[0] - (e + 500)), (31, 2, 0, done[1] - (e + 500))
+    ]  # fmt: skip
+    assert svc.counts["repeats"] == 2
+
+
+def test_a_request_frame_goes_between_the_first_and_the_last_slot():
+    core, svc = serving_with(slots=(0, 31), channels=32, steps=far, period0=100_000)
+    first_dumps(core, svc, (0, 31))
+    r = svc.read(R.BUILD_ID, 1)
+    core.land(0)
+    core.land(31)
+    core.clock += 500
+    assert run(core, svc) == ["P", *service(0), f"R{R.BUILD_ID:04X}x1", *service(31), "P"]
+    assert svc.finished == [(r, OK)]
+
+
+def test_the_first_slots_commits_bring_the_check_like_any_others():
+    core, svc = serving(slots=(0,), check_period=10**9)
+    for count in range(1, 5):
+        core.land(0)
+        assert ("S" in run(core, svc)) == (count == 4), count
+    assert [v[:2] for v in svc.verdicts] == [(0, count) for count in range(1, 5)]
+
+
+def test_the_check_comes_with_the_fewer_of_the_two_limits():
+    # four commits of a slot can wait for a check, whatever the link's own limit says
+    core, svc = serving_with(slots=(2,), check_period=10**9, limits={"uncovered_max": 8})
+    for count in range(1, 9):
+        core.land(2)
+        assert ("S" in run(core, svc)) == (count % 4 == 0), count
+    core, svc = serving_with(slots=(2,), check_period=10**9, limits={"uncovered_max": 2})
+    for count in range(1, 5):
+        core.land(2)
+        assert ("S" in run(core, svc)) == (count % 2 == 0), count
+
+
+def test_the_first_slots_deadline_holds_a_request_back():
+    core, svc = serving(slots=(0, 5))
+    first_dumps(core, svc, (0, 5))
+    # slot 5 is pending at a read that shows slot 0 clear, and the pass ends on a failed
+    # read: slot 0's evidence is the newer one
+    core.clock += 1000
+    core.land(5)
+    n = len(core.frames)
+    core.faults = {n + 4 + i: Step("bad_crc", [0]) for i in range(4)}
+    assert run(core, svc, BAD_CRC) == ["P", *service(5), "P", "P", "P", "P"]
+    # both pending: slot 5 first, and no request frame goes before slot 0, whose deadline
+    # is nearer than the bound of a frame not yet seen
+    svc.read(R.BUILD_ID, 64)
+    core.land(0)
+    core.land(5)
+    req = f"R{R.BUILD_ID:04X}x64"
+    assert run(core, svc) == ["P", *service(5), *service(0), "P", req, "P"]
+
+
+def test_a_request_frame_needs_more_than_its_time_and_a_services():
+    core, svc = serving()
+    first_dumps(core, svc)
+    req = f"R{R.BUILD_ID:04X}x64"
+    svc.read(R.BUILD_ID, 64)
+    assert run(core, svc) == ["P", req, "P"]  # seen: a request frame takes 100 ticks
+    core.clock += 3000
+    e = core.clock
+    assert run(core, svc) == ["P"]
+    svc.read(R.BUILD_ID, 64)
+    for k in SLOTS:
+        core.land(k)
+    # after slot 2's service 400 ticks are left to the nearest deadline: a frame and a
+    # service take 400, and that is not room
+    core.clock = e + allowed(1000) - 8 * FT
+    assert run(core, svc) == ["P", *service(2), *service(5), *service(7), "P", req, "P"]
+
+
+def test_a_service_begun_on_the_deadline_is_an_overload():
+    for early, overloads in ((0, 1), (1, 0)):
+        core, svc = serving(slots=(2,))
+        e = first_dumps(core, svc, (2,))
+        core.land(2)
+        core.clock = e + allowed(1000) - FT - early  # the service begins after the read
+        assert run(core, svc) == ["P", *service(2), "P"]
+        assert svc.counts["overloads"] == overloads, early
+
+
+def test_a_burst_that_fails_is_not_handed_out_and_the_pass_goes_on():
+    core, svc = serving(slots=(2, 5))
+    core.land(2)
+    core.land(5)
+    n = len(core.frames)
+    core.faults = {n + 1 + i: Step("bad_crc", [0] * 10) for i in range(4)}
+    assert run(core, svc) == ["P", "B2", "B2", "B2", "B2", *service(5), "P", *service(2), "P"]
+    assert [d[:2] for d in svc.dumps] == [(5, 1), (2, 1)]
+    assert len(core.commits) == 2
+
+
+def test_a_check_that_ends_the_session_ends_the_pass():
+    core, svc = serving_with(limits={"unanswered_limit": 4})
+    core.clock += CHECK
+
+    def go_silent(f):
+        core.silent = True  # the pending read is the last frame answered
+
+    core.on_start = go_silent
+    assert run(core, svc, SESSION_OVER) == ["P", "S", "S", "S", "S"]
+
+
+def test_a_write_in_doubt_is_reported_once_when_the_session_ends():
+    core, svc = serving()
+    r = svc.write(0x4000, [1, 2, 3], incr=True)
+    assert run(core, svc) == ["P", "W4000x3", "P"]
+    assert svc.finished == []
+    core.silent = True
+    assert run(core, svc, BAD_CLOSE) == ["P"] * 4
+    assert run(core, svc, SESSION_OVER) == ["P"] * 4
+    assert svc.finished == [(r, SESSION_OVER)]
+    assert run(core, svc, SESSION_OVER) == []
+    assert svc.finished == [(r, SESSION_OVER)]
+
+
+def test_a_request_under_way_is_reported_once_when_the_session_ends():
+    core, svc = serving()
+    r = svc.read(R.BUILD_ID, 200)
+    n = len(core.frames)
+    core.on_start = lambda f: setattr(core, "silent", len(core.frames) >= n + 2)
+    run(core, svc, BAD_CLOSE)
+    run(core, svc, SESSION_OVER)
+    for _ in range(3):
+        assert run(core, svc, SESSION_OVER) == []
+    assert svc.finished == [(r, SESSION_OVER)]
+
+
+def test_a_new_session_does_not_carry_a_request_on():
+    core = Core(frame_ticks=FT, clock=10_000)
+    core.spin_ticks = 0
+    link = Link(core)
+    svc = Service(link, 1 << 2, check_period=CHECK)
+    old = svc.read(R.BUILD_ID, 200)
+    n = len(core.frames)
+    core.faults = {n + 2 + i: Step("bad_crc", [0]) for i in range(4)}
+    req = f"R{R.BUILD_ID:04X}x64"
+    assert run(core, svc, BAD_CRC) == ["P", req, "P", "P", "P", "P"]  # one frame of four is done
+    svc2 = Service(link, 1 << 2, check_period=CHECK)
+    assert run(core, svc2) == ["P"]
+    assert svc.finished == [] and svc2.finished == [] and old.done == 64
+
+
+def test_the_pass_needs_the_session_it_was_set_up_for():
+    core, svc = serving()
+    core.land(2)
+    assert svc.link.open()[0] == OK  # a new session, and the service holds the old one's state
+    assert run(core, svc, SESSION_OVER) == []
+    svc.link.serve()  # the state is reset for the session; nobody has set the pass up
+    assert run(core, svc, SESSION_OVER) == []
+    assert svc.dumps == []
+
+
+def test_a_write_that_timed_out_is_in_doubt_like_one_that_went_out():
+    for moved, status in ((False, TIMEOUT), (True, MOVED)):
+        core, svc = serving()
+        r = svc.write(0x4000, [1, 2, 3], incr=True)
+        core.faults = {len(core.frames) + 1: Step("hang")}
+        assert run(core, svc) == ["P", "W4000x3", "P"]
+        assert svc.finished == []  # part of the frame may have gone out
+        if moved:
+            core.regs[R.LINK_STATUS], core.regs[R.LINK_STATUS2] = status_words(rejected=1)
+        core.clock += CHECK
+        assert run(core, svc) == ["P", "S"]
+        assert svc.finished == [(r, status)]
+
+
+def test_a_request_of_no_known_kind_is_refused():
+    core, svc = serving()
+    r = Request(kind=9)
+    svc.queue.append(r)
+    assert run(core, svc) == ["P", "P"]
+    assert svc.finished == [(r, BAD_ARG)]
+
+
+def test_a_request_begins_with_nothing_written():
+    # whatever its structure held before: a check that finds the counters moved ends a
+    # request only for frames it wrote
+    core, svc = serving(check_period=250)
+    r = svc.read(R.BUILD_ID, 200)
+    r.wrote = 1
+    req = f"R{R.BUILD_ID:04X}x64"
+
+    def lose_a_frame(f):
+        if f.addr == R.BUILD_ID:
+            core.regs[R.LINK_STATUS], core.regs[R.LINK_STATUS2] = status_words(lost=1)
+
+    core.on_start = lose_a_frame
+    assert run(core, svc) == ["P", "S", req, "P", req, "P", "S", req, "P", f"R{R.BUILD_ID:04X}x8", "P", "S"]
+    assert svc.finished == [(r, OK)]
+
+
+def test_frames_a_check_covered_are_not_held_against_a_request():
+    core, svc = serving(slots=(2,), check_period=250, irq=True, steps=far, period0=100_000)
+    r = svc.write(0x4000, list(range(150)), incr=True)
+    n = len(core.frames)
+
+    def land_under_the_check(f):
+        # a dump lands under the second check: the line is high, and the pass ends
+        if f.addr == R.LINK_STATUS2 and sum(1 for g in core.frames[n:] if g.addr == R.LINK_STATUS2) == 2:
+            core.land(2)
+
+    core.on_start = land_under_the_check
+    assert run(core, svc) == ["P", "S", "W4000x64", "P", "W4040x64", "P", "S"]
+    # the dump's acknowledgment or pair is lost; the request's two frames were covered
+    core.on_start = None
+    core.regs[R.LINK_STATUS], core.regs[R.LINK_STATUS2] = status_words(lost=1)
+    tags = run(core, svc)
+    assert tags[:5] == ["P", *service(2), "S"] and "W4080x22" in tags  # and the request goes on
+    core.clock += 1000
+    run(core, svc)
+    assert svc.finished == [(r, OK)]
+    assert [core.regs[0x4000 + i] for i in range(150)] == list(range(150))
+
+
+def test_a_slot_without_evidence_goes_first_whatever_its_old_stamp_says():
+    core = Core(frame_ticks=FT, clock=10_000)
+    core.spin_ticks = 0
+    link = Link(core)
+    svc = Service(link, 1 << 2 | 1 << 5, check_period=10**9)
+    e = first_dumps(core, svc, (2, 5))
+    # a new session after a turn of the clock: slot 5's stamp of the old one looks recent
+    core.clock = e + 2**32 - 10_000
+    svc = Service(link, 1 << 2 | 1 << 5, check_period=10**9)
+    core.count, core.pending = {}, set()
+    assert core.clock < e + 2**32 - 100
+    core.clock = e + 2**32 - 100
+    core.land(5)
+    core.torn[5] = 4
+    core.on_start = lambda f: core.land(2) if f.addr == R.ch(5, R.DUMP_BURST) and 2 not in core.count else None
+    # slot 2 was clear at the first read and has evidence; slot 5, there from the start,
+    # has none and is served first
+    assert run(core, svc) == ["P", "B5", "B5", "B5", "B5", "P", *service(5), *service(2), "P"]

@@ -50,7 +50,7 @@ def test_a_new_dump_is_handed_out_and_acknowledged_by_its_count():
     read, ack = link.frames[start:]
     # one burst from the slot's dump block, then one one-word frame with the whole count
     assert (read.write, read.addr, read.n, read.incr) == (False, R.ch(2, R.DUMP_BURST), 10, True)
-    assert (ack.write, ack.addr, ack.words) == (True, R.dump_ack(2), [5])
+    assert (ack.write, ack.addr, ack.words, ack.incr) == (True, R.dump_ack(2), [5], False)
     fpga.done()
 
 
@@ -158,6 +158,7 @@ def test_a_session_the_service_was_not_reset_for_serves_nothing():
     n = len(link.frames)
     status, d, lost = link.take_dump(2)
     assert status == SESSION_OVER and untouched(d, lost) and len(link.frames) == n
+    assert link.lib.link_commit(2, 1, 2) == SESSION_OVER and len(link.frames) == n
     # and before any session there is nothing to serve
     link = Link(Registers())
     assert link.take_dump(0)[0] == SESSION_OVER and not link.frames
@@ -240,7 +241,7 @@ def test_pending_is_one_read_with_a_status():
     link, fpga, start = serving()
     fpga.regs[R.DUMP_PENDING] = 0x205
     assert link.pending() == (OK, 0x205)
-    assert [(f.addr, f.n) for f in link.frames[start:]] == [(R.DUMP_PENDING, 1)]
+    assert [(f.addr, f.n, f.incr) for f in link.frames[start:]] == [(R.DUMP_PENDING, 1, False)]
     for _ in range(4):
         fpga.no_answer()
     assert link.pending() == (BAD_CLOSE, 0xA5A5A5A5)  # never "nothing pending"
@@ -252,3 +253,22 @@ def test_a_commit_is_one_frame_of_two_words_ending_on_code_step():
     (f,) = link.frames[start:]
     assert (f.write, f.addr, f.incr, f.words) == (True, R.ch(3, R.CARR_STEP), True, [0x40000000, 0x2BA5E354])
     assert f.addr + 1 == R.ch(3, R.CODE_STEP)
+
+
+def test_the_time_of_a_commit_is_kept_for_slots_only():
+    link, fpga, _ = serving()
+    fpga.clock = 5000
+    assert link.lib.link_commit(0, 1, 2) == OK
+    assert link.lib.link_commit_time(0) == fpga.clock == 5100
+    for k in (-1, 32, 33):
+        assert link.lib.link_commit_time(k) == 0
+
+
+def test_the_first_slots_count_is_void_in_a_new_session_too():
+    link, fpga, _ = serving()
+    fpga.reply(burst(0, 40)).write()
+    assert link.take_dump(0)[0] == OK
+    link.serve()
+    fpga.reply(burst(0, 40)).write()
+    status, d, lost = link.take_dump(0)
+    assert (status, d.count, lost) == (OK, 40, 0)

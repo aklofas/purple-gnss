@@ -134,7 +134,8 @@ def test_an_unsupported_shape_is_refused(register, value):
 
 
 @pytest.mark.parametrize(
-    ("register", "value"), [(R.N_CHANNELS, 1), (R.N_CHANNELS, 32), (R.N_SUMS, 6), (R.N_INPUTS, 1)]
+    ("register", "value"),
+    [(R.N_CHANNELS, 1), (R.N_CHANNELS, 32), (R.N_SUMS, 6), (R.N_INPUTS, 1), (R.CODE_LEN_MAX, R.CH_CODE_LEN_MIN)],
 )
 def test_the_shapes_at_the_edges_are_taken(register, value):
     fpga = Registers()
@@ -232,3 +233,56 @@ def test_an_answered_frame_restarts_the_count():
         fpga.faults = {len(link.frames): Step("bad_crc", [0])}
         link.diag_read_frame(R.ID, 1)
     assert link.lib.link_session_over() == 0
+
+
+def test_the_polls_and_the_timeout_are_kept_to_the_tick():
+    # 100 ticks a millisecond; a poll is two frames of 100 ticks and a wait of 10 ms, and
+    # the time is looked at after the frames: at 200, 1400, 2600, 3800 and 5000 ticks
+    fpga = Registers()
+    fpga.spin_ticks = 1
+    fpga.regs[R.VERSION] = R.VERSION_ALL ^ 0x100
+    link = Link(fpga, ticks_per_ms=100, open_timeout_ms=50)
+    assert link.open()[0] == NOT_READY
+    polls = [f for f in link.frames if f.addr == R.ID]
+    assert [f.start for f in polls] == [1200 * i for i in range(5)]
+    # one tick more of patience is one more poll
+    fpga = Registers()
+    fpga.spin_ticks = 1
+    fpga.regs[R.VERSION] = R.VERSION_ALL ^ 0x100
+    link = Link(fpga, ticks_per_ms=100, open_timeout_ms=50)
+    link.script.clock = 0
+    fpga.frame_ticks = 99  # the fifth look comes at 4990 ticks
+    assert link.open()[0] == NOT_READY
+    assert len([f for f in link.frames if f.addr == R.ID]) == 6
+
+
+def test_starting_the_link_again_forgets_the_silence_and_the_end():
+    link, fpga = opened()
+    fpga.silent = True
+    for _ in range(7):
+        assert link.diag_read_frame(R.DUMP_PENDING, 1)[0] == BAD_CLOSE
+    # seven frames without an answer are behind it: a link started again has eight to go
+    fpga = Registers()
+    fpga.silent = True
+    link = Link(fpga)
+    for _ in range(7):
+        assert link.diag_read_frame(R.DUMP_PENDING, 1)[0] == BAD_CLOSE
+    assert link.lib.link_session_over() == 0
+    assert link.diag_read_frame(R.DUMP_PENDING, 1)[0] == BAD_CLOSE
+    assert link.lib.link_session_over() == 1
+    # and a link started after a session ended is not over
+    assert Link(Registers()).lib.link_session_over() == 0
+
+
+def test_a_new_session_counts_its_silence_from_nothing():
+    link, fpga = opened(read_tries=8)
+    fpga.silent = True
+    for _ in range(7):
+        assert link.diag_read_frame(R.DUMP_PENDING, 1)[0] == BAD_CLOSE
+    fpga.silent = False
+    # the open's first counted read (after the two identity reads and the probe's write)
+    # goes unanswered seven times and passes on its eighth try: one short of the limit
+    n = len(link.frames)
+    fpga.faults = {n + 3 + i: Step("no_answer") for i in range(7)}
+    status, s = link.open()
+    assert status == OK and s.number == 2 and not fpga.faults
