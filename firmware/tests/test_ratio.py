@@ -12,7 +12,7 @@ EDGE = 26_000_000  # ticks between two edges: 100 ms of a 260 MHz timer
 
 class Ratio(Structure):
     _fields_ = [("seq", c_uint32), ("sample", c_uint64), ("valid", c_int), ("q32", c_uint64),
-                ("rated", c_uint64), ("last", c_uint64)]  # fmt: skip
+                ("rated", c_uint64), ("last", c_uint64), ("misses", c_uint32)]  # fmt: skip
 
 
 @pytest.fixture(scope="module")
@@ -167,7 +167,7 @@ def test_with_a_rated_ratio_a_measurement_is_taken_when_the_next_agrees(lib):
     assert step(PERIOD) == 0 and r.valid == 0
     assert step(PERIOD + 1) == 1
     assert (r.valid, r.q32) == (1, exact(1, PERIOD + 1))
-    # and so on: each is compared with the one before it
+    # from here on each is compared with the ratio in use
     assert step(10 * PERIOD + 3, 10) == 1
     assert r.q32 == exact(10, 10 * PERIOD + 3)
 
@@ -196,8 +196,8 @@ def test_the_window_is_an_eighth_of_the_rated_ratio(lib, off, taken):
     assert r.valid == taken
 
 
-@pytest.mark.parametrize(("apart", "taken"), [(1 / 9000, 1), (-1 / 9000, 1), (1 / 7500, 0), (-1 / 7500, 0)])
-def test_two_measurements_agree_to_one_part_in_8192(lib, apart, taken):
+@pytest.mark.parametrize(("apart", "taken"), [(1 / 1100, 1), (-1 / 1100, 1), (1 / 950, 0), (-1 / 950, 0)])
+def test_the_first_two_measurements_agree_to_one_part_in_1024(lib, apart, taken):
     r, step = rated(lib)
     assert step(PERIOD) == 0
     assert step(round(PERIOD * (1 + apart))) == taken
@@ -206,20 +206,88 @@ def test_two_measurements_agree_to_one_part_in_8192(lib, apart, taken):
     assert step(round(PERIOD * (1 + apart))) == 1
 
 
-def test_a_refused_measurement_breaks_the_chain(lib):
+def test_a_refused_measurement_leaves_the_ratio_in_use(lib):
     r, step = rated(lib)
     assert step(PERIOD) == 0
     assert step(PERIOD) == 1
     good = r.q32
-    # one edge too many between two good measurements: the one after it stands alone
+    # one edge too many between two good measurements: the one after it is near the ratio
+    # in use and is taken
     assert step(PERIOD, 2) == 0
-    assert step(PERIOD - 20) == 0
-    assert r.q32 == good
+    assert (r.valid, r.q32) == (1, good)
     assert step(PERIOD - 20) == 1 and r.q32 == exact(1, PERIOD - 20)
     # the same with a ratio outside the limits of 1 and 16
     assert step(PERIOD, 400) == 0
-    assert step(PERIOD) == 0
     assert step(PERIOD) == 1
+
+
+@pytest.mark.parametrize(("off", "taken"), [(1 / 560, 1), (-1 / 560, 1), (1 / 470, 0), (-1 / 470, 0)])
+def test_a_measurement_is_taken_within_one_part_in_512_of_the_ratio_in_use(lib, off, taken):
+    r, step = rated(lib)
+    step(PERIOD)
+    assert step(PERIOD) == 1
+    good = r.q32
+    assert step(round(PERIOD * (1 + off))) == taken
+    assert (r.q32 == good) != bool(taken)
+
+
+def test_two_measurements_with_an_edge_too_many_do_not_replace_the_ratio(lib):
+    # a stamp a second, ten edges of the timer and one that it did not make: 10 % off, inside
+    # the window, and the two agree with each other
+    r, step = rated(lib)
+    step(PERIOD)
+    assert step(PERIOD) == 1
+    good = r.q32
+    for _ in range(2):
+        assert step(10 * PERIOD, 11) == 0
+        assert (r.valid, r.q32) == (1, good)
+    assert step(10 * PERIOD, 10) == 1
+
+
+def test_a_ratio_is_dropped_after_four_stamps_that_gave_none(lib):
+    r, step = rated(lib)
+    step(PERIOD)
+    assert step(PERIOD) == 1
+    good = r.q32
+    # refused for its ratio, the same stamp again, refused, and a good one between
+    for samples, seqs in ((10 * PERIOD, 11), (0, 0), (10 * PERIOD, 11)):
+        assert step(samples, seqs) == 0
+    assert (r.valid, r.q32) == (1, good)
+    assert step(10 * PERIOD, 10) == 1
+    # four in a row: the ratio is as old as the clock may have moved since
+    for _ in range(3):
+        assert step(10 * PERIOD, 11) == 0
+    assert (r.valid, r.q32) == (1, good)
+    assert step(10 * PERIOD, 11) == 0
+    assert (r.valid, r.q32) == (0, 0)
+    # the next one that the measurement before it confirms is taken: here the clock has
+    # moved by a part in 300, which the ratio in use would not have followed
+    moved = PERIOD + PERIOD // 300
+    assert step(10 * moved, 10) == 0
+    assert step(10 * moved, 10) == 1 and r.q32 == exact(10, 10 * moved)
+
+
+def test_a_ratio_without_a_rated_one_is_dropped_after_four_too(lib):
+    r = Ratio()
+    lib.link_ratio_update(byref(r), 5, 1_000_000, EDGE)
+    assert lib.link_ratio_update(byref(r), 15, 38_500_000, EDGE) == 1
+    for _ in range(3):
+        assert lib.link_ratio_update(byref(r), 15, 38_500_000, EDGE) == 0
+    assert r.valid == 1
+    assert lib.link_ratio_update(byref(r), 15, 38_500_000, EDGE) == 0
+    assert (r.valid, r.q32) == (0, 0)
+
+
+def test_torn_stamp_words_count_toward_the_drop(lib):
+    r, step = rated(lib)
+    step(PERIOD)
+    assert step(PERIOD) == 1
+    torn = (c_uint32 * 4)(9, 5, 0, 10)
+    for _ in range(3):
+        assert lib.link_ratio_words(byref(r), torn, EDGE) == 0
+    assert r.valid == 1
+    assert lib.link_ratio_words(byref(r), torn, EDGE) == 0
+    assert (r.valid, r.q32) == (0, 0)
 
 
 def test_seventeen_ticks_a_sample_are_past_the_limit(lib):
@@ -235,8 +303,10 @@ def test_the_window_and_the_agreement_take_their_last_value(lib):
         lib.link_ratio_update(byref(r), 1, 0, 1000 * ticks)
         assert lib.link_ratio_update(byref(r), 2, 1000, 1000 * ticks) == 0
         assert lib.link_ratio_update(byref(r), 3, 2000, 1000 * ticks) == 1 and r.q32 == ticks << 32
-    # 8 + 1/1024 and then 8: one part in 8192 of the second apart, and the second is taken
+    # 8 + 1/128 and then 8: one part in 1024 of the second apart, and the second is taken
     r = Ratio(rated=8 << 32)
-    lib.link_ratio_update(byref(r), 1, 0, 8193)
-    assert lib.link_ratio_update(byref(r), 2, 1024, 8193) == 0
-    assert lib.link_ratio_update(byref(r), 3, 2048, 8192) == 1 and r.q32 == 8 << 32
+    lib.link_ratio_update(byref(r), 1, 0, 1025)
+    assert lib.link_ratio_update(byref(r), 2, 128, 1025) == 0
+    assert lib.link_ratio_update(byref(r), 3, 256, 1024) == 1 and r.q32 == 8 << 32
+    # 8 in use and then 8 + 1/64: one part in 512 of the ratio in use away, and taken
+    assert lib.link_ratio_update(byref(r), 4, 320, 513) == 1 and r.q32 == (8 << 32) + (1 << 26)
