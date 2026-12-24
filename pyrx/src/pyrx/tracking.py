@@ -37,7 +37,7 @@ import multiprocessing
 import os
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
-from math import atan, atan2, floor, log10, pi
+from math import atan, atan2, floor, isnan, log10, pi
 
 import numpy as np
 
@@ -105,12 +105,38 @@ SIDE_PEAK = 1.0
 _N_PULLIN = round(T_FLL_PULLIN / CA_PERIOD)
 _N_DLL = round(T_DLL / CA_PERIOD)
 _N_COH = round(T_PILOT_COH / CA_PERIOD)
+
+
+def _pull_in(stages) -> tuple:
+    """A stage table's seconds counted in epochs: (last epoch, bandwidth in Hz, epochs a sum,
+    whether the differences start afresh at the stage) per stage."""
+    out, last = [], 0
+    for seconds, bandwidth, n_sum in stages:
+        last += round(seconds / CA_PERIOD)
+        out.append((last, bandwidth, n_sum, True))
+    return tuple(out)
+
+
+# The schedules in 1 ms epochs counted from one, which is how a loop that runs on a hardware
+# channel's dumps counts: the pull-ins as `PullIn` takes them, and the first epoch at which
+# the secondary code is searched.
+L1_PULL_IN = _pull_in(FLL_STAGES)
+PILOT_PULL_IN = _pull_in(PILOT_FLL_STAGES)
+# The hardware channel's L1 loop pulls in on single epochs: 5 Hz to epoch 499, 2 Hz from 500
+# on, and the difference of 500 is taken against 499.
+MODEL_L1_PULL_IN = ((499, 5.0, 1, False), (1000, 2.0, 1, False))
+SEC_SEARCH_FROM = round(T_SEC_SYNC / CA_PERIOD)
+
 if not (
-    sum(round(seconds / CA_PERIOD) for seconds, _, _ in FLL_STAGES) == _N_PULLIN
-    and sum(round(seconds / CA_PERIOD) for seconds, _, _ in PILOT_FLL_STAGES) == _N_PULLIN
+    L1_PULL_IN[-1][0] == PILOT_PULL_IN[-1][0] == MODEL_L1_PULL_IN[-1][0] == _N_PULLIN
     and _N_PULLIN <= round(T_CN0 / CA_PERIOD)
     and _N_PULLIN % _N_DLL == 0
     and T_SEC_SYNC >= T_FLL_PULLIN
+    # the counts decide as the seconds do, at each boundary and beside it
+    and _N_PULLIN * CA_PERIOD <= T_FLL_PULLIN < (_N_PULLIN + 1) * CA_PERIOD
+    and (SEC_SEARCH_FROM - 1) * CA_PERIOD < T_SEC_SYNC <= SEC_SEARCH_FROM * CA_PERIOD
+    and MODEL_L1_PULL_IN[0][0] * CA_PERIOD < T_FLL_PULLIN / 2
+    and T_FLL_PULLIN / 2 <= (MODEL_L1_PULL_IN[0][0] + 1) * CA_PERIOD
 ):
     raise ValueError("the tracking constants break a relation the loop relies on")
 
@@ -120,9 +146,11 @@ class CarrierLoop:
     """The third-order Costas loop with its integrator hold, from the FLL handover on.
 
     One instance per channel, updated once per epoch, or once per coherent sum of a pilot
-    whose secondary code is known. Every receiver built on these loops
-    (the offline tracker here, the model of the hardware channel's loop) calls this update,
-    so their carrier loops are the same arithmetic.
+    whose secondary code is known. The arithmetic is in the functions below, which take a
+    sum as its two parts and its power: a receiver that runs on a hardware channel's integer
+    sums calls them with exact powers, the offline tracker calls the methods here, which
+    form the power from the magnitude of a complex sum. Every receiver built on these loops
+    therefore runs the same arithmetic.
     """
 
     err_phase_prev: float = 0.0
@@ -133,89 +161,214 @@ class CarrierLoop:
     coasting: bool = False  # the last coherent sum carried no signal and was not used
 
     def fade_window(self, prompt: complex, closes_window: bool) -> None:
-        """Take one epoch's prompt into the hold's power window; `closes_window` marks the
-        epoch that ends a T_DLL window."""
-        # the integrator is held while the 10 ms prompt power is below FADE_HOLD of its
-        # running mean: at an obstruction's onset it would wind up on the faded signal
-        # and slip the loop. The window closes on schedule whatever the prompt.
-        self.fade_sum += abs(prompt) ** 2
-        if closes_window:
-            self.fading = self.fade_ref > 0.0 and self.fade_sum < FADE_HOLD * self.fade_ref
-            self.fade_ref = (
-                self.fade_sum
-                if self.fade_ref == 0.0
-                else self.fade_ref + FADE_REF_GAIN * (self.fade_sum - self.fade_ref)
-            )
-            self.fade_sum = 0.0
+        """`fade_window` on one epoch's complex prompt."""
+        fade_window(self, abs(prompt) ** 2, closes_window)
 
     def update(self, prompt: complex, closes_window: bool) -> tuple[float, float]:
-        """Take one epoch's prompt sum; returns (Doppler increment in Hz, phase error in
-        cycles). `closes_window` marks the epoch that ends a T_DLL window. A zero in-phase
-        prompt leaves the discriminator undefined: (0.0, nan), only the fade window advancing.
-        """
-        t = CA_PERIOD
-        self.fade_window(prompt, closes_window)
-        if prompt.real == 0.0:
-            return 0.0, np.nan
-        # third order as Pocket SDR's C tracker (a3 = 1.1, b3 = 2.4, W = Bn / 0.7845): no
-        # steady-state lag on a Doppler ramp
-        err_phase = atan(prompt.imag / prompt.real) / (2.0 * pi)
-        w = B_PLL / 0.7845
-        if not self.fading:
-            self.phase_acc += w * w * w * err_phase * t
-        increment = (
-            2.4 * w * (err_phase - self.err_phase_prev)
-            + 1.1 * w * w * err_phase * t
-            + self.phase_acc * t
-        )
-        self.err_phase_prev = err_phase
-        return increment, err_phase
+        """`costas_update` on one epoch's complex prompt sum."""
+        return costas_update(self, prompt.real, prompt.imag, abs(prompt) ** 2, closes_window)
 
     def update_coherent(self, total: complex, power: float, dt: float) -> tuple[float, float]:
-        """The third-order update on the four-quadrant phase of `total`, the coherent sum of
-        the prompts of `dt` seconds with their secondary chips removed; `power` is the sum
-        of those prompts' squared magnitudes. Returns (Doppler increment in Hz, phase error
-        in cycles). The previous error and the integrated term carry over from `update`,
-        and so does its integrator hold: the caller keeps `fade_window` running epoch by
-        epoch, and a sum completed while that flag is up (the last closed T_DLL window's
-        prompt power below FADE_HOLD of its running mean) leaves the integrated term alone.
+        """`coherent_update` on a complex coherent sum."""
+        return coherent_update(self, total.real, total.imag, abs(total) ** 2, power, dt)
 
-        A sum whose coherence is below COAST_COHERENCE carries no signal the loop can use
-        (noise, or a carrier so far off that it turns within the sum): its phase would
-        random-walk the Doppler. The loop coasts on it instead: the
-        discriminator reads zero, which takes the last error's proportional term back out
-        of the Doppler, and the integrated term (the Doppler rate) keeps steering. Returns
-        (increment, nan). One noise sum in seventy still reaches the threshold, so the
-        first sum taken after a coasted one moves the Doppler by its proportional term
-        with the carried rate, and not by the terms that integrate its error; those take a
-        sum's error when the sum before it was taken too.
 
-        The two rules cover different fades. Behind an obstruction the signal is mostly
-        attenuated and flickering, not gone: its weak sums pass the coherence gate with a
-        noisy phase, and the hold is what keeps them out of the rate estimate that the
-        loop then coasts on.
-        """
-        w = B_PLL / 0.7845
-        n = round(dt / CA_PERIOD)
-        if not (power > 0.0 and abs(total) ** 2 >= COAST_COHERENCE * n * power):
-            increment = -2.4 * w * self.err_phase_prev + self.phase_acc * dt
-            self.err_phase_prev = 0.0
-            self.coasting = True
-            return increment, np.nan
-        err_phase = atan2(total.imag, total.real) / (2.0 * pi)
-        if self.coasting:
-            increment = 2.4 * w * (err_phase - self.err_phase_prev) + self.phase_acc * dt
-        else:
-            if not self.fading:
-                self.phase_acc += w * w * w * err_phase * dt
-            increment = (
-                2.4 * w * (err_phase - self.err_phase_prev)
-                + 1.1 * w * w * err_phase * dt
-                + self.phase_acc * dt
-            )
-        self.err_phase_prev = err_phase
-        self.coasting = False
-        return increment, err_phase
+def fade_window(loop: CarrierLoop, power: float, closes_window: bool) -> None:
+    """Take one epoch's prompt power into the hold's power window; `closes_window` marks the
+    epoch that ends a T_DLL window."""
+    # the integrator is held while the 10 ms prompt power is below FADE_HOLD of its
+    # running mean: at an obstruction's onset it would wind up on the faded signal
+    # and slip the loop. The window closes on schedule whatever the prompt.
+    loop.fade_sum += power
+    if closes_window:
+        loop.fading = loop.fade_ref > 0.0 and loop.fade_sum < FADE_HOLD * loop.fade_ref
+        loop.fade_ref = (
+            loop.fade_sum
+            if loop.fade_ref == 0.0
+            else loop.fade_ref + FADE_REF_GAIN * (loop.fade_sum - loop.fade_ref)
+        )
+        loop.fade_sum = 0.0
+
+
+def costas_update(
+    loop: CarrierLoop, re: float, im: float, power: float, closes_window: bool
+) -> tuple[float, float]:
+    """Take one epoch's prompt sum, its two parts and its power; returns (Doppler increment
+    in Hz, phase error in cycles). `closes_window` marks the epoch that ends a T_DLL window.
+    A zero in-phase prompt leaves the discriminator undefined: (0.0, nan), only the fade
+    window advancing.
+    """
+    t = CA_PERIOD
+    fade_window(loop, power, closes_window)
+    if re == 0.0:
+        return 0.0, np.nan
+    # third order as Pocket SDR's C tracker (a3 = 1.1, b3 = 2.4, W = Bn / 0.7845): no
+    # steady-state lag on a Doppler ramp
+    err_phase = atan(im / re) / (2.0 * pi)
+    w = B_PLL / 0.7845
+    if not loop.fading:
+        loop.phase_acc += w * w * w * err_phase * t
+    increment = (
+        2.4 * w * (err_phase - loop.err_phase_prev)
+        + 1.1 * w * w * err_phase * t
+        + loop.phase_acc * t
+    )
+    loop.err_phase_prev = err_phase
+    return increment, err_phase
+
+
+def coherent_update(
+    loop: CarrierLoop, re: float, im: float, total_power: float, power: float, dt: float
+) -> tuple[float, float]:
+    """The third-order update on the four-quadrant phase of a coherent sum, the sum of the
+    prompts of `dt` seconds with their secondary chips removed: `re` and `im` are its parts,
+    `total_power` its squared magnitude and `power` the sum of those prompts' squared
+    magnitudes. Returns (Doppler increment in Hz, phase error
+    in cycles). The previous error and the integrated term carry over from `costas_update`,
+    and so does its integrator hold: the caller keeps `fade_window` running epoch by
+    epoch, and a sum completed while that flag is up (the last closed T_DLL window's
+    prompt power below FADE_HOLD of its running mean) leaves the integrated term alone.
+
+    A sum whose coherence is below COAST_COHERENCE carries no signal the loop can use
+    (noise, or a carrier so far off that it turns within the sum): its phase would
+    random-walk the Doppler. The loop coasts on it instead: the
+    discriminator reads zero, which takes the last error's proportional term back out
+    of the Doppler, and the integrated term (the Doppler rate) keeps steering. Returns
+    (increment, nan). One noise sum in seventy still reaches the threshold, so the
+    first sum taken after a coasted one moves the Doppler by its proportional term
+    with the carried rate, and not by the terms that integrate its error; those take a
+    sum's error when the sum before it was taken too.
+
+    The two rules cover different fades. Behind an obstruction the signal is mostly
+    attenuated and flickering, not gone: its weak sums pass the coherence gate with a
+    noisy phase, and the hold is what keeps them out of the rate estimate that the
+    loop then coasts on.
+    """
+    w = B_PLL / 0.7845
+    n = round(dt / CA_PERIOD)
+    if not (power > 0.0 and total_power >= COAST_COHERENCE * n * power):
+        increment = -2.4 * w * loop.err_phase_prev + loop.phase_acc * dt
+        loop.err_phase_prev = 0.0
+        loop.coasting = True
+        return increment, np.nan
+    err_phase = atan2(im, re) / (2.0 * pi)
+    if loop.coasting:
+        increment = 2.4 * w * (err_phase - loop.err_phase_prev) + loop.phase_acc * dt
+    else:
+        if not loop.fading:
+            loop.phase_acc += w * w * w * err_phase * dt
+        increment = (
+            2.4 * w * (err_phase - loop.err_phase_prev)
+            + 1.1 * w * w * err_phase * dt
+            + loop.phase_acc * dt
+        )
+    loop.err_phase_prev = err_phase
+    loop.coasting = False
+    return increment, err_phase
+
+
+def fll_update(
+    re: float, im: float, prev_re: float, prev_im: float, bandwidth: float
+) -> tuple[float, float]:
+    """The pull-in's update from two consecutive coherent sums of the prompt, the later one
+    first: returns (Doppler increment in Hz, frequency error in cycles), the error being
+    minus the phase the carrier turned from one sum to the next. Sums at a right angle leave
+    the discriminator undefined: (0.0, nan).
+    """
+    dot = re * prev_re + im * prev_im
+    cross = re * prev_im - im * prev_re
+    if dot == 0.0:
+        return 0.0, np.nan
+    angle = atan(cross / dot)
+    # reassociating the increment moves it by an ulp
+    return -(bandwidth / 0.25 * angle / (2.0 * pi)), angle / (2.0 * pi)
+
+
+class PullIn:
+    """The FLL pull-in over a schedule of stages, each (last epoch, bandwidth in Hz, epochs a
+    coherent sum, whether the differences start afresh at the stage), epochs counted from one.
+
+    Within a stage the prompts are summed over its sum length, and each completed sum moves
+    the Doppler by `fll_update` against the sum before it. A stage that starts afresh drops
+    the sum under way and the predecessor, so its first completed sum moves nothing; one
+    that does not takes its first difference against the last sum of the stage before.
+    """
+
+    def __init__(self, stages):
+        self.stages = stages
+        self.last = stages[-1][0]  # the pull-in's last epoch
+        self._stage = 0
+        self.restart()
+
+    def restart(self) -> None:
+        """Drop the sum under way and the predecessor: the next completed sum moves nothing."""
+        self._re = self._im = 0.0
+        self._n = 0
+        self._prev = None
+
+    def step(self, epoch: int, re: float, im: float) -> tuple[float, float]:
+        """Take the prompt of `epoch`, from 1 to `last` and never an earlier one: `fll_update`'s
+        pair on an epoch that completes a sum with a predecessor, (0.0, nan) on any other."""
+        while epoch > self.stages[self._stage][0]:
+            self._stage += 1
+            if self.stages[self._stage][3]:
+                self.restart()
+        _, bandwidth, n_sum, _ = self.stages[self._stage]
+        self._re += re
+        self._im += im
+        self._n += 1
+        if self._n < n_sum:
+            return 0.0, np.nan
+        update = (0.0, np.nan)
+        if self._prev is not None:
+            update = fll_update(self._re, self._im, *self._prev, bandwidth)
+        self._prev = (self._re, self._im)
+        self._re = self._im = 0.0
+        self._n = 0
+        return update
+
+
+def secondary_sync(
+    match: float, mean_abs: float, coherent: float, power: float, whole: bool
+) -> int:
+    """The test of the secondary code at one alignment: the polarity, +1 or -1, or 0 for no
+    sync.
+
+    `match` is the code's correlation with the last in-phase prompts, one per chip, over the
+    code's length, and `mean_abs` those prompts' mean size (Pocket SDR's rule,
+    SEC_SYNC_RATIO). `coherent` is the sum of I^2 - Q^2 over the last SEC_SYNC_LOCK_EPOCHS
+    prompts and `power` the sum of their I^2 + Q^2: the Costas loop is phase-locked
+    (SEC_SYNC_LOCK). `whole` says that every one of the in-phase prompts was nonzero: a zero
+    is no evidence of its chip (the signal may be there on the other axis), and the ratio
+    holds trivially on the few prompts that are left.
+    """
+    if whole and abs(match) >= SEC_SYNC_RATIO * mean_abs and coherent >= SEC_SYNC_LOCK * power:
+        return 1 if match > 0.0 else -1
+    return 0
+
+
+def symbol_term(spec: SignalSpec, re: float, im: float, chip: int) -> float:
+    """What one epoch's data prompt, `re` and `im`, adds to its data symbol: the prompt along
+    the signal's data axis with `chip` removed, the data component's secondary chip of that
+    epoch times the sync's polarity. A symbol is the sum of its epochs' terms, positive for
+    a symbol 0."""
+    return chip * (re * spec.data_axis.real + im * spec.data_axis.imag)
+
+
+def lock_value(sum_d: float, power: float) -> tuple[float, bool]:
+    """A window's phase-lock indicator from the sum of I^2 - Q^2 of what it is formed from
+    and the sum of their I^2 + Q^2: (cos 2φ, True), or (0.0, False) for a window without
+    power, which has none."""
+    if power > 0.0:
+        return sum_d / power, True
+    return 0.0, False
+
+
+def window_bad(cn0: float, past_pull_in: bool, pli: float, pli_valid: bool) -> bool:
+    """The loss rule of one lock window: bad with C/N0 below CN0_LOST or, in a window after
+    the pull-in's, a phase-lock indicator below PLI_LOCKED. A window without an indicator
+    is not bad on phase."""
+    return cn0 < CN0_LOST or (past_pull_in and pli_valid and pli < PLI_LOCKED)
 
 
 def dll_update(
@@ -428,16 +581,7 @@ def track(
     phi = (f_if * round(t_code * fs) / fs) % 1.0
     adr = 0.0
     pll = CarrierLoop()
-    # pull-in stages as (last epoch, bandwidth, epochs per sum); the sums restart at each stage
-    fll_stages = []
-    n_end = 0
-    for seconds, b, n_sum in PILOT_FLL_STAGES if pilot else FLL_STAGES:
-        n_end += round(seconds / t)
-        fll_stages.append((n_end, b, n_sum))
-    fll_stage = 0
-    fll_acc = 0j  # the coherent sum of the current stage's epochs so far
-    fll_n = 0  # epochs in it
-    fll_prev = None  # the previous completed sum of this stage
+    pull_in = PullIn(PILOT_PULL_IN if pilot else L1_PULL_IN)
     sum_e = sum_l = sum_p = sum_n = sum_d = 0.0
     # pilot: the secondary code's sync, then the coherent sum the carrier loop works on
     sec_sync = None
@@ -483,22 +627,11 @@ def track(
         lock_term = prompt  # what this epoch adds to the phase-lock indicator, None for nothing
 
         # carrier: FLL during pull-in on coherent sums of prompts, Costas PLL after
-        if epoch * t <= T_FLL_PULLIN:
-            if epoch > fll_stages[fll_stage][0]:
-                fll_stage += 1
-                fll_acc, fll_n, fll_prev = 0j, 0, None
-            _, b, n_sum = fll_stages[fll_stage]
-            fll_acc += prompt
-            fll_n += 1
-            if fll_n == n_sum:
-                if fll_prev is not None:
-                    dot = fll_acc.real * fll_prev.real + fll_acc.imag * fll_prev.imag
-                    cross = fll_acc.real * fll_prev.imag - fll_acc.imag * fll_prev.real
-                    if dot != 0.0:
-                        angle = atan(cross / dot)
-                        out_err_carrier[k] = angle / (2.0 * pi)
-                        fd -= b / 0.25 * angle / (2.0 * pi)  # reassociating moves it by an ulp
-                fll_prev, fll_acc, fll_n = fll_acc, 0j, 0
+        if epoch <= pull_in.last:
+            increment, error = pull_in.step(epoch, prompt.real, prompt.imag)
+            if not isnan(error):  # the epoch completed a sum that has a predecessor
+                out_err_carrier[k] = error
+                fd += increment
         elif sec_sync is None:
             increment, out_err_carrier[k] = pll.update(prompt, epoch % n_dll == 0)
             fd += increment
@@ -525,7 +658,7 @@ def track(
         if (
             pilot
             and sec_sync is None
-            and epoch * t >= T_SEC_SYNC
+            and epoch >= SEC_SEARCH_FROM
             and epoch >= max(len(sec), SEC_SYNC_LOCK_EPOCHS)
             and epoch % spec.epochs == 0  # a secondary chip ends with a code period
         ):
@@ -538,12 +671,17 @@ def track(
             # and the ratio holds trivially on the few prompts that are left: no sync on
             # such a window
             whole = bool(np.all(last != 0))
-            if whole and abs(match) >= SEC_SYNC_RATIO * float(np.mean(np.abs(last))) and (
-                coherent >= SEC_SYNC_LOCK * float(np.sum(np.abs(recent) ** 2))
-            ):
+            polarity = secondary_sync(
+                match,
+                float(np.mean(np.abs(last))),
+                coherent,
+                float(np.sum(np.abs(recent) ** 2)),
+                whole,
+            )
+            if polarity:
                 sec_sync = k
                 sec_origin = k - (len(sec) - 1)
-                sec_polarity = 1 if match > 0.0 else -1
+                sec_polarity = polarity
 
         # code: non-coherent early/late DLL every T_DLL
         sum_e += float(abs(c[1]))
@@ -567,9 +705,9 @@ def track(
             # a pilot's indicator is normalized by what it was formed from: single prompts
             # before the sync, coherent sums after
             lock_power = sum_ps if pilot else sum_p
-            pli = sum_d / lock_power if lock_power > 0.0 else np.nan
-            out_pli[k - n_cn0 + 1 : k + 1] = pli
-            bad = cn0 < CN0_LOST or (epoch > n_cn0 and pli < PLI_LOCKED)
+            pli, pli_valid = lock_value(sum_d, lock_power)
+            out_pli[k - n_cn0 + 1 : k + 1] = pli if pli_valid else np.nan
+            bad = window_bad(cn0, epoch > n_cn0, pli, pli_valid)
             bad_windows = bad_windows + 1 if bad else 0
             lost = bad_windows >= LOST_WINDOWS
             if n_side:
