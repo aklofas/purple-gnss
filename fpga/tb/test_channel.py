@@ -24,6 +24,7 @@ CASES = [
     "aligned_clean",
     "doppler_and_noise",
     "valid_gaps_do_not_change_dumps",
+    "stream_in_slices_equals_one_stream",
     "step_update_one_sample_before_dump",
     "integ_20_dumps_match_model",
     "integ_0_acts_as_1_and_above_20_as_20",

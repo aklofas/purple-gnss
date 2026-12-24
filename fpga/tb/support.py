@@ -1,8 +1,10 @@
 """Shared pieces of the cocotb benches (imported inside the simulator process)."""
 
+import itertools
 import os
 import random
-from dataclasses import replace
+import sys
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -20,13 +22,19 @@ from cocotb.triggers import (
 )
 from cocotb.types import LogicArray
 from cocotb.utils import get_sim_time
+from pyrx.acquisition import acquire_signal
 from pyrx.codes import CA_CHIP_RATE
+from pyrx.samples import read_samples
 from pyrx.signals import L1_FREQ
+from pyrx.signalspec import SignalSpec
+from pyrx.tracking import TrackResult
 
 from fpgamodel import frame
 from fpgamodel import regmap as R
-from fpgamodel.channel import Dump, Measurement, code_step, nco_step
-from fpgamodel.quantize import code_bits, pack_words
+from fpgamodel.channel import Channel, Dump, Measurement, code_step, nco_step
+from fpgamodel.compare import start_phase
+from fpgamodel.loop import EV_SYNC, PilotTracker
+from fpgamodel.quantize import code_bits, pack_words, to_iq_sign
 
 RECORDING = "L1_20211226_082401_24MHz_I.bin"
 PILOT_RECORDING = "L5_20211226_082401_24MHz_IQ.bin"  # GPS L5 and Galileo E5a at zero IF, I/Q
@@ -58,6 +66,72 @@ def captures_dir(recording: str = RECORDING) -> Path | None:
     if value and (Path(value) / recording).is_file():
         return Path(value)
     return None
+
+
+def frozen_track(signal: str, prn: int) -> TrackResult:
+    """pyrx's track of a satellite of the benches' recordings, from the frozen baseline: the
+    reference a loop of the bench is compared with."""
+    sys.path.append(str(Path(__file__).resolve().parents[2] / "pyrx" / "tests"))
+    import baseline
+
+    path = Path(os.environ["PYRX_CAPTURES"]) / f"loops/frozen/tracks/parked-{signal}-{prn:02d}.track"
+    return baseline.to_track(baseline.read(path))
+
+
+@dataclass
+class Handover:
+    """The model's pilot loop after it ran on the model channel from the acquisition, at
+    the dump where a bench takes it over with a channel of its own."""
+
+    tracker: PilotTracker  # as the update on that dump left it
+    first: int  # the recording's first sample after that dump
+    phase: tuple[int, int, int]  # the channel's carrier phase, code fraction, quarter chip there
+    count: int  # the channel's count of that dump: the new channel's dumps count on from it
+
+    def dump(self, d: Dump) -> Dump:
+        """A dump of the new channel, which counts from 1, as the loop's next one."""
+        return replace(d, epoch=d.epoch + self.count)
+
+
+def pilot_handover(path: Path, spec: SignalSpec, prn: int, after_sync: int) -> Handover:
+    """Run the model's pilot loop on the model channel from an acquisition at the start of
+    the I/Q recording `path` to the dump `after_sync` epochs after the secondary code's sync.
+
+    A channel started at `first` with `phase` and the loop's words is the model channel at
+    that sample but for one thing: it runs its first period on the loop's newest words,
+    which the running channel would take a period later."""
+    acq = acquire_signal(read_samples(path, FS, True, 0.0, 0.020), FS, 0.0, spec, prn)
+    assert acq.detected
+    chip_rate = spec.chip_rate * (1 + acq.doppler / spec.carrier)
+    chip_q, frac = start_phase(acq.code_offset, chip_rate, spec.code_length)
+    tracker = PilotTracker(spec, prn, FS, 0.0, acq.doppler, acq.cn0, skip_first=True)
+    ch = Channel(
+        code_bits(spec.code(prn)),
+        code_len=spec.code_length,
+        data_bits=code_bits(spec.data_code(prn)),
+    )
+    ch.sample_iq = True
+    ch.set_steps(*tracker.steps())
+    ch.set_phase(0, frac, chip_q)
+    ch.enabled = True
+    sync = None
+    for block in itertools.count():
+        codes = to_iq_sign(read_samples(path, FS, True, block * 0.25, 0.25))
+        assert len(codes), "the recording ended before the hand-over"
+        pos = 0
+        while pos < len(codes):
+            before = ch.sample_count
+            dumps = ch.run(codes[pos : pos + 12_000], max_dumps=1)
+            pos += ch.sample_count - before
+            for d in dumps:
+                result = tracker.update(d)
+                assert not result.ended, "the model's loop lost the pilot before the hand-over"
+                ch.set_steps(*result.steps)
+                if result.events & EV_SYNC:
+                    sync = result.epoch
+                if sync is not None and result.epoch == sync + after_sync:
+                    phase = (ch.carr_acc, ch.code_acc, ch.chip_q)
+                    return Handover(tracker, ch.sample_count, phase, d.epoch)
 
 
 def channel_steps(doppler: float, fs: float = FS, f_if: float = F_IF) -> tuple[int, int]:

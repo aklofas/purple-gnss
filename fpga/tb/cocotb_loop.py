@@ -4,17 +4,24 @@ Three seconds of the recording stream into rx_spi's live sample pins; after ever
 bench reads the build's sums over SPI (eight here, of which the C/A tracker uses six), runs
 the tracker and writes the next step words. The RTL's
 dumps must equal a model run fed the same samples and the same step schedule, and the loop
-must track like pyrx (`fpgamodel.loop.compare_with_pyrx`).
+must track like pyrx's track of the same recording in the frozen baseline
+(`fpgamodel.loop.compare_with_pyrx`).
 
-The pilot case does the same for GPS L5 in a build with 10,230-chip codes and the data code:
-one second of the L5 band recording as 1-bit I/Q samples, the steady-state pilot loop taking
-over a pyrx track two seconds after the secondary code's sync, ten words per dump.
+The pilot case does the same for GPS L5 in a build with 10,230-chip codes and the data code.
+The model's pilot loop first runs on the model channel from the acquisition to two seconds
+after the secondary code's sync (`tb.support.pilot_handover`); from that dump on the same
+loop is closed around the RTL for one second of the L5 band recording as 1-bit I/Q samples,
+ten words per dump. The RTL channel starts with the model channel's phases at that dump and
+runs its first period on the loop's newest words, which the running model channel would
+have taken a period later.
 
 The common-latch case runs both loops in one image on the two recordings of one front end:
 the C/A channel from the first sample on input 0, the L5 channel of the same satellite
-started on input 1 where its loop takes over, and both channels latched every 10 ms.
+started on input 1 where the model's loop is handed over, and both channels latched every
+10 ms.
 """
 
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 
@@ -22,12 +29,11 @@ import cocotb
 import numpy as np
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, First, RisingEdge, Timer
-from pyrx.acquisition import acquire_l1ca, acquire_signal
+from pyrx.acquisition import acquire_l1ca
 from pyrx.codes import CA_CHIP_RATE, gps_ca
-from pyrx.samples import SampleFile, read_samples
+from pyrx.samples import read_samples
 from pyrx.signals import L1_FREQ
 from pyrx.signalspec import L5
-from pyrx.tracking import track, track_l1ca
 
 from fpgamodel import regmap as R
 from fpgamodel.channel import Channel
@@ -35,11 +41,8 @@ from fpgamodel.compare import start_phase
 from fpgamodel.loop import (
     EV_COAST,
     Epoch,
-    PilotTracker,
     Tracker,
-    channel_start,
     compare_with_pyrx,
-    pilot_seed,
     track_model,
 )
 from fpgamodel.quantize import code_bits, pack_words, to_iq_sign, to_sign_mag
@@ -54,6 +57,8 @@ from tb.support import (
     assert_dumps_equal,
     ca_data_words,
     captures_dir,
+    frozen_track,
+    pilot_handover,
     program_channel,
     read_dumps_now,
     read_measurements,
@@ -154,12 +159,8 @@ async def closed_loop_rtl(dut):
             k += 1
     assert_dumps_equal(dumps, expected, ignore_sample=True)
 
-    ref = track_l1ca(SampleFile(path, FS, iq=False), F_IF, best.prn, best.code_offset, best.doppler,
-                     best.cn0, duration=DURATION)
-    assert ref.locked
-    # from 2 s: the pull-ins differ by design; the last dump ends the samples, where pyrx has
-    # no window
-    dopp_rms, code_max = compare_with_pyrx(history[:-1], ref, FS, t_from=2.0)
+    # from 2 s: the pull-ins differ by design
+    dopp_rms, code_max = compare_with_pyrx(history, frozen_track("L1CA", best.prn), FS, t_from=2.0)
     dut._log.info(f"PRN {best.prn}: Doppler RMS {dopp_rms:.3f} Hz, code max {code_max:.4f} chips")
     assert dopp_rms < 0.1  # the same window and bounds as the model loop test
     assert code_max < 0.001
@@ -173,7 +174,7 @@ def tracker_doppler(steps: tuple[int, int]) -> float:
 
 
 PILOT_PRN = 18
-PILOT_SEED_AFTER_SYNC = 2000  # epochs: the loop's rate estimate has settled by then
+PILOT_AFTER_SYNC = 2000  # epochs from the sync to the dump the bench takes the loop over at
 PILOT_DURATION = 1.0
 
 
@@ -181,17 +182,9 @@ PILOT_DURATION = 1.0
 async def closed_loop_rtl_pilot(dut):
     spec, prn = L5, PILOT_PRN
     path = captures_dir(PILOT_RECORDING) / PILOT_RECORDING
-    acq = acquire_signal(read_samples(path, FS, True, 0.0, 0.020), FS, 0.0, spec, prn)
-    assert acq.detected
-    # pyrx's track, to seed the loop from and to compare it with: the sync comes 1.5 s in
-    ref = track(
-        SampleFile(path, FS, True), 0.0, spec, prn, acq.code_offset, acq.doppler, acq.cn0,
-        duration=1.6 + PILOT_SEED_AFTER_SYNC * 1e-3 + PILOT_DURATION,
-    )  # fmt: skip
-    assert ref.locked and ref.sec_sync is not None
-    k0 = ref.sec_sync + PILOT_SEED_AFTER_SYNC
-    seed = pilot_seed(ref, spec, prn, k0)
-    first, carr_phase, chip_q, frac = channel_start(ref, spec, k0, FS)
+    # the model's own loop from the acquisition: the sync comes 1.5 s in
+    handover = pilot_handover(path, spec, prn, PILOT_AFTER_SYNC)
+    first, (carr_phase, frac, chip_q) = handover.first, handover.phase
     codes = to_iq_sign(read_samples(path, FS, True, first / FS, PILOT_DURATION))
     np.savetxt(Path.cwd() / "samples1.hex", pack_words(codes), fmt="%08x")  # input 1's stream
 
@@ -213,7 +206,7 @@ async def closed_loop_rtl_pilot(dut):
 
     n_sums = await spi.read(R.N_SUMS)
     assert (await spi.read(R.CODE_LEN_MAX), n_sums) == (spec.code_length, 8)
-    tracker = PilotTracker(spec, prn, FS, 0.0, seed=seed)
+    tracker = deepcopy(handover.tracker)
     first_steps = tracker.steps()
     step_hi = first_steps[1] >> 32  # staged once: the loop moves the code step's low word only
     pilot, data = code_bits(spec.code(prn)), code_bits(spec.data_code(prn))
@@ -237,7 +230,7 @@ async def closed_loop_rtl_pilot(dut):
         new = await read_dumps_now(spi, 0, n_sums, last=len(dumps))
         idle = count_idle(idle, len(new))
         for d in new:
-            result = tracker.update(d)
+            result = tracker.update(handover.dump(d))
             steps = result.steps
             assert steps[1] >> 32 == step_hi
             await spi.write_words(R.ch(0, R.CARR_STEP), [steps[0], steps[1] & 0xFFFF_FFFF])
@@ -263,13 +256,13 @@ async def closed_loop_rtl_pilot(dut):
     m.set_steps(*first_steps)
     m.set_phase(carr_phase, frac, chip_q)
     m.enabled = True
-    model_tracker = PilotTracker(spec, prn, FS, 0.0, seed=seed)
+    model_tracker = deepcopy(handover.tracker)
     expected, history = [], []
     k = 0
     for start in range(0, len(codes), 12_000):
         for dump in m.run(codes[start : start + 12_000]):
             if k < len(schedule):
-                assert model_tracker.update(dump).steps == schedule[k], k
+                assert model_tracker.update(handover.dump(dump)).steps == schedule[k], k
                 m.set_steps(*schedule[k])
                 code_q = m.dump_chip_q + m.dump_code_frac / 2**32
                 history.append(Epoch(first + dump.sample, model_tracker.doppler, code_q))
@@ -279,12 +272,14 @@ async def closed_loop_rtl_pilot(dut):
     assert_dumps_equal(dumps, [replace(d, sample=-1) for d in expected])
     assert model_tracker.doppler == tracker.doppler
 
+    ref = frozen_track(spec.name, prn)
     dopp_rms, code_max = compare_with_pyrx(history, ref, FS, t_from=0.0, spec=spec)
     dut._log.info(
         f"{spec.name} PRN {prn}: Doppler RMS {dopp_rms:.4f} Hz, code max {code_max:.5f} chips"
     )
-    assert dopp_rms < 1.5 * 0.0408  # the bounds of the model loop test, which runs 3 s
-    assert code_max < 1.5 * 0.00100
+    # one and a half times what the same second gives on the model channel
+    assert dopp_rms < 1.5 * 0.0404
+    assert code_max < 1.5 * 0.00103
 
 
 COMMON_PRN = 18  # GPS PRN 18 is on both recordings
@@ -293,14 +288,15 @@ COMMON_STROBE = 240_000  # samples between latches, 10 ms
 
 
 class Recorded:
-    """A tracker that keeps the dumps it was given and the step words it answered."""
+    """A tracker that keeps the dumps it was given and the step words it answered; `counted`
+    gives a dump the count the tracker takes it under."""
 
-    def __init__(self, tracker):
-        self.tracker = tracker
+    def __init__(self, tracker, counted=lambda dump: dump):
+        self.tracker, self.counted = tracker, counted
         self.dumps, self.schedule = [], []
 
     def update(self, dump):
-        result = self.tracker.update(dump)
+        result = self.tracker.update(self.counted(dump))
         self.dumps.append(dump)
         self.schedule.append(result.steps)
         return result
@@ -320,16 +316,9 @@ async def common_latch_rtl(dut):
     path1 = captures_dir() / RECORDING
     path5 = captures_dir(PILOT_RECORDING) / PILOT_RECORDING
     acq1 = acquire_l1ca(read_samples(path1, FS, False, 0.0, 0.020), FS, F_IF, prn)
-    acq5 = acquire_signal(read_samples(path5, FS, True, 0.0, 0.020), FS, 0.0, L5, prn)
-    assert acq1.detected and acq5.detected
-    ref5 = track(
-        SampleFile(path5, FS, True), 0.0, L5, prn, acq5.code_offset, acq5.doppler, acq5.cn0,
-        duration=COMMON_TRACK,
-    )  # fmt: skip
-    assert ref5.locked and ref5.sec_sync is not None
-    k0 = ref5.sec_sync + PILOT_SEED_AFTER_SYNC
-    seed = pilot_seed(ref5, L5, prn, k0)
-    first, carr_phase, chip_q5, frac5 = channel_start(ref5, L5, k0, FS)
+    assert acq1.detected
+    handover = pilot_handover(path5, L5, prn, PILOT_AFTER_SYNC)
+    first, (carr_phase, frac5, chip_q5) = handover.first, handover.phase
     codes1 = to_sign_mag(read_samples(path1, FS, False, 0.0, COMMON_TRACK).real)
     codes5 = to_iq_sign(read_samples(path5, FS, True, 0.0, COMMON_TRACK))
     n = len(codes1)
@@ -361,7 +350,7 @@ async def common_latch_rtl(dut):
     def new_trackers():
         return (
             Tracker(FS, F_IF, acq1.doppler, acq1.cn0, skip_first=True),  # starts mid-period
-            PilotTracker(L5, prn, FS, 0.0, seed=seed),
+            deepcopy(handover.tracker),
         )
 
     trackers = new_trackers()
@@ -390,7 +379,7 @@ async def common_latch_rtl(dut):
             if not (pending >> k) & 1:
                 continue
             for d in await read_dumps_now(spi, k, n_sums, last=len(dumps[k])):
-                result = trackers[k].update(d)
+                result = trackers[k].update(handover.dump(d) if k else d)
                 steps = result.steps
                 assert steps[1] >> 32 == step_hi[k]
                 await spi.write_words(R.ch(k, R.CARR_STEP), [steps[0], steps[1] & 0xFFFF_FFFF])
@@ -450,9 +439,9 @@ async def common_latch_rtl(dut):
     m5 = Channel(pilot, code_len=L5.code_length, data_bits=data)
     m5.sample_iq = True
     m5.set_phase(carr_phase, frac5, chip_q5)
-    runs = ((m1, codes1, 0), (m5, codes5[first:], first))
-    for k, (m, codes, origin) in enumerate(runs):
-        rec, latched = Recorded(new_trackers()[k]), []
+    runs = ((m1, codes1, 0, lambda dump: dump), (m5, codes5[first:], first, handover.dump))
+    for k, (m, codes, origin, counted) in enumerate(runs):
+        rec, latched = Recorded(new_trackers()[k], counted), []
         m.set_steps(*first_steps[k])
         m.enabled = True
         track_model(m, rec, codes, strobes=tuple(s - origin for s in strobes), latched=latched)
