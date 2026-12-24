@@ -19,7 +19,9 @@ before it on that slot is an UNMARKED MISMATCH. A log that is not one whole run 
 asked for, line for line, gets NO VERDICT. Exit status 0 holds, 1 does not hold, 2 an
 unmarked mismatch or no verdict.
 
-The first whole run in the log is judged, from the program's OPTIONS line to its END line.
+The last whole run in the log is judged, from the program's OPTIONS line to its END line:
+a board's record begins with what was sent before it was opened and with a run that the
+restart cut short, and ends inside the next run.
 The model's streams are kept under --cache (default build/service_cache) by the slot's
 parameters. The slots are gen_service.py's (default build/service_slots.json).
 """
@@ -183,16 +185,17 @@ def fields(line: str) -> tuple[str, list[int]]:
 
 
 def run_lines(text: str) -> list[str]:
-    """The lines of the first run in a log, from its OPTIONS line to its END line."""
+    """The lines of the last whole run in a log: from the last OPTIONS line that an END
+    line follows with no other OPTIONS line between them, to that END line."""
     lines = [s for raw in re.sub(r"\x1b\[[0-9;]*m", "", text).splitlines() if (s := raw.strip())]
     starts = [i for i, s in enumerate(lines) if s.startswith(f"OPTIONS {PROGRAM} ")]
     if not starts:
         raise NoVerdict("no run of the service program in the log")
-    lines = lines[starts[0] :]
-    ends = [i for i, s in enumerate(lines) if s.startswith("END ")]
-    if not ends:
-        raise NoVerdict("the run has no END line")
-    return lines[: ends[0] + 1]
+    for start, stop in zip(reversed(starts), reversed([*starts[1:], len(lines)]), strict=True):
+        ends = [i for i in range(start, stop) if lines[i].startswith("END ")]
+        if ends:
+            return lines[start : ends[0] + 1]
+    raise NoVerdict("the run has no END line")
 
 
 def once(table: dict, key, values, line: str):
