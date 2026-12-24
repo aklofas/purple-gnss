@@ -114,8 +114,8 @@ EXPECTED = {
         None,
     ),
     "l1-no-power": (3000, {"window": [999, 1999, 2999]}, None),
-    "l1-zeros": (2000, {"window": [999, 1999]}, None),
-    "l5-zeros": (1010, {"window": [999]}, None),
+    "l1-zeros": (3000, {"window": [999, 1999, 2999]}, None),
+    "l5-zeros": (3000, {"window": [999, 1999, 2999]}, None),
     "l1-limits": (20, {}, None),
     "l5-limits": (
         1550,
@@ -294,7 +294,10 @@ def test_the_sums_at_the_limits_of_coherence_and_the_phase_errors():
 
 
 def test_the_windows_without_power_are_counted():
-    for name, counts in (("l1-no-power", [0, 1, 0]), ("l1-zeros", [1, 2]), ("l5-zeros", [1])):
+    # two windows without power after the pull-in's: a loop that took a window without a
+    # lock value for one bad on phase would end the track at the second
+    zeros = [1, 2, 3]
+    for name, counts in (("l1-no-power", [0, 1, 0]), ("l1-zeros", zeros), ("l5-zeros", zeros)):
         _, records = _vector(name)
         closes = np.flatnonzero(records["events"] & EV_WINDOW)
         assert records["no_power"][closes].tolist() == counts, name
