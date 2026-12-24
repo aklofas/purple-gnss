@@ -149,7 +149,10 @@ static void link_fn(void *arg)
         } else if (service_setup(&session, board_irq_level, board_irq_capture, edge_ticks_) == 0) {
             (void)xTaskNotifyGiveIndexed(report_task_, WORK);
             while (!service_done() && status != LINK_SESSION_OVER) {
-                if (!board_irq_level()) {
+                /* A line that is high over a pass that found nothing to do is stuck, or
+                   a slot's that is not served: the tasks below get their tick all the
+                   same. A dump that landed since has given the notification. */
+                if (!board_irq_level() || service_idle()) {
                     (void)ulTaskNotifyTakeIndexed(WORK, pdTRUE, 1);
                 }
                 status = service_pass();

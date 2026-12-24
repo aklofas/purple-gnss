@@ -8,6 +8,7 @@ from linklib import (
     BAD_ARG,
     BAD_CLOSE,
     BAD_CRC,
+    BUSY,
     MOVED,
     OK,
     SESSION_OVER,
@@ -73,6 +74,22 @@ def test_the_pass_ends_when_pending_reads_zero():
     # nothing pending: one read
     core.on_start = None
     assert run(core, svc) == ["P"]
+
+
+def test_a_pass_past_its_bound_returns_with_dumps_pending():
+    # slot 2's dumps land faster than one is served: pending never reads zero
+    core, svc = serving(slots=(2,), steps=far, pass_max=2000)
+    core.every[2] = [300, core.clock]
+    for _ in range(2):  # the next call goes on, for as long again
+        start = core.clock
+        rounds = [t for t in run(core, svc, BUSY) if t != "S"]
+        # whole rounds of a read and a service, 400 ticks each, and a check among them
+        assert rounds == ["P", *service(2)] * (len(rounds) // 4)
+        assert 2000 <= core.clock - start < 2000 + 400 + 200
+        assert core.pending == {2}
+    # with nothing more landing the pass ends as ever
+    core.every.clear()
+    assert run(core, svc) == ["P", *service(2), "P"]
 
 
 def test_the_oldest_evidence_is_served_first():
@@ -293,6 +310,27 @@ def test_requests_run_while_the_line_is_low():
     core.on_start = lambda f: core.land(2) if len(core.frames) == n + 1 else None
     assert run(core, svc) == ["P"]
     assert run(core, svc) == ["P", *service(2), "P", req, "P"]
+
+
+def test_a_line_that_stays_high_with_nothing_pending_holds_a_request_back_once():
+    # slot 6 is not served and its dump keeps the line high
+    core, svc = serving(irq=True)
+    core.land(6)
+    r = svc.read(R.BUILD_ID, 100)
+    req = f"R{R.BUILD_ID:04X}x"
+    # high after a read that found nothing: a dump may have landed since, and the pass
+    # returns to be called for it
+    assert run(core, svc) == ["P"]
+    # the next read finds nothing again: the line is not a served slot's, and requests run
+    assert run(core, svc) == ["P", req + "64", "P", req + "36", "P"]
+    assert svc.finished == [(r, OK)]
+    # a served slot's dump is still served first, and the line holds the next request back
+    # once more
+    r = svc.read(R.BUILD_ID, 1)
+    core.land(2)
+    assert run(core, svc) == ["P", *service(2), "P"]
+    assert run(core, svc) == ["P", req + "1", "P"]
+    assert svc.finished[1:] == [(r, OK)]
 
 
 def test_a_rise_after_a_read_that_showed_a_bit_is_not_evidence():

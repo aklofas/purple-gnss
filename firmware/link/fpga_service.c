@@ -44,6 +44,7 @@ static uint8_t n_periods_[FPGA_N_SLOTS];     /* how many of the two are known */
 static struct verdict verdicts_[FPGA_N_SLOTS][VERDICTS];
 static uint8_t n_verdicts_[FPGA_N_SLOTS];
 static int armed_;                 /* the last read of DUMP_PENDING showed nothing */
+static int high_empty_;            /* and the line was high after it, with a request waiting */
 static link_ticks last_check_;
 static link_ticks longest_service_, longest_request_;
 static int request_seen_;
@@ -62,6 +63,7 @@ void link_service_reset(const struct link_session *s)
     counts_ = (struct link_service_counts){0};
     have_evidence_ = 0;
     armed_ = 0;
+    high_empty_ = 0;
     last_check_ = link_transport_->now();
     longest_service_ = longest_request_ = 0;
     request_seen_ = 0;
@@ -721,6 +723,8 @@ static int serve(uint32_t k)
 
 int link_service_pass(void)
 {
+    const link_ticks began = link_transport_->now();
+
     if (!cfg_ || serving() != LINK_OK) {
         return over();
     }
@@ -748,14 +752,25 @@ int link_service_pass(void)
             if (check_due() && run_check() != LINK_OK) {
                 return over();
             }
-            if (request() && (!cfg_->irq_level || !cfg_->irq_level())) {
-                if (request_frame() != LINK_OK) {
-                    return over();
+            if (request()) {
+                /* High after a read that found nothing: a dump landed since, and the pass
+                   returns to be called for it. High again after the next read found
+                   nothing, the line is not a served slot's (a slot that is not served
+                   holds a dump, or the line is stuck) and holds no request back. */
+                const int high = cfg_->irq_level && cfg_->irq_level();
+                const int go = !high || high_empty_;
+
+                high_empty_ = high;
+                if (go) {
+                    if (request_frame() != LINK_OK) {
+                        return over();
+                    }
+                    continue;
                 }
-                continue;
             }
             return LINK_OK;
         }
+        high_empty_ = 0;
         /* The line was low when the last read found nothing: its rise since is the first
            landing, and no dump now pending landed before it. After a read that showed a
            bit the line may have been high all along, and a rise says nothing. */
@@ -780,6 +795,9 @@ int link_service_pass(void)
         }
         if (check_due() && run_check() != LINK_OK) {
             return over();
+        }
+        if (cfg_->pass_max && link_transport_->now() - began >= cfg_->pass_max) {
+            return LINK_BUSY;   /* the caller's other work gets its turn */
         }
     }
 }

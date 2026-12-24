@@ -57,7 +57,7 @@ class ServiceCfg(Structure):
     _fields_ = [
         ("slots", c_uint32), ("handler", Handler),
         ("margin_samples", c_uint32), ("margin_ticks", c_uint32), ("margin_ppm", c_uint32),
-        ("check_period", c_uint32), ("request_words_max", c_uint32),
+        ("check_period", c_uint32), ("pass_max", c_uint32), ("request_words_max", c_uint32),
         ("irq_level", LEVEL_FN), ("irq_capture", CAPTURE_FN),
         ("next_request", NEXT_FN), ("request_done", DONE_FN), ("request_ctx", c_void_p),
     ]  # fmt: skip
@@ -163,7 +163,7 @@ class Service:
 
     def __init__(self, link: Link, slots: int, *, ratio: float | None = 2.0, irq: bool = False,
                  steps=None, margin=(12, 4, 50), check_period: int = 1000, request_words_max: int = 64,
-                 period0: int | None = 1000):  # fmt: skip
+                 period0: int | None = 1000, pass_max: int = 0):  # fmt: skip
         self.link, self.core, self.lib = link, link.script, link.lib
         self.dumps: list[tuple] = []  # (slot, count, sums, lost)
         self.verdicts: list[tuple] = []  # (slot, count, in time, latency)
@@ -181,7 +181,7 @@ class Service:
         self.session = link.serve()
         self.cfg = ServiceCfg(
             slots, Handler(None, DUMP_FN(self._dump), VERDICT_FN(self._verdict)), *margin,
-            check_period, request_words_max,
+            check_period, pass_max, request_words_max,
             LEVEL_FN(self._level) if irq else LEVEL_FN(), CAPTURE_FN(self._capture) if irq else CAPTURE_FN(),
             NEXT_FN(self._next), DONE_FN(self._done), None,
         )  # fmt: skip

@@ -10,7 +10,9 @@ void timebase_init(void)
     RCC->AHB4ENR |= RCC_AHB4ENR_GPIOAEN;
     RCC->APB1LENR |= RCC_APB1LENR_TIM2EN;
     (void)RCC->APB1LENR;
-    /* PA0 as TIM2 channel 1 (AF1); the FPGA drives the line, so no pull */
+    /* PA0 as TIM2 channel 1 (AF1), pulled down: the FPGA's driver overrides the pull,
+       and a line that is not wired reads low and has no edges */
+    GPIOA->PUPDR = (GPIOA->PUPDR & ~GPIO_PUPDR_PUPD0) | GPIO_PUPDR_PUPD0_1;
     GPIOA->MODER = (GPIOA->MODER & ~GPIO_MODER_MODE0) | GPIO_MODER_MODE0_1;
     GPIOA->AFR[0] = (GPIOA->AFR[0] & ~GPIO_AFRL_AFSEL0) | (1u << GPIO_AFRL_AFSEL0_Pos);
 
