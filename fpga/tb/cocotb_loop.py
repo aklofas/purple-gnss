@@ -213,7 +213,7 @@ async def closed_loop_rtl_pilot(dut):
 
     n_sums = await spi.read(R.N_SUMS)
     assert (await spi.read(R.CODE_LEN_MAX), n_sums) == (spec.code_length, 8)
-    tracker = PilotTracker(spec, prn, FS, 0.0, seed)
+    tracker = PilotTracker(spec, prn, FS, 0.0, seed=seed)
     first_steps = tracker.steps()
     step_hi = first_steps[1] >> 32  # staged once: the loop moves the code step's low word only
     pilot, data = code_bits(spec.code(prn)), code_bits(spec.data_code(prn))
@@ -263,7 +263,7 @@ async def closed_loop_rtl_pilot(dut):
     m.set_steps(*first_steps)
     m.set_phase(carr_phase, frac, chip_q)
     m.enabled = True
-    model_tracker = PilotTracker(spec, prn, FS, 0.0, seed)
+    model_tracker = PilotTracker(spec, prn, FS, 0.0, seed=seed)
     expected, history = [], []
     k = 0
     for start in range(0, len(codes), 12_000):
@@ -361,7 +361,7 @@ async def common_latch_rtl(dut):
     def new_trackers():
         return (
             Tracker(FS, F_IF, acq1.doppler, acq1.cn0, skip_first=True),  # starts mid-period
-            PilotTracker(L5, prn, FS, 0.0, seed),
+            PilotTracker(L5, prn, FS, 0.0, seed=seed),
         )
 
     trackers = new_trackers()

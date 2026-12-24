@@ -119,7 +119,7 @@ def test_l1_and_l5_at_common_latches_agree_with_pyrx(captures):
     codes = to_iq_sign(read_samples(l5, FS, True, first / FS, (n - first) / FS))
     ch5 = Channel(code_bits(L5.code(PRN)), code_len=L5.code_length, data_bits=code_bits(L5.data_code(PRN)))
     ch5.sample_iq = True
-    tracker5 = PilotTracker(L5, PRN, FS, 0.0, pilot_seed(ref5, L5, PRN, k0))
+    tracker5 = PilotTracker(L5, PRN, FS, 0.0, seed=pilot_seed(ref5, L5, PRN, k0))
     ch5.set_steps(*tracker5.steps())
     ch5.set_phase(carr_phase, frac5, chip_q5)
     ch5.enabled = True

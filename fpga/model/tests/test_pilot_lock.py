@@ -44,7 +44,7 @@ def tracker(cn0: float = 40.0) -> PilotTracker:
         carrier=CarrierLoop(fade_ref=1e6), coh_acc=0j, coh_pow=0.0, coh_n=0,
         sum_e=0.0, sum_l=0.0, rate_offset=0.0,
     )  # fmt: skip
-    return PilotTracker(L5, PRN, FS, 0.0, seed)
+    return PilotTracker(L5, PRN, FS, 0.0, seed=seed)
 
 
 def feed(tr: PilotTracker, pattern: str, n: int = WINDOW) -> None:

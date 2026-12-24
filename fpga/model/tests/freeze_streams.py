@@ -162,7 +162,7 @@ def pilot_stream(name: str, ref, codes: np.ndarray):
         return None
     seed, first, carr_phase, chip_q, frac = start
     ch = channel(signal, prn, rec.iq)
-    tracker = PilotTracker(SIGNALS[signal], prn, FS, rec.f_if, seed)
+    tracker = PilotTracker(SIGNALS[signal], prn, FS, rec.f_if, seed=seed)
     ch.set_steps(*tracker.steps())
     ch.set_phase(carr_phase, frac, chip_q)
     ch.enabled = True

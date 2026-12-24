@@ -11,12 +11,13 @@ from pyrx.acquisition import acquire_signal
 from pyrx.codes import CA_PERIOD
 from pyrx.samples import SampleFile, read_samples
 from pyrx.signalspec import E5A, L5
-from pyrx.tracking import T_PILOT_COH, _symbols, lock_value, track
+from pyrx.tracking import T_PILOT_COH, lock_value, track
 
 from fpgamodel.channel import Channel, Dump, code_step, nco_step
 from fpgamodel.loop import (
     EV_COAST,
     EV_SUM,
+    EV_SYMBOL,
     Epoch,
     PilotTracker,
     StepResult,
@@ -70,7 +71,7 @@ def test_pilot_tracker_matches_pyrx_from_any_seed_epoch(captures, spec, prn, aft
     # seed falls in a 20 ms sum and in a 10 ms window
     ref = _ref(captures, spec, prn)
     k0 = ref.sec_sync + after_sync
-    tracker = PilotTracker(spec, prn, FS, 0.0, pilot_seed(ref, spec, prn, k0))
+    tracker = PilotTracker(spec, prn, FS, 0.0, seed=pilot_seed(ref, spec, prn, k0))
     assert tracker.epoch == k0 and tracker.doppler == ref.doppler[k0 - 1]
     ours, coasted = [], []
     for k in range(k0, len(ref.t)):
@@ -95,7 +96,7 @@ def test_pilot_tracker_continues_the_partial_sums_of_the_seed(captures):
     assert seed.coh_pow > 0.0 and abs(seed.coh_acc) > 0.0
     assert seed.sum_e > 0.0 and seed.sum_l > 0.0 and seed.carrier.fade_sum > 0.0
     assert pilot_seed(ref, L5, 18, ref.sec_sync + 2001).coh_n == 0
-    restarted = PilotTracker(L5, 18, FS, 0.0, replace(seed, coh_acc=0j, coh_pow=0.0, coh_n=0))
+    restarted = PilotTracker(L5, 18, FS, 0.0, seed=replace(seed, coh_acc=0j, coh_pow=0.0, coh_n=0))
     for k in range(k0, k0 + 40):
         restarted.update(_pyrx_dump(ref, k))
     assert restarted.doppler != ref.doppler[k0 + 39]
@@ -110,14 +111,18 @@ def test_seeds_at_different_epochs_continue_the_same_loop(captures, spec, prn):
     ref = _ref(captures, spec, prn)
     k0 = ref.sec_sync + 2000
     for later in (3, 7, 14):
-        a = PilotTracker(spec, prn, FS, 0.0, pilot_seed(ref, spec, prn, k0))
+        a = PilotTracker(spec, prn, FS, 0.0, seed=pilot_seed(ref, spec, prn, k0))
         for k in range(k0, k0 + later):
             a.update(_pyrx_dump(ref, k))
-        b = PilotTracker(spec, prn, FS, 0.0, pilot_seed(ref, spec, prn, k0 + later))
+        b = PilotTracker(spec, prn, FS, 0.0, seed=pilot_seed(ref, spec, prn, k0 + later))
         assert b.rate_offset == a.rate_offset != 0.0
         offsets = set()
         for k in range(k0 + later, k0 + later + 60):
-            assert a.update(_pyrx_dump(ref, k)) == b.update(_pyrx_dump(ref, k))
+            ours = [a.update(_pyrx_dump(ref, k)), b.update(_pyrx_dump(ref, k))]
+            if k < k0 + later + spec.symbol_epochs:
+                # the later loop gives no data symbol it did not see whole
+                ours = [replace(r, events=r.events & ~EV_SYMBOL, symbol=0.0) for r in ours]
+            assert ours[0] == ours[1]
             assert (a.doppler, a.rate_offset) == (b.doppler, b.rate_offset)
             offsets.add(a.rate_offset)
         assert len(offsets) >= 6  # the DLL moved the rate at each of its updates
@@ -131,7 +136,7 @@ def test_a_window_the_tracker_did_not_see_whole_is_not_judged(captures):
     ref = _ref(captures, L5, 18)
     k0 = ref.sec_sync + 2000  # epoch 3514: the window in progress ends with epoch 4000
     seed = pilot_seed(ref, L5, 18, k0)
-    tracker = PilotTracker(L5, 18, FS, 0.0, seed)
+    tracker = PilotTracker(L5, 18, FS, 0.0, seed=seed)
     for k in range(k0, 4000):
         tracker.update(_pyrx_dump(ref, k))
     assert tracker.epoch == 4000 and tracker.cn0 == seed.cn0 and np.isnan(tracker.phase_lock)
@@ -164,7 +169,7 @@ def test_a_seed_in_another_gain_raises_the_hold_at_the_handover(captures):
     k0 = ref.sec_sync + SEED_AFTER_SYNC
 
     def held_epochs(scale):
-        tracker = PilotTracker(L5, 18, FS, 0.0, pilot_seed(ref, L5, 18, k0))
+        tracker = PilotTracker(L5, 18, FS, 0.0, seed=pilot_seed(ref, L5, 18, k0))
         held = []
         for k in range(k0, k0 + 100):
             d = _pyrx_dump(ref, k)
@@ -202,11 +207,12 @@ def _codes(path, first_sample, seconds, block=0.25):
 class _Watched:
     """A tracker that notes, per dump, the prompt's magnitude and power, whether the carrier
     loop's integrator was held, and whether the dump completed a coherent sum the loop
-    coasted on."""
+    coasted on; and the data symbols as they end, (epoch, sum)."""
 
     def __init__(self, tracker, sync):
         self.tracker, self.sync = tracker, sync
         self.magnitude, self.power, self.fading_by_epoch, self.coasted = [], [], [], []
+        self.symbols = []
 
     def __getattr__(self, name):
         return getattr(self.tracker, name)
@@ -219,6 +225,8 @@ class _Watched:
         assert bool(result.events & EV_SUM) == ((result.epoch - 1 - self.sync) % N_COH == 0)
         if result.events & EV_SUM:
             self.coasted.append(bool(result.events & EV_COAST))
+        if result.events & EV_SYMBOL:
+            self.symbols.append((result.epoch, result.symbol))
         return result
 
 
@@ -237,7 +245,7 @@ def test_pilot_loop_on_the_channel_tracks_like_pyrx(captures, spec, prn):
         data_bits=code_bits(spec.data_code(prn)),
     )
     ch.sample_iq = True
-    tracker = PilotTracker(spec, prn, FS, 0.0, pilot_seed(ref, spec, prn, k0))
+    tracker = PilotTracker(spec, prn, FS, 0.0, seed=pilot_seed(ref, spec, prn, k0))
     ch.set_steps(*tracker.steps())
     ch.set_phase(carr_phase, frac, chip_q)
     ch.enabled = True
@@ -268,16 +276,18 @@ def test_pilot_loop_on_the_channel_tracks_like_pyrx(captures, spec, prn):
     assert dopp_rms < 1.5 * dopp_measured
     assert code_max < 1.5 * code_measured
 
-    # the data component's symbols from the channel's data prompts, formed as pyrx forms its own
-    data = np.zeros(k0 + n, dtype=np.complex128)
-    data[k0:] = tracker.data_prompts
-    ours, first_symbol = _symbols(spec, prn, data, ref.sec_sync, ref.sec_origin, ref.sec_polarity)
-    assert first_symbol == ref.symbol_epoch
-    whole = (k0 - first_symbol) // spec.symbol_epochs + 1  # the first symbol wholly after k0
-    theirs = ref.symbols[whole : len(ours)]
+    # the data component's symbols as the loop forms them from the channel's data prompts:
+    # one ends every `symbol_epochs` on pyrx's grid, from the first wholly after k0
+    ended = watched.symbols
+    index = [(epoch - ref.symbol_epoch) // spec.symbol_epochs - 1 for epoch, _ in ended]
+    whole = -((ref.symbol_epoch - k0) // spec.symbol_epochs)
+    assert index == list(range(whole, whole + len(ended)))
+    assert all((epoch - ref.symbol_epoch) % spec.symbol_epochs == 0 for epoch, _ in ended)
+    ours = np.array([symbol for _, symbol in ended])
+    theirs = ref.symbols[index]
     clear = np.abs(theirs) > 0.1 * np.median(np.abs(ref.symbols))
     assert clear.sum() > 0.9 * (LOOP_SECONDS / CA_PERIOD / spec.symbol_epochs - 2)
-    np.testing.assert_array_equal(np.sign(ours[whole:])[clear], np.sign(theirs)[clear])
+    np.testing.assert_array_equal(np.sign(ours)[clear], np.sign(theirs)[clear])
 
 
 def test_channel_start_is_the_first_sample_of_the_code_period_with_pyrx_phases():
@@ -367,7 +377,7 @@ def test_the_conjugate_sample_convention_makes_the_pilot_loop_coast(
     for samples in (x, np.conj(x)):
         ch = Channel(code_bits(spec.code(prn)), code_len=spec.code_length)
         ch.sample_iq = True
-        tracker = PilotTracker(spec, prn, FS, 0.0, pilot_seed(ref, spec, prn, k0))
+        tracker = PilotTracker(spec, prn, FS, 0.0, seed=pilot_seed(ref, spec, prn, k0))
         ch.set_steps(*tracker.steps())
         ch.set_phase(carr_phase, frac, chip_q)
         ch.enabled = True
@@ -423,23 +433,23 @@ def test_code_start_includes_the_quarter_chip_index_after_the_wrap(step):
 def test_pilot_tracker_rejects_a_dump_out_of_sequence(captures):
     ref = _ref(captures, L5, 18)
     k0 = ref.sec_sync + 2000
-    tracker = PilotTracker(L5, 18, FS, 0.0, pilot_seed(ref, L5, 18, k0), skip_first=True)
+    tracker = PilotTracker(L5, 18, FS, 0.0, seed=pilot_seed(ref, L5, 18, k0), skip_first=True)
     steps = tracker.steps()
     assert tracker.update(_pyrx_dump(ref, k0 - 1)).steps == steps  # the skipped partial period
-    assert tracker.epoch == k0 and tracker.data_prompts == []
+    assert tracker.epoch == k0
     tracker.update(_pyrx_dump(ref, k0))
     for bad in (k0, k0 + 2, k0 - 1):
         with pytest.raises(ValueError, match="dump epoch"):
             tracker.update(_pyrx_dump(ref, bad))
     tracker.update(_pyrx_dump(ref, k0 + 1))
-    assert tracker.epoch == k0 + 2 and len(tracker.data_prompts) == 2
+    assert tracker.epoch == k0 + 2
 
 
 @pytest.mark.needs_captures(RECORDING)
 def test_pilot_tracker_steps_follow_the_signal(captures):
     ref = _ref(captures, E5A, 8)
     seed = pilot_seed(ref, E5A, 8, ref.sec_sync + 2000)
-    tracker = PilotTracker(E5A, 8, FS, 0.0, seed)
+    tracker = PilotTracker(E5A, 8, FS, 0.0, seed=seed)
     carr, code = tracker.steps()
     assert carr == round(seed.doppler / FS * 2**32) % 2**32
     rate = E5A.chip_rate * (1.0 + seed.doppler / E5A.carrier) + seed.rate_offset

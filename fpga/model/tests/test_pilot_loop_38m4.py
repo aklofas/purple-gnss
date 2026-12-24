@@ -66,7 +66,7 @@ def test_pilot_loop_at_38m4_tracks_like_pyrx(fmt):
 
     ch = Channel(code_bits(L5.code(PRN)), code_len=L5.code_length, data_bits=code_bits(L5.data_code(PRN)))
     ch.sample_iq = fmt == "iq"
-    tracker = PilotTracker(L5, PRN, FS, f_if, pilot_seed(ref, L5, PRN, k0))
+    tracker = PilotTracker(L5, PRN, FS, f_if, seed=pilot_seed(ref, L5, PRN, k0))
     assert tracker.steps()[1] >> 32 == 1  # 10.23 / 38.4 chips per sample: CODE_STEP_HI is 1
     ch.set_steps(*tracker.steps())
     ch.set_phase(carr_phase, frac, chip_q)
