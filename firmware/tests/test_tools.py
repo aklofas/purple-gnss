@@ -486,6 +486,24 @@ def test_a_made_up_console_of_the_model_holds():
     assert judge_service(lines).line() == "HOLDS"
 
 
+def test_the_last_whole_run_of_a_record_is_judged():
+    # What a board's record holds: bytes of the program that ran before, the run the
+    # restart cut short, the start's own lines, the run, and the beginning of the next.
+    run = service_console()
+    start = ["", "nucleo-evn-service: OCTOSPI1 four data lanes, CLK 200 MHz / 0x00000008", run[0]]
+    record = ["ch 0 dump 0x00000001 0x0000016F", "x00000001 MOVER 0x00000000 KE", *run[:2], *start, *run, *run[:9]]
+    assert judge_service(record).line() == "HOLDS"
+    # of two whole runs the last one: what was sent before the record began comes first
+    bad = replaced(run, s_line(1, 0), s_line(1, 0, crc=5))
+    assert judge_service([*bad, *run]).status == 0
+    assert judge_service([*run, *bad]).unmarked_mismatch
+    # a start inside a run leaves no whole run
+    v = judge_service([*run[:5], *start, *run[:7]])
+    assert v.no_verdict and v.reasons == ["the run has no END line"]
+    # and a line of the start inside a whole run is not the program's
+    assert judge_service([*run[:5], start[1], *run[5:]]).no_verdict
+
+
 def test_the_model_s_streams_come_from_ten_processes_too():
     text = "\n".join(service_console()) + "\n"
     assert check_service.judge(text, SPERIOD, SSLOTS, service_row()).status == 0
