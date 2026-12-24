@@ -333,6 +333,18 @@ def test_a_line_that_stays_high_with_nothing_pending_holds_a_request_back_once()
     assert svc.finished[1:] == [(r, OK)]
 
 
+def test_a_new_run_holds_a_request_back_once_again():
+    # what a run learned about the line does not carry into the next
+    core, svc = serving(irq=True)
+    core.land(6)
+    svc.read(R.BUILD_ID, 1)
+    assert run(core, svc) == ["P"]
+    core, svc = serving(irq=True)
+    core.land(6)
+    svc.read(R.BUILD_ID, 1)
+    assert run(core, svc) == ["P"]
+
+
 def test_a_rise_after_a_read_that_showed_a_bit_is_not_evidence():
     # Only a read that found nothing says the line was low. Here slot 5's dump lands while
     # slot 2 is served, after the acknowledgment let the line fall: the line rises, and the
