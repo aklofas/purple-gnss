@@ -190,6 +190,7 @@ static const int8_t loop_data_sec_e5a[20] =
  {-1,  1,  1,  1,  1, -1,  1,  1,  1,  1, -1,  1, -1, -1, -1,  1, -1,  1,  1, -1};
 
 #define LOOP_SIGNALS 3
+#define LOOP_SEC_MAX 100 /* chips of the longest secondary code */
 static const struct loop_codes LOOP_CODES[LOOP_SIGNALS] = {
     [LOOP_L1CA] = {
         .carrier = 1575420000.0, .chip_rate = 1023000.0, .dll_slope = 1.0,

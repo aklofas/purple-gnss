@@ -85,15 +85,21 @@ def config_of(header: stream.Header) -> Config:
                   header.cn0_0, header.skip_first)  # fmt: skip
 
 
-def library(build: str) -> Path:
-    """The path of a host build of the core, made by make."""
-    subprocess.run(["make", "-C", str(FIRMWARE), "-s", "core-lib"], check=True, capture_output=True)
+def library(build: str, target: str = "core-lib") -> Path:
+    """The path of a host build of the core, made by make: `libcore.so` with the link
+    library's host flags, `libcore_o2.so` with -O2 added, and by the target
+    `core-lib-sanitize` `libcore_san.so` under the address and undefined-behavior
+    sanitizers."""
+    subprocess.run(["make", "-C", str(FIRMWARE), "-s", target], check=True, capture_output=True)
     return FIRMWARE / "build" / build
 
 
 class Core:
-    def __init__(self, build: str = "libcore.so"):
-        self.lib = lib = ctypes.CDLL(str(library(build)))
+    """A host build of the core: one of `library`'s by its name, or a library already built
+    by its path."""
+
+    def __init__(self, build: str | Path = "libcore.so"):
+        self.lib = lib = ctypes.CDLL(str(build if isinstance(build, Path) else library(build)))
         lib.loop_init.argtypes, lib.loop_init.restype = [ctypes.c_void_p, POINTER(Config)], c_int
         lib.loop_update.argtypes = [ctypes.c_void_p, POINTER(c_int32), c_uint32, POINTER(Result)]
         lib.loop_update.restype = None

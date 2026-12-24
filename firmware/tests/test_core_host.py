@@ -1,9 +1,11 @@
 """The tracking loops' core, built for the host, against the model's loops.
 
-The core is the model's loop in C, line for line, and on the host both run on one C
+The core is the model's loops in C, line for line, and on the host both run on one C
 library: a host build must give every stream of record and every edge vector back in every
 field of every result, the doubles bit for bit. A record that differs is a line of the core
-that differs from the model's.
+that differs from the model's. Two builds are held to it: the one with the link library's
+host flags, which do not optimize, and one with -O2 added, where the compiler is free to
+do what the arithmetic must not let it.
 """
 
 import ctypes
@@ -13,6 +15,7 @@ from math import cos, inf, nan, pi, sin
 import numpy as np
 import pytest
 from conftest import FIRMWARE, RECORD_STREAMS, VECTORS, record_stream
+from pyrx.signalspec import SIGNALS
 
 import corelib
 from fpgamodel import stream
@@ -20,22 +23,41 @@ from fpgamodel.loop import (
     ENDED_CODE_HIGH,
     ENDED_GAP,
     ENDED_LOCK,
+    EV_COAST,
     EV_GAP,
+    EV_LATE,
+    EV_SUM,
+    EV_SYMBOL,
+    EV_SYNC,
+    EV_SYNC_DROPPED,
     EV_WINDOW,
     GAP_LIMIT,
+    PilotTracker,
     Tracker,
 )
 
 FS, F_IF = 24e6, 6.0e6
 CA_CHIP_RATE = 1.023e6
-L1_STREAMS = [name for name in RECORD_STREAMS if "-L1CA-" in name]
-L1_VECTORS = sorted(p.stem for p in VECTORS.glob("l1-*.stream"))
-STATE_BYTES = 280  # sizeof(struct loop)
+VECTOR_NAMES = sorted(p.stem for p in VECTORS.glob("*.stream"))
+BUILDS = ("libcore.so", "libcore_o2.so")
+STATE_BYTES = 1152  # sizeof(struct loop)
+_cores: dict[str, corelib.Core] = {}
 
 
-@pytest.fixture(scope="module")
+def _core(build: str) -> corelib.Core:
+    if build not in _cores:
+        _cores[build] = corelib.Core(build)
+    return _cores[build]
+
+
+@pytest.fixture
 def core():
-    return corelib.Core()
+    return _core(BUILDS[0])
+
+
+@pytest.fixture(params=BUILDS)
+def build(request):
+    return _core(request.param)
 
 
 def _told(sums, lost=None, late=None) -> np.ndarray:
@@ -50,12 +72,14 @@ def _told(sums, lost=None, late=None) -> np.ndarray:
     return records
 
 
-def _header(fs=FS, f_if=F_IF, doppler=0.0, cn0=45.0, skip_first=False) -> stream.Header:
-    return stream.Header(2, "L1CA", 1, fs, f_if, doppler, cn0, skip_first, ("00" * 32, "00" * 32), "")
+def _header(fs=FS, f_if=F_IF, doppler=0.0, cn0=45.0, skip_first=False, signal="L1CA", prn=1):
+    return stream.Header(2, signal, prn, fs, f_if, doppler, cn0, skip_first, ("00" * 32, "00" * 32), "")
 
 
-def _model(header: stream.Header) -> Tracker:
-    return Tracker(header.fs, header.f_if, header.doppler0, header.cn0_0, header.skip_first)
+def _model(header: stream.Header) -> Tracker | PilotTracker:
+    start = (header.fs, header.f_if, header.doppler0, header.cn0_0, header.skip_first)
+    spec = SIGNALS[header.signal]
+    return PilotTracker(spec, header.prn, *start) if spec.pilot else Tracker(*start)
 
 
 def _differs(got, want) -> str | None:
@@ -95,20 +119,22 @@ def test_the_core_includes_only_what_it_may():
         assert len(re.findall(r"#\s*include", text)) == len(re.findall(r'#\s*include\s*[<"]', text))
 
 
-@pytest.mark.parametrize("name", L1_STREAMS)
-def test_the_host_build_equals_every_l1_stream(name, core):
+@pytest.mark.parametrize("name", RECORD_STREAMS)
+def test_the_host_build_equals_every_stream(build, name):
     header, records = stream.read(record_stream(name))
-    assert _differs(core.replay(header, records), records) is None
+    assert _differs(build.replay(header, records), records) is None
 
 
-@pytest.mark.parametrize("name", L1_VECTORS)
-def test_the_host_build_equals_every_l1_vector(name, core):
+@pytest.mark.parametrize("name", VECTOR_NAMES)
+def test_the_host_build_equals_every_vector(build, name):
     header, records = stream.read(VECTORS / f"{name}.stream")
-    assert _differs(core.replay(header, records), records) is None
+    assert _differs(build.replay(header, records), records) is None
 
 
 def test_there_are_the_streams_and_the_vectors():
-    assert len(L1_STREAMS) == 14 and len(L1_VECTORS) == 18
+    assert len(RECORD_STREAMS) == 37 and len(VECTOR_NAMES) == 37
+    assert {name.split("-")[1] for name in RECORD_STREAMS} == {"L1CA", "L5", "E5A"}
+    assert {name.split("-")[0] for name in VECTOR_NAMES} == {"l1", "l5", "e5a"}
 
 
 def test_one_changed_field_is_found(core):
@@ -126,7 +152,7 @@ def test_one_changed_field_is_found(core):
 
 
 @pytest.mark.parametrize("seed", range(4))
-def test_the_host_build_equals_the_model_on_random_dumps(seed, core):
+def test_the_host_build_equals_the_model_on_random_dumps(seed, build):
     # a prompt in noise, small or near the channel's limit, some sums zero and a stretch
     # of dead input, with dumps lost and commits late at random, from a start in
     # mid-period or not
@@ -149,7 +175,51 @@ def test_the_host_build_equals_the_model_on_random_dumps(seed, core):
     assert not want["ended"].any() and want["epoch"][-1] > n
     assert np.count_nonzero(want["events"] & EV_WINDOW) >= 6 and want["fading"].any()
     assert len(np.unique(want["rate_offset"])) > 100 and want["phase_valid"].any()
-    assert _differs(core.replay(header, records), want) is None
+    assert _differs(build.replay(header, records), want) is None
+
+
+@pytest.mark.parametrize(
+    "signal, prn, seed", [("L5", 18, 0), ("L5", 3, 1), ("E5A", 11, 2), ("E5A", 36, 3), ("E5A", 1, 4)]
+)
+def test_the_host_build_equals_the_model_on_random_pilot_dumps(signal, prn, seed, build):
+    # a pilot's prompt under its secondary code in noise, the data component's symbols on
+    # its axis, a stretch without the code (the sums coast), a stretch of dead input, some
+    # sums zero, dumps lost and commits late at random
+    rng = np.random.default_rng(seed)
+    spec = SIGNALS[signal]
+    sec = spec.secondary(prn).astype(np.int64)
+    data_sec = spec.data_secondary(prn).astype(np.int64)
+    n = 9000
+    size = (1 << 20) if seed % 2 else 1000
+    lost = np.where(rng.random(n) < 0.004, rng.integers(1, GAP_LIMIT + 1, n), 0)
+    lost[1350:1700] = 0  # the code is found before the stretch without it
+    late = rng.random(n) < 0.02
+    at = np.cumsum(lost + 1) - int(rng.integers(0, len(sec)))  # the signal's time, not the record's
+    sums = rng.integers(-size, size + 1, (n, 8))
+    coded = np.ones(n, dtype=bool)
+    coded[4000:4600] = False
+    sums[:, 2] += np.where(coded, 6 * size * sec[at % len(sec)], 0)
+    bits = rng.choice([-1, 1], n // spec.symbol_epochs + 2 + int(at[-1]) // spec.symbol_epochs)
+    symbol = bits[at // spec.symbol_epochs] * data_sec[at % len(data_sec)]
+    sums[:, 6] += (4 * size * symbol * spec.data_axis.real).astype(np.int64)
+    sums[:, 7] += (4 * size * symbol * spec.data_axis.imag).astype(np.int64)
+    sums[:, 0] += 3 * size
+    sums[:, 4] += 2 * size
+    # a prompt without an in-phase part is no evidence of its chip: none before the sync
+    sums[2500:][rng.random((n - 2500, 8)) < 0.03] = 0
+    sums[6000:6200] = 0
+    header = _header(f_if=0.0, doppler=777.25 * (seed - 2), cn0=40.0, skip_first=seed >= 2,
+                     signal=signal, prn=prn)  # fmt: skip
+    records = _told(sums, lost, late)
+    want = stream.replay(_model(header), records)
+    events = want["events"]
+    for bit in (EV_WINDOW, EV_SUM, EV_COAST, EV_GAP, EV_LATE, EV_SYMBOL):
+        assert np.count_nonzero(events & bit) >= 3, bit
+    synced = np.flatnonzero(events & EV_SYNC)
+    assert len(synced) >= 1 and synced[0] < 1700
+    assert np.count_nonzero(want["symbol"]) > 100 and want["coasting"].any() and want["fading"].any()
+    assert want["sync_polarity"].any() and want["sync_origin"].max() > 1000
+    assert _differs(build.replay(header, records), want) is None
 
 
 def _early_fade():
@@ -161,7 +231,7 @@ def _early_fade():
     def shows(want):
         assert not want["fading"][:1109].any() and want["fading"][1109:1150].all()
 
-    return sums, None, shows
+    return _header(), sums, None, shows
 
 
 def _gap_to_a_boundary():
@@ -177,7 +247,7 @@ def _gap_to_a_boundary():
         assert want["epoch"][1205] == 1211 and want["events"][1205] & EV_GAP
         assert not want["fading"][1205:1214].any() and want["fading"][1214]
 
-    return sums, lost, shows
+    return _header(), sums, lost, shows
 
 
 def _bad_good_bad():
@@ -192,16 +262,75 @@ def _bad_good_bad():
         assert closes.tolist() == [999, 1999, 2999, 3999, 4999] and not want["ended"].any()
         assert [v < 0.25 for v in want["phase_lock"][closes]] == [False, True, False, True, False]
 
-    return sums, None, shows
+    return _header(), sums, None, shows
 
 
-@pytest.mark.parametrize("case", [_early_fade, _gap_to_a_boundary, _bad_good_bad])
-def test_the_host_build_equals_the_model_on_a_scripted_case(case, core):
-    sums, lost, shows = case()
-    header, records = _header(), _told(sums, lost)
+L5_HEADER = {"f_if": 0.0, "doppler": 100.0, "signal": "L5", "prn": 18}
+
+
+def _coded(n, size=1000):
+    """Prompts of an L5 pilot under its secondary code, a period of it from record 0."""
+    sums = _prompts(n, ie=100, il=100)
+    sums[:, 2] = size * SIGNALS["L5"].secondary(18).astype(np.int32)[np.arange(n) % 20]
+    return sums
+
+
+def _code_before_the_phase_lock():
+    # the code is in the in-phase prompts from the start, but as much power on the other
+    # axis up to record 1612: the code is taken at the end of a period at which 67 of the
+    # last 100 prompts are free of it (67 against half of 67 + 2 x 33), which record 1679 is
+    # to the prompt; not at the first search, and not when the code's own 20 prompts are
+    sums = _coded(2000)
+    sums[:1613, 3] = 1000
+
+    def shows(want):
+        assert np.flatnonzero(want["events"] & EV_SYNC).tolist() == [1679]
+
+    return _header(**L5_HEADER), sums, None, shows
+
+
+def _a_damaged_code():
+    # three chips of every twenty are wrong until record 1700: the code's correlation is
+    # 0.7 of the prompts' mean size, under the 0.8 a sync needs; two wrong would do
+    sums = _coded(2000)
+    for chip in (3, 7, 12):
+        sums[chip:1700:20, 2] *= -1
+    sums[1700:1720, 2][[3, 7]] *= -1
+
+    def shows(want):
+        assert np.flatnonzero(want["events"] & EV_SYNC).tolist() == [1719]
+
+    return _header(**L5_HEADER), sums, None, shows
+
+
+def _a_sync_dropped_again_and_again():
+    # one prompt of every code period carries the power, the others a thousandth of its
+    # size: the code fits at any alignment and every 20 ms sum is below the coherence a
+    # loop takes. Each sync is dropped with its tenth sum, 200 dumps on, and the search,
+    # which starts again at the dump after, finds the code at once
+    sums = _coded(2600, size=1)
+    sums[::20, 2] *= 1000
+
+    def shows(want):
+        events = want["events"]
+        assert np.flatnonzero(events & EV_SYNC).tolist() == [1499, 1700, 1901, 2102, 2303, 2504]
+        assert np.flatnonzero(events & EV_SYNC_DROPPED).tolist() == [1699, 1900, 2101, 2302, 2503]
+        assert np.count_nonzero(events & EV_SUM) == np.count_nonzero(events & EV_COAST) == 54
+
+    return _header(cn0=70.0, **L5_HEADER), sums, None, shows
+
+
+@pytest.mark.parametrize(
+    "case",
+    [_early_fade, _gap_to_a_boundary, _bad_good_bad, _code_before_the_phase_lock, _a_damaged_code,
+     _a_sync_dropped_again_and_again],
+)  # fmt: skip
+def test_the_host_build_equals_the_model_on_a_scripted_case(case, build):
+    header, sums, lost, shows = case()
+    records = _told(sums, lost)
     want = stream.replay(_model(header), records)
     shows(want)
-    assert _differs(core.replay(header, records), want) is None
+    assert _differs(build.replay(header, records), want) is None
 
 
 def test_a_start_at_minus_zero_is_the_model_s(core):
@@ -223,6 +352,30 @@ def _as_model(result: corelib.Result) -> dict:
 def _of_model(result) -> dict:
     fields = {name: getattr(result, name) for name, _ in corelib.Result._fields_}
     return {name: float(v).hex() if isinstance(v, float) else int(v) for name, v in fields.items()}
+
+
+def test_an_ended_pilot_loop_stays_ended(core):
+    # a synced pilot loop in the middle of a sum and of a symbol, ended by a gap: the
+    # result keeps the sync, and nothing moves any more
+    spec = SIGNALS["L5"]
+    sec = spec.secondary(18)
+    model = PilotTracker(spec, 18, FS, 0.0, 100.0)
+    loop = corelib.Loop(core, corelib.config("L5", 18, FS, 0.0, 100.0))
+    for k in range(1, 2500):
+        sums = [100, 0, 1000 * int(sec[(k - 1) % len(sec)]), 0, 100, 0, 0, 300]
+        lost = GAP_LIMIT + 1 if k == 2327 else 0
+        r = loop.update(sums, lost)
+        want = model.update(_dump(k if k < 2327 else k + lost, sums), lost)
+        assert _as_model(r) == _of_model(want), k
+        if r.ended:
+            break
+    assert (r.ended, r.epoch, r.sync_origin, r.sync_polarity) == (ENDED_GAP, 2326, 1480, 1)
+    last = _as_model(r) | {"events": 0}
+    before = bytes(loop.state)
+    for n in range(1, 2500):
+        again = loop.update([777, 777, 50, 20, 0, 0, 5, 5], 3 if n % 100 == 0 else 0)
+        assert _as_model(again) == last
+    assert bytes(loop.state) == before
 
 
 @pytest.mark.parametrize("reason", [ENDED_LOCK, ENDED_CODE_HIGH, ENDED_GAP])
@@ -283,8 +436,28 @@ def test_a_start_the_loop_cannot_take_is_refused(core):
         Tracker(*start)
         assert not core.refuses(corelib.config("L1CA", 1, *start)), start
     # a signal the core has no loop for
-    assert core.refuses(corelib.Config(7, 1, FS, F_IF, 0.0, 45.0, False))
+    assert core.refuses(corelib.Config(3, 1, FS, F_IF, 0.0, 45.0, False))
     assert core.refuses(corelib.Config(-1, 1, FS, F_IF, 0.0, 45.0, False))
+
+
+def test_a_pilot_s_start_the_loop_cannot_take_is_refused(core):
+    for signal in ("L5", "E5A"):
+        spec = SIGNALS[signal]
+        for start in ((FS, 0.0, nan, 45.0), (FS, 0.0, 100.0, inf), (FS, 12e6, 0.0, 45.0),
+                      (FS, -11.9e6, -0.1e6, 45.0), (10.23e6, 0.0, 0.0, 45.0), (nan, 0.0, 0.0, 45.0)):  # fmt: skip
+            with pytest.raises(ValueError):
+                PilotTracker(spec, 1, *start)
+            assert core.refuses(corelib.config(signal, 1, *start)), (signal, start)
+        for prn in spec.prns:
+            assert not core.refuses(corelib.config(signal, prn, FS, 0.0, 100.0)), (signal, prn)
+        # a PRN whose secondary code the core does not have
+        for prn in (0, len(spec.prns) + 1, 0xFFFFFFFF):
+            assert core.refuses(corelib.config(signal, prn, FS, 0.0, 100.0)), (signal, prn)
+    with pytest.raises(ValueError):
+        PilotTracker(SIGNALS["E5A"], 37, FS, 0.0, 100.0)
+    # the L1 loop has no code of its PRN to look up, and does not look at it
+    assert not core.refuses(corelib.config("L1CA", 0, FS, F_IF, 0.0))
+    assert not core.refuses(corelib.config("L1CA", 193, FS, F_IF, 0.0))
 
 
 def test_the_first_words_are_the_start_s(core):
