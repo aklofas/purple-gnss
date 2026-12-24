@@ -368,4 +368,7 @@ interrupt and the event input have run with the firmware's service program, ten 
 on the pins' samples served for ten minutes with every dump the model's
 ([measured times](../../../firmware/README.md#measured-times)); in a minute of it the
 timer captured 477,653 rises of `DUMP_IRQ` for 613,340 dumps, the line not moving for a
-dump that lands while it is high.
+dump that lands while it is high. The capture input saw no edge the line did not make: of
+254,289 captured rises with the data pins at their slowest the closest two were 17 us
+apart, and with the pins at medium speed, where the event wire counts hundreds of coupled
+edges a second, the idle line gave none in 35 s of the program's reads.

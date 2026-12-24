@@ -1073,7 +1073,7 @@ these are requirements, not properties of the core:
   line rises three fabric clocks after the period's last sample (the dump lands after
   two, the pending bit is set on the next), and a step word is written a few fabric
   clocks after its last SCK edge ([Writes](#writes)); the firmware's rule allows a commit
-  the code period less thirteen samples, four timer ticks and 50 parts per million after
+  the code period less thirteen samples, four timer ticks and 2,000 parts per million after
   that instant, with the two clocks' ratio measured from the event stamps
   ([Event stamp](#event-stamp)). Without the capture the same rule holds from the reads
   alone and shows a commit only when a read came less than a period before it: with a

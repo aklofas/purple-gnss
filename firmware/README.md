@@ -46,8 +46,11 @@ wait for its end with a bound, and read a free-running timer. On top of them:
   which `DUMP_IRQ` rose, and the ratio of the timer to the sample clock, measured from the
   core's event stamps (`clock_ratio.h`). A program that knows the two clocks' rated ratio
   gives it, and a measurement is then taken only when it is within an eighth of the rated
-  ratio and the measurement before it agrees with it to one part in 8192, so that an edge
-  the program did not make cannot set the ratio.
+  ratio and within one part in 512 of the ratio in use (the first one when the
+  measurement before it agrees with it to one part in 1024): a stamp a second spans ten
+  edges, and one edge the program did not make among them moves the measurement by a
+  tenth. A ratio that four stamps in a row have not renewed is dropped, and without one no
+  commit is shown in time.
 
 The programs (`targets/nucleo-h723zg/`), each printing to the ST-LINK's serial console at
 115200 baud:
@@ -220,7 +223,7 @@ the verdict, and exits 0, 1 or 2:
 
 | Verdict             | Exit | Meaning                                                                                     |
 | ------------------- | ---- | ------------------------------------------------------------------------------------------- |
-| `HOLDS`             | 0    | every slot's dumps are the model's in every second and nothing went wrong: every commit shown in time, no dump lost, the link's counters and the failed reads at zero, no failed request |
+| `HOLDS`             | 0    | every slot's dumps are the model's in every second and nothing went wrong: every commit shown in time, no dump lost, no second without a dump of a slot, the link's counters and the failed reads at zero, no failed request |
 | `DOES NOT HOLD`     | 1    | something of that went wrong, and the reasons follow; a slot that was marked is compared through its mark and left out from there on |
 | `UNMARKED MISMATCH` | 2    | a slot's dumps or latches differ from the model's with no mark before: the service returned wrong data without knowing |
 | `NO VERDICT`        | 2    | the record is not one whole run of the row asked for, or the row could not be built, flashed or recorded |
@@ -230,8 +233,11 @@ the last one before a dump was lost. The service needs the ten-channel image and
 on the event input (without them it programs no slot), and two settings beside them:
 
 - **`CLOCK=pll`.** At the 64 MHz the microcontroller boots with, the service of one dump
-  takes about 0.3 ms, and ten slots at the default period cannot be served: the program
-  prints its `OPTIONS` and `SERVICE` lines and nothing more, and the row has no verdict.
+  takes about 0.3 ms, and ten slots at the default period cannot be served: the first
+  slots' dumps leave the next slot's programming no room, and after five seconds the
+  program ends the run with a `SETUP_FAILED` line that names the slot it had come to. The
+  row has no verdict. `make flash-service` with nothing else on its line builds for that
+  clock, and prints that line.
 - **`IOSPEED=0` on four lanes.** With the data pins at medium speed or faster their edges
   couple into the event wire: the core stamped 260 to 553 edges a second where the program
   makes ten, and the clock ratio measured from them was twice the true one. The rated
@@ -296,32 +302,48 @@ shown in time, no read failed its check and the link's counters stayed zero. The
 runs from a dump's evidence to the end of the frame that commits its step pair: from the
 captured rise of `DUMP_IRQ` under the kernel, where the link task wakes on it, and from a
 read of `DUMP_PENDING` in the bare loop, which reads without a pause and takes no capture.
-Its median and 99th percentile come from a histogram with bins of 3.9 us. The link's share
-is the part of a second the link's owner was at work, the run's mean.
+The program prints the median and the 99th percentile of each second's latencies, from a
+histogram with bins of 3.9 us (the bin's upper edge), and the second's longest; the table
+gives the median of the seconds' medians, the largest of their 99th percentiles and the
+longest of the run. The link's share is the part of a second the link's owner was at work,
+the run's mean.
+
+After these rows the pass, the guard on the clock ratio and the rule's margin changed (see
+the clock ratio below). Four rows on the code as it stands, under the kernel on four
+lanes, row D with each mover:
+
+| Row | Mover    | Period, samples | Beside the dumps     | Verdict | Dumps     | Latency, us: median, 99 %, longest | Link's share |
+| --- | -------- | --------------- | -------------------- | ------- | --------- | ---------------------------------- | ------------ |
+| D   | DMA      | 37,500          | measurement sets     | holds   | 613,358   | 31, 121, 403                       | 25.3 %       |
+| D   | blocking | 37,500          | measurement sets     | holds   | 613,270   | 27, 90, 436                        | 32.4 %       |
+| E   | DMA      | 37,500          | sets and bulk writes | holds   | 613,320   | 31, 223, 367                       | 27.5 %       |
+| F5  | DMA      | 13,000          | sets                 | holds   | 1,769,166 | 63, 180, 253                       | 57.6 %       |
 
 - **Ten slots at a dump a millisecond hold** (rows A to E and G), on one lane and on four,
   in a bare loop and under the kernel, with either mover, with a measurement set read at
   each strobe (row D) and with a playback memory written beside it in frames of 64 words
-  (row E: 56,121 request frames in the minute). Row G is row D for ten minutes: 6.1
-  million dumps, each the model's.
+  (row E: 56,121 requests done in the minute against 693 in row D; the difference is the
+  blocks, an address or 256 words each). Row G is row D for ten minutes: 6.1 million
+  dumps, each the model's.
 - **The reserve.** The service holds down to a period of 13,000 samples, 2.9 times the
   default dump rate, on 57 % of the processor. At 11,000 samples it does not: 13 commits
   on five slots were not shown in time and three services began past their deadline; no
   dump was lost and none was wrong, and each of the five slots returned the model's dumps
   up to its mark. In no row of this run did the service return a dump that was wrong
   without a mark before it.
-- **One dump's service**, read out of the running program of row G: the burst, the
-  acknowledgment and the step pair, three frames, took 25 us at longest, and the longest
-  frame of a request 31 us. The stand-in's arithmetic is 0.6 % of the processor (row D
-  against D0). The two CRCs are computed in software, a table lookup a byte; their time is
-  in every figure here and was not measured apart, and the processor's CRC unit is not
-  used.
+- **One dump's service**, read once over the debug port out of the running program of
+  row G: the burst, the acknowledgment and the step pair, three frames, had taken 25 us at
+  longest up to then, and the longest frame of a request 31 us. The stand-in's arithmetic
+  is 0.6 % of the processor (row D against D0). The two CRCs are computed in software, a
+  table lookup a byte; their time is in every figure here and was not measured apart, and
+  the processor's CRC unit is not used.
 - **The mover.** On four lanes under the kernel the DMA mover leaves the link task with
   25.1 % of the processor where the blocking mover takes 32.2 %, and on one lane 23.7 %
   against 48.3 %, with the same record of commits; its latency is a little longer (a
-  median of 31 us against 27 us). The service rows from D on use it. `MOVER` still
-  defaults to `blocking`, the mover without an interrupt in its path, which the link rows
-  were first passed with; they pass with either.
+  median of 31 us against 27 us). The service rows from D on use it, and row D holds
+  with the blocking mover too. `MOVER` still defaults to `blocking`, the mover without an
+  interrupt in its path, which the link rows were first passed with; they pass with
+  either.
 - **What the DMA mover showed** on the way (probe builds, the peripheral's registers read
   over the debug port): a channel enabled while the OCTOSPI is still in write mode moves
   bytes out of an empty FIFO before the read begins, so the read mode is set first; the
@@ -336,15 +358,33 @@ is the part of a second the link's owner was at work, the run's mean.
   150,000 samples (2,563 dumps a second over the ten slots), the link's share was 77 % on
   one lane and 74 % on four, about 0.3 ms of the processor for each dump, and commits were
   marked in the first seconds. At the default period the slots' programming does not
-  finish: every deadline is past, and a request never has room.
+  finish: every deadline is past, a request never has room, and the run ends with
+  `SETUP_FAILED` at the third slot, in the bare loop and under the kernel.
+- **The clock ratio.** The FPGA's oscillator wanders: the ratio measured over one second
+  differed from the next second's by up to 423 parts per million, and over ten minutes it
+  ranged over 995. The rule's margin for the ratio's error is 2,000 parts per million of
+  the time allowed, 2 us at the default period. The table's rows ran with 50, and with a
+  guard that took a measurement only when the one before agreed to one part in 8192,
+  which a third of the seconds missed, so that the ratio in use was up to 7 s old; in
+  those rows no commit at the default period finished later than 0.44 ms after its
+  evidence, of the 0.98 ms allowed.
+- **The dump line.** With the wire off the capture input, row D's build took no capture in
+  ten seconds and marked its commits (the kernel then wakes on its tick alone, a
+  millisecond, which is longer than the period), and lost dumps, each counted; nothing was
+  wrong without a mark. The input is pulled down since. A slot left unserved, whose dump
+  holds the line high for good, leaves the served slots without captures: under the
+  kernel they are served on the tick and their commits marked, and the run goes to its
+  end.
 - **The link's limits** are the values `LINK_CONFIG_DEFAULT` had before the run; nothing
   measured asks for another. A read frame is sent at most 4 times: in the rows above no
   read failed its check, among more than 17 million dump bursts. A frame may take 1 ms and
   20 us a word: the longest frame the programs send, 256 words on one lane at 4.27 MHz,
   is 1.93 ms on the wire against 6.12 ms, and no frame timed out. A session ends after 8
   read frames in a row without an answer, and opening one waits 2 s: no read went
-  unanswered. A torn dump and a measurement set whose sequence moved are read again up to
-  3 times: neither occurred in a row that holds. The link counters are checked every
+  unanswered. A torn dump is read again up to 3 times: none was torn in a row that holds.
+  A measurement set whose sequence moved while it was read is read again up to 3 times:
+  no set read failed, and how many were read again is not counted. The link counters are
+  checked every
   millisecond, or at once when a slot has 4 commits not yet covered: no check found a
   count.
 
