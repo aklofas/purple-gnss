@@ -180,7 +180,8 @@ flash-playback: $(BUILD)/playback.elf
 flash-playback-l5: $(BUILD)/playback_l5.elf
 flash-corrupt: $(BUILD)/corrupt.elf
 flash-service: $(BUILD)/service.elf
-flash-%:
+# One recipe for the five, written out: make looks for no pattern rule for a phony target.
+flash-id flash-playback flash-playback-l5 flash-corrupt flash-service:
 	$(FLASH_TOOL) -c port=SWD -w $< -v -rst
 # Start the program on the board again.
 reset:
