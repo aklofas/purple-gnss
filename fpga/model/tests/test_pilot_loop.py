@@ -15,8 +15,11 @@ from pyrx.tracking import T_PILOT_COH, _symbols, lock_value, track
 
 from fpgamodel.channel import Channel, Dump, code_step, nco_step
 from fpgamodel.loop import (
+    EV_COAST,
+    EV_SUM,
     Epoch,
     PilotTracker,
+    StepResult,
     channel_start,
     code_start_time,
     compare_with_pyrx,
@@ -209,13 +212,14 @@ class _Watched:
         return getattr(self.tracker, name)
 
     def update(self, dump):
-        steps = self.tracker.update(dump)
+        result = self.tracker.update(dump)
         self.magnitude.append(abs(complex(dump.ip, dump.qp)))
         self.power.append(float(dump.ip) ** 2 + float(dump.qp) ** 2)
-        self.fading_by_epoch.append(self.tracker.fading)
-        if (self.tracker.epoch - 1 - self.sync) % N_COH == 0:
-            self.coasted.append(self.tracker.coasting)
-        return steps
+        self.fading_by_epoch.append(result.fading)
+        assert bool(result.events & EV_SUM) == ((result.epoch - 1 - self.sync) % N_COH == 0)
+        if result.events & EV_SUM:
+            self.coasted.append(bool(result.events & EV_COAST))
+        return result
 
 
 @pytest.mark.parametrize("spec, prn", [(L5, 18), (E5A, 8)])
@@ -391,7 +395,7 @@ class _FixedSteps:
         self._steps = steps
 
     def update(self, dump):
-        return self._steps
+        return StepResult(0, *self._steps)
 
 
 @pytest.mark.parametrize("step", [round(10.23 / 24 * 2**34), round(10.23 / 38.4 * 2**34), 2**34 - 1])
@@ -421,7 +425,7 @@ def test_pilot_tracker_rejects_a_dump_out_of_sequence(captures):
     k0 = ref.sec_sync + 2000
     tracker = PilotTracker(L5, 18, FS, 0.0, pilot_seed(ref, L5, 18, k0), skip_first=True)
     steps = tracker.steps()
-    assert tracker.update(_pyrx_dump(ref, k0 - 1)) == steps  # the skipped partial period
+    assert tracker.update(_pyrx_dump(ref, k0 - 1)).steps == steps  # the skipped partial period
     assert tracker.epoch == k0 and tracker.data_prompts == []
     tracker.update(_pyrx_dump(ref, k0))
     for bad in (k0, k0 + 2, k0 - 1):

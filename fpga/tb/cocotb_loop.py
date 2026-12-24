@@ -33,6 +33,7 @@ from fpgamodel import regmap as R
 from fpgamodel.channel import Channel
 from fpgamodel.compare import start_phase
 from fpgamodel.loop import (
+    EV_COAST,
     Epoch,
     PilotTracker,
     Tracker,
@@ -125,7 +126,7 @@ async def closed_loop_rtl(dut):
         new = await read_dumps_now(spi, 0, n_sums, last=len(dumps))
         idle = count_idle(idle, len(new))
         for d in new:
-            steps = tracker.update(d)
+            steps = tracker.update(d).steps
             await spi.write_words(R.ch(0, R.CARR_STEP), list(steps))
             dumps.append(d)
             schedule.append(steps)
@@ -236,10 +237,11 @@ async def closed_loop_rtl_pilot(dut):
         new = await read_dumps_now(spi, 0, n_sums, last=len(dumps))
         idle = count_idle(idle, len(new))
         for d in new:
-            steps = tracker.update(d)
+            result = tracker.update(d)
+            steps = result.steps
             assert steps[1] >> 32 == step_hi
             await spi.write_words(R.ch(0, R.CARR_STEP), [steps[0], steps[1] & 0xFFFF_FFFF])
-            coasted += tracker.coasting
+            coasted += bool(result.events & EV_COAST)
             dumps.append(d)
             schedule.append(steps)
         if not tracker.locked:
@@ -267,7 +269,7 @@ async def closed_loop_rtl_pilot(dut):
     for start in range(0, len(codes), 12_000):
         for dump in m.run(codes[start : start + 12_000]):
             if k < len(schedule):
-                assert model_tracker.update(dump) == schedule[k], k
+                assert model_tracker.update(dump).steps == schedule[k], k
                 m.set_steps(*schedule[k])
                 code_q = m.dump_chip_q + m.dump_code_frac / 2**32
                 history.append(Epoch(first + dump.sample, model_tracker.doppler, code_q))
@@ -298,10 +300,10 @@ class Recorded:
         self.dumps, self.schedule = [], []
 
     def update(self, dump):
-        steps = self.tracker.update(dump)
+        result = self.tracker.update(dump)
         self.dumps.append(dump)
-        self.schedule.append(steps)
-        return steps
+        self.schedule.append(result.steps)
+        return result
 
     @property
     def doppler(self) -> float:
@@ -388,12 +390,13 @@ async def common_latch_rtl(dut):
             if not (pending >> k) & 1:
                 continue
             for d in await read_dumps_now(spi, k, n_sums, last=len(dumps[k])):
-                steps = trackers[k].update(d)
+                result = trackers[k].update(d)
+                steps = result.steps
                 assert steps[1] >> 32 == step_hi[k]
                 await spi.write_words(R.ch(k, R.CARR_STEP), [steps[0], steps[1] & 0xFFFF_FFFF])
                 dumps[k].append(d)
                 schedule[k].append(steps)
-                coasted += k == 1 and trackers[1].coasting
+                coasted += bool(result.events & EV_COAST)
         now = await spi.read(R.MEAS_SEQ)
         if now != seq:
             assert now == seq + 1, "a strobe went by unread"

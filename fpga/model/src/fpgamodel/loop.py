@@ -77,10 +77,20 @@ same words and the same decisions dump for dump. It does when it keeps to this:
 
 The updates accept real sums as well (tests feed them pyrx's): those are taken as binary64
 and the same expressions are evaluated on them.
+
+What an update returns
+----------------------
+
+A `StepResult`: the step words with the Doppler and the rate offset they were made from,
+whether the track goes on, the events of this dump alone, the levels, and the values of the
+last lock window. A reader of the results needs no state of the loop beside them, and none
+of their reals is ever nan: a value that is not valid is +0.0 and its flag says so, so two
+loops can be compared result for result, byte for byte.
 """
 
 from dataclasses import dataclass, replace
-from math import ceil, log10, nan, sqrt
+from math import ceil, isnan, log10, nan, sqrt
+from typing import Protocol
 
 import numpy as np
 from pyrx import tracking
@@ -109,6 +119,80 @@ MODEL_L1_PULL_IN = tracking.MODEL_L1_PULL_IN  # the L1 loop's pull-in, in epochs
 N_DLL = round(T_DLL / CA_PERIOD)  # dumps a DLL window, a coherent sum, a C/N0 window
 N_COH = round(T_PILOT_COH / CA_PERIOD)
 N_CN0 = round(T_CN0 / CA_PERIOD)
+
+
+# Why a track has ended
+ENDED_NO, ENDED_LOCK, ENDED_GAP, ENDED_CODE_HIGH = 0, 1, 2, 3
+# What happened at one dump: a lock window closed; a coherent sum was completed, and the loop
+# coasted on it; the secondary code was found, or its sync dropped; dumps were lost before
+# this one; the step words of the dump before reached the channel late; a data symbol ended
+EV_WINDOW, EV_SUM, EV_COAST, EV_SYNC = 1, 2, 4, 8
+EV_SYNC_DROPPED, EV_GAP, EV_LATE, EV_SYMBOL = 16, 32, 64, 128
+
+
+@dataclass(frozen=True)
+class StepResult:
+    """What one update of a loop gives.
+
+    `epoch` is the loop's count of the dump, 0 for a partial first dump it skipped.
+    `carr_step` (32 bits) and `code_step` (34 bits) are the words for the channel, made from
+    `doppler` (Hz) and `rate_offset` (chips per second). `ended` is ENDED_NO while the track
+    goes on; otherwise the reason: the lock was lost (ENDED_LOCK), too many dumps were lost
+    (ENDED_GAP), or the code word's high part is no longer the one the channel was started
+    with (ENDED_CODE_HIGH; the channel takes only the low part while it runs, and a tracked
+    rate cannot cross a quarter of the sample rate). An update of a loop that has ended
+    changes nothing and gives the last result again without its events.
+
+    `events` are the EV_ bits of this dump alone. `sync_origin` and `sync_polarity` are the
+    secondary code's, set with EV_SYNC and kept; `gap` is the count of lost dumps, with
+    EV_GAP; `symbol` the data symbol's sum, with EV_SYMBOL.
+
+    `phase_error`, in cycles, is the error this dump's update took, and `phase_valid` says
+    that it took one: it does not during the pull-in, on a prompt without an in-phase part,
+    between the coherent sums of a pilot, or on a sum the loop coasted on. `fading` (the
+    integrator is held) and `coasting` (the last coherent sum was not taken) are levels.
+
+    `cn0`, `phase_lock` and `lock_valid` are those of the last lock window closed: before
+    the first, the C/N0 the loop was started with and no lock value. A window without power
+    has no lock value either. `no_power` counts the consecutive windows without one.
+    """
+
+    epoch: int
+    carr_step: int
+    code_step: int
+    doppler: float = 0.0
+    rate_offset: float = 0.0
+    ended: int = ENDED_NO
+    events: int = 0
+    sync_origin: int = 0
+    sync_polarity: int = 0
+    gap: int = 0
+    phase_error: float = 0.0
+    phase_valid: bool = False
+    fading: bool = False
+    coasting: bool = False
+    cn0: float = 0.0
+    phase_lock: float = 0.0
+    lock_valid: bool = False
+    no_power: int = 0
+    symbol: float = 0.0
+
+    @property
+    def steps(self) -> tuple[int, int]:
+        """(carrier step, code step), as a loop's `steps()` gives them."""
+        return self.carr_step, self.code_step
+
+
+class LoopTracker(Protocol):
+    """What `track_model` and the benches need of a loop: the words to start a channel with,
+    an update per dump, and the Doppler and whether the track goes on."""
+
+    doppler: float
+    locked: bool
+
+    def steps(self) -> tuple[int, int]: ...
+
+    def update(self, dump: Dump) -> StepResult: ...
 
 
 def _sum(x):
@@ -153,7 +237,9 @@ class Tracker:
         self.doppler = float(doppler)
         self.cn0 = float(cn0)
         self.epoch = 0
-        self.locked = True
+        self.locked = True  # False once the track has ended, `ended` says why
+        self.ended = ENDED_NO
+        self.result: StepResult | None = None  # the last update's
         self.phase_lock = nan  # cos 2φ of the prompt over the last completed C/N0 window
         self.rate_offset = 0.0  # chips per second added to the Doppler-scaled chip rate
         self._skip = skip_first
@@ -164,6 +250,8 @@ class Tracker:
         # over the C/N0 window: the prompt's power, its square and its I^2 - Q^2
         self._m2 = self._m4 = self._sum_d = 0.0
         self._bad_windows = 0
+        self._lock = (0.0, False)  # the last window's lock value and whether it has one
+        self._code_hi = self.steps()[1] >> 32  # the part of the code word a channel keeps
 
     @property
     def fading(self) -> bool:
@@ -176,13 +264,40 @@ class Tracker:
     def steps(self) -> tuple[int, int]:
         return nco_step(self.f_if + self.doppler, self.fs), code_step(self.chip_rate(), self.fs)
 
-    def update(self, dump: Dump) -> tuple[int, int]:
-        """Take one dump, update the loops, return the next (carrier step, code step).
+    def _result(self, epoch: int, events: int, error: float) -> StepResult:
+        """The result of the update under way: the words of the Doppler and the rate offset
+        as they now stand. A code word off the channel's high part ends the track."""
+        carr, code = self.steps()
+        if not self.ended and code >> 32 != self._code_hi:
+            self.ended = ENDED_CODE_HIGH
+        self.locked = not self.ended
+        valid = not isnan(error)
+        self.result = StepResult(
+            epoch=epoch,
+            carr_step=carr,
+            code_step=code,
+            doppler=self.doppler,
+            rate_offset=self.rate_offset,
+            ended=self.ended,
+            events=events,
+            phase_error=error if valid else 0.0,
+            phase_valid=valid,
+            fading=self._pll.fading,
+            cn0=self.cn0,
+            phase_lock=self._lock[0],
+            lock_valid=self._lock[1],
+        )
+        return self.result
+
+    def update(self, dump: Dump) -> StepResult:
+        """Take one dump, update the loops, return the step result with the next words.
 
         The dumps must come in order with none missing (the schedules count epochs and the
         FLL differences consecutive prompts): a dump whose epoch is not the previous one
         plus one raises ValueError, and the caller ends the track there.
         """
+        if self.ended:
+            return replace(self.result, events=0)
         if self._last_epoch is not None and dump.epoch != self._last_epoch + 1:
             raise ValueError(
                 f"dump epoch {dump.epoch} after {self._last_epoch}: the loops need every dump in order"
@@ -190,18 +305,20 @@ class Tracker:
         self._last_epoch = dump.epoch
         if self._skip:
             self._skip = False  # the partial first period: no update, no epoch
-            return self.steps()
+            return self._result(0, 0, nan)
         self.epoch = epoch = self.epoch + 1
         ip, qp = _sum(dump.ip), _sum(dump.qp)
         re, im = float(ip), float(qp)
         power = sum_power(ip, qp)
         closes = epoch % N_DLL == 0
+        events, error = 0, nan
         if epoch <= self._pull.last:
-            self.doppler += self._pull.step(epoch, re, im)[0]
+            self.doppler += self._pull.step(epoch, re, im)[0]  # a turn, not a phase error
         else:
             # pyrx's own update, so the increments match bit for bit; integer dumps with
             # ip == 0 are routine and skip the discriminator only
-            self.doppler += costas_update(self._pll, re, im, power, closes)[0]
+            increment, error = costas_update(self._pll, re, im, power, closes)
+            self.doppler += increment
 
         self._sum_e += sqrt(sum_power(_sum(dump.ie), _sum(dump.qe)))
         self._sum_l += sqrt(sum_power(_sum(dump.il), _sum(dump.ql)))
@@ -222,16 +339,17 @@ class Tracker:
         if epoch % N_CN0 == 0:
             self.cn0 = _cn0_from_moments(self.cn0, self._m2 / N_CN0, self._m4 / N_CN0)
             # the phase-lock indicator as pyrx sums it, in the same order, and its loss rule
-            value, valid = lock_value(self._sum_d, self._m2)
+            value, valid = self._lock = lock_value(self._sum_d, self._m2)
             self.phase_lock = value if valid else nan
+            events |= EV_WINDOW
             # the carrier spins by design in the window that holds the pull-in: the first
             # one, as pyrx counts it
             bad = window_bad(self.cn0, epoch > N_CN0, value, valid)
             self._bad_windows = self._bad_windows + 1 if bad else 0
             if self._bad_windows >= LOST_WINDOWS:
-                self.locked = False
+                self.ended = ENDED_LOCK
             self._m2 = self._m4 = self._sum_d = 0.0
-        return self.steps()
+        return self._result(epoch, events, error)
 
 
 def _cn0_from_moments(cn0: float, m2: float, m4: float) -> float:
@@ -388,7 +506,9 @@ class PilotTracker:
         self.doppler = seed.doppler
         self.cn0 = seed.cn0
         self.epoch = seed.epoch
-        self.locked = True
+        self.locked = True  # False once the track has ended, `ended` says why
+        self.ended = ENDED_NO
+        self.result: StepResult | None = None  # the last update's
         self.phase_lock = nan  # cos 2φ of the coherent sums of the last whole C/N0 window
         self.rate_offset = seed.rate_offset
         self.coasting = seed.carrier.coasting
@@ -397,8 +517,8 @@ class PilotTracker:
         self._last_epoch: int | None = None
         self._sec = spec.secondary(prn)
         self._n_sec = len(self._sec)
-        self._sec_origin = seed.sec_origin
-        self._sec_polarity = seed.sec_polarity
+        self._sec_origin = int(seed.sec_origin)
+        self._sec_polarity = int(seed.sec_polarity)
         self._pll = replace(seed.carrier)  # the seed stays as it is
         # the coherent sum in progress: its two parts, its prompts' power, their count. A
         # sum the seed began is in pyrx's real sums; every later one is of integers
@@ -414,6 +534,8 @@ class PilotTracker:
         self._sum_d = self._sum_ps = 0.0
         self._bad_windows = 0
         self._epoch_chips = spec.code_length // spec.epochs
+        self._lock = (0.0, False)  # the last window's lock value and whether it has one
+        self._code_hi = self.steps()[1] >> 32  # the part of the code word a channel keeps
 
     @property
     def fading(self) -> bool:
@@ -426,9 +548,38 @@ class PilotTracker:
     def steps(self) -> tuple[int, int]:
         return nco_step(self.f_if + self.doppler, self.fs), code_step(self.chip_rate(), self.fs)
 
-    def update(self, dump: Dump) -> tuple[int, int]:
-        """Take one dump, update the loops, return the next (carrier step, code step). The
+    def _result(self, epoch: int, events: int, error: float) -> StepResult:
+        """The result of the update under way, as `Tracker._result` forms it."""
+        carr, code = self.steps()
+        if not self.ended and code >> 32 != self._code_hi:
+            self.ended = ENDED_CODE_HIGH
+        self.locked = not self.ended
+        valid = not isnan(error)
+        self.result = StepResult(
+            epoch=epoch,
+            carr_step=carr,
+            code_step=code,
+            doppler=self.doppler,
+            rate_offset=self.rate_offset,
+            ended=self.ended,
+            events=events,
+            sync_origin=self._sec_origin,
+            sync_polarity=self._sec_polarity,
+            phase_error=error if valid else 0.0,
+            phase_valid=valid,
+            fading=self._pll.fading,
+            coasting=self.coasting,
+            cn0=self.cn0,
+            phase_lock=self._lock[0],
+            lock_valid=self._lock[1],
+        )
+        return self.result
+
+    def update(self, dump: Dump) -> StepResult:
+        """Take one dump, update the loops, return the step result with the next words. The
         dumps must come in order with none missing, as for `Tracker.update`."""
+        if self.ended:
+            return replace(self.result, events=0)
         if self._last_epoch is not None and dump.epoch != self._last_epoch + 1:
             raise ValueError(
                 f"dump epoch {dump.epoch} after {self._last_epoch}: the loops need every dump in order"
@@ -436,12 +587,13 @@ class PilotTracker:
         self._last_epoch = dump.epoch
         if self._skip:
             self._skip = False  # the partial first period: no update, no epoch
-            return self.steps()
+            return self._result(0, 0, nan)
         k = self.epoch
         self.epoch = epoch = k + 1
         ip, qp = _sum(dump.ip), _sum(dump.qp)
         power = sum_power(ip, qp)
         self.data_prompts.append(complex(dump.ipd, dump.qpd))
+        events, error = 0, nan
 
         # carrier: pyrx's own functions on the same expressions, so the increments match
         fade_window(self._pll, power, epoch % N_DLL == 0)
@@ -452,10 +604,12 @@ class PilotTracker:
         self._coh_n += 1
         if self._coh_n == N_COH:
             total = sum_power(self._coh_i, self._coh_q)
-            self.doppler += coherent_update(
+            increment, error = coherent_update(
                 self._pll, float(self._coh_i), float(self._coh_q), total, self._coh_pow, T_PILOT_COH
-            )[0]
+            )
+            self.doppler += increment
             self.coasting = self._pll.coasting
+            events |= EV_SUM | (EV_COAST if self.coasting else 0)
             self._sum_d += float(self._coh_i * self._coh_i - self._coh_q * self._coh_q)
             self._sum_ps += total
             self._coh_i = self._coh_q = 0
@@ -474,21 +628,22 @@ class PilotTracker:
         if epoch % N_CN0 == 0:
             if self._n_window == N_CN0:  # a window the tracker did not see whole is not judged
                 self.cn0 = _cn0_from_moments(self.cn0, self._m2 / N_CN0, self._m4 / N_CN0)
-                value, valid = lock_value(self._sum_d, self._sum_ps)
+                value, valid = self._lock = lock_value(self._sum_d, self._sum_ps)
                 self.phase_lock = value if valid else nan
+                events |= EV_WINDOW
                 bad = window_bad(self.cn0, True, value, valid)
                 self._bad_windows = self._bad_windows + 1 if bad else 0
                 if self._bad_windows >= LOST_WINDOWS:
-                    self.locked = False
+                    self.ended = ENDED_LOCK
             self._m2 = self._m4 = 0.0
             self._n_window = 0
             self._sum_d = self._sum_ps = 0.0
-        return self.steps()
+        return self._result(epoch, events, error)
 
 
 def track_model(
     ch: Channel,
-    tracker: Tracker | PilotTracker,
+    tracker: LoopTracker,
     codes: np.ndarray,
     block: int = 12_000,
     strobes: tuple[int, ...] = (),
@@ -502,8 +657,8 @@ def track_model(
 
     `strobes` are indexes into `codes` in ascending order: the channel's state before each
     of those samples, as a measurement strobe on it latches it, is appended to `latched`.
-    The run ends at the dump that loses lock, and `latched` then holds fewer entries than
-    `strobes`."""
+    The run ends at the dump whose result says the track has ended, and `latched` then holds
+    fewer entries than `strobes`."""
     if not ch.enabled:
         raise ValueError("the channel is disabled: it would consume no samples")
     if block <= 0:
@@ -533,10 +688,11 @@ def track_model(
         dumps = ch.run(codes[pos:end], max_dumps=1)
         pos += ch.sample_count - before
         for dump in dumps:
-            ch.set_steps(*tracker.update(dump))
+            result = tracker.update(dump)
+            ch.set_steps(*result.steps)
             code_q = ch.dump_chip_q + ch.dump_code_frac / 2**32
-            history.append(Epoch(dump.sample, tracker.doppler, code_q))
-            if not tracker.locked:
+            history.append(Epoch(dump.sample, result.doppler, code_q))
+            if result.ended:
                 return history
     return history
 

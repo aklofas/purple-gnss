@@ -21,7 +21,7 @@ from pyrx.tracking import (
 
 from fpgamodel.channel import Channel, Dump, nco_step
 from fpgamodel.compare import start_phase
-from fpgamodel.loop import Epoch, Tracker, compare_with_pyrx, track_model
+from fpgamodel.loop import Epoch, StepResult, Tracker, compare_with_pyrx, track_model
 from fpgamodel.quantize import code_bits, to_sign_mag
 
 FS, F_IF = 24e6, 6.0e6
@@ -47,7 +47,7 @@ def test_an_update_returns_the_steps_of_the_doppler_it_just_set():
     carr = []
     for k in range(1, 5):
         prompt = 1000.0 * cos(k * turn), 1000.0 * sin(k * turn)
-        returned = t.update(Dump(k, 0, 0, *prompt, 0, 0, 0))
+        returned = t.update(Dump(k, 0, 0, *prompt, 0, 0, 0)).steps
         assert returned == t.steps()
         carr.append(returned[0])
     per_dump = MODEL_L1_PULL_IN[0][1] / 0.25 * turn / (2.0 * pi)
@@ -66,7 +66,7 @@ class Scripted:
         self._words = iter(words)
 
     def update(self, dump):
-        return next(self._words)
+        return StepResult(0, *next(self._words))
 
 
 def test_steps_returned_at_a_dump_are_in_force_one_period_later():

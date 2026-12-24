@@ -117,9 +117,12 @@ def test_powers_are_exact_at_the_largest_sum():
 # What the two updates may call. A loop in C has these and no others: the conversions, the
 # exact `rint`, `fabs` and `fmax`, and four functions of the library.
 MATH = {"sqrt", "atan", "atan2", "log10"}
+MATH |= {"isnan"}  # a test of a value, exact
 BUILTINS = {"round", "abs", "max", "float", "int", "ValueError"}
 # the model's updates take real sums as well as the channel's integers, and tell them apart
 BUILTINS |= {"isinstance"}
+# a result is a record: one is filled, or copied with a field changed
+BUILTINS |= {"StepResult", "replace"}
 # the seeded pilot loop keeps every data prompt as it comes, for the tests that read them
 COLLECTS = {"complex", "append"}
 CLASSES = (Tracker, PilotTracker, PullIn, CarrierLoop)
@@ -173,12 +176,14 @@ def _update_path(start, allowed=frozenset()):
                     todo += methods
                 elif name not in allowed:
                     wrong.append(f"{function.__qualname__}: the method {name}")
+            elif name in BUILTINS | allowed:
+                pass
             elif inspect.isfunction(target):
                 todo.append(target)
             elif getattr(target, "__module__", None) == "math":
                 if name not in MATH:
                     wrong.append(f"{function.__qualname__}: math.{name}")
-            elif name not in BUILTINS | allowed:
+            else:
                 wrong.append(f"{function.__qualname__}: {name}")
     return path, wrong
 
@@ -299,9 +304,10 @@ def test_a_first_partial_dump_is_skipped():
     # the partial dump changes nothing and returns the words of the start
     before = dict(vars(skipping), _skip=False, _last_epoch=1)
     carrier = dict(vars(skipping._pll))
-    assert skipping.update(Dump(1, 5, 5, 99, 99, 5, 5, 0)) == whole.steps()
-    assert {k: v for k, v in vars(skipping).items() if k not in ("_pll", "_pull")} == {
-        k: v for k, v in before.items() if k not in ("_pll", "_pull")
+    assert skipping.update(Dump(1, 5, 5, 99, 99, 5, 5, 0)).steps == whole.steps()
+    apart = ("_pll", "_pull", "result")
+    assert {k: v for k, v in vars(skipping).items() if k not in apart} == {
+        k: v for k, v in before.items() if k not in apart
     }
     assert vars(skipping._pll) == carrier and skipping.epoch == 0
     # from the next dump on it is the loop that never saw one: its first dump has none before
@@ -309,7 +315,7 @@ def test_a_first_partial_dump_is_skipped():
         d = _turning(k, 0.05)
         a = whole.update(d)
         b = skipping.update(Dump(k + 1, d.ie, d.qe, d.ip, d.qp, d.il, d.ql, 0))
-        assert a == b
+        assert a == b and a.epoch == k
     for name in ("doppler", "cn0", "epoch", "rate_offset"):
         assert getattr(whole, name) == getattr(skipping, name)
 

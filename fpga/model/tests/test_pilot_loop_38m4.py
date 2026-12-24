@@ -15,7 +15,14 @@ from pyrx.synth import synth_pilot
 from pyrx.tracking import track
 
 from fpgamodel.channel import Channel
-from fpgamodel.loop import PilotTracker, channel_start, compare_with_pyrx, pilot_seed, track_model
+from fpgamodel.loop import (
+    EV_COAST,
+    PilotTracker,
+    channel_start,
+    compare_with_pyrx,
+    pilot_seed,
+    track_model,
+)
 from fpgamodel.quantize import code_bits, iq_values, to_iq_sign, to_sign_mag, values
 
 FS = 38.4e6
@@ -72,10 +79,10 @@ def test_pilot_loop_at_38m4_tracks_like_pyrx(fmt):
 
         def update(self, dump):
             magnitude.append(abs(complex(dump.ip, dump.qp)))
-            steps = tracker.update(dump)
-            coasted.append(tracker.coasting)
-            fading.append(tracker.fading)
-            return steps
+            result = tracker.update(dump)
+            coasted.append(bool(result.events & EV_COAST))
+            fading.append(result.fading)
+            return result
 
     history = track_model(ch, Watched(), codes[first : first + round(LOOP_SECONDS * FS)])
     m = len(history)
