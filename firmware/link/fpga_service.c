@@ -576,6 +576,10 @@ static int request_frame(void)
         const uint32_t n = r->n - r->done < words_max ? r->n - r->done : words_max;
         const uint16_t addr = (uint16_t)(r->addr + (r->incr ? r->done : 0u));
 
+        if (r->incr && r->addr + r->n > 0x10000u) {
+            status = LINK_BAD_ARG;   /* refused whole, as one burst of it would be */
+            break;
+        }
         if (r->kind == LINK_REQ_READ) {
             status = link_read(addr, r->words + r->done, n, r->incr);
         } else {
