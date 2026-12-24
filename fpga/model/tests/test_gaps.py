@@ -274,13 +274,13 @@ def test_a_gap_at_the_first_dump(make):
     assert [x.epoch for x in r] == list(range(6, 41))
     assert (r[0].events, r[0].gap, r[0].doppler) == (EV_GAP, 5, 100.0)
     assert r[1].doppler - 100.0 == pytest.approx(20 * 0.02, rel=1e-4) and r[1].events == 0
-    # the same reported with the partial first dump a loop skips: that dump is skipped and
-    # the epochs go on from the lost ones
+    # the same reported with the first dump of a loop that skips one: that dump is skipped,
+    # its result has the count of the lost ones, and the epochs go on from there
     loop = Tracker(FS, F_IF, 100.0, skip_first=True)
     if make is _pilot:
         loop = PilotTracker(L5, 18, FS, 0.0, 100.0, skip_first=True)
     r = [loop.update(d, lost) for d, lost in _without(dumps, 1, 5)]
-    assert [x.epoch for x in r] == [0, *range(6, 40)]
+    assert [x.epoch for x in r] == [5, *range(6, 40)]
     assert (r[0].events, r[0].gap, r[0].doppler) == (EV_GAP, 5, 100.0)
     assert r[1].doppler == 100.0 and r[1].events == 0  # the first prompt taken has no predecessor
     assert r[2].doppler - 100.0 == pytest.approx(20 * 0.02, rel=1e-4)

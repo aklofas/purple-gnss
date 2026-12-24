@@ -391,7 +391,7 @@ class Tracker:
             events |= EV_GAP
         if self._skip:
             self._skip = False  # the partial first period: no update, no epoch
-            return self._result(0, events, nan, lost)
+            return self._result(self.epoch, events, nan, lost)
         self.epoch = epoch = self.epoch + 1
         ip, qp = _sum(dump.ip), _sum(dump.qp)
         re, im = float(ip), float(qp)
@@ -790,7 +790,7 @@ class PilotTracker:
             events |= EV_GAP
         if self._skip:
             self._skip = False  # the partial first period: no update, no epoch
-            return self._result(0, events, nan, lost)
+            return self._result(self.epoch, events, nan, lost)
         k = self.epoch
         self.epoch = epoch = k + 1
         ip, qp = _sum(dump.ip), _sum(dump.qp)
