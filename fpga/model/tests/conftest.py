@@ -1,7 +1,12 @@
 import os
+import sys
 from pathlib import Path
 
 import pytest
+
+# the table of the reference sets and the reader of pyrx's reference tracks are kept with
+# pyrx's tests; the model's loops are held to the same sets
+sys.path.append(str(Path(__file__).resolve().parents[3] / "pyrx" / "tests"))
 
 
 def env_switch(name: str) -> bool:
