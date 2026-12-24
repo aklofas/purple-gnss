@@ -161,6 +161,9 @@ static void link_fn(void *arg)
                     (void)xTaskNotifyGiveIndexed(report_task_, WORK);
                 }
             }
+            /* the traffic task waits for the request the pass holds, and the next run's
+               setup would forget it */
+            link_service_stop();
         }
         (void)xTaskNotifyGiveIndexed(report_task_, WORK);   /* this task's own lines */
         vTaskDelay(pdMS_TO_TICKS(1000));

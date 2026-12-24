@@ -221,6 +221,10 @@ void link_service_set_ratio(uint64_t ticks_per_sample_q32);
    Or the failure of a read of DUMP_PENDING: call again. */
 int link_service_pass(void);
 
+/* End the service before its session ends: a request the pass holds is reported with
+   LINK_SESSION_OVER, and link_service_pass returns that until link_service_init. */
+void link_service_stop(void);
+
 struct link_service_counts {
     uint32_t overloads;   /* services begun after the slot's deadline */
     uint32_t repeats;     /* step pairs sent again after a counter moved */
