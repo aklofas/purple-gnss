@@ -168,7 +168,8 @@ def service(name: str) -> SimpleNamespace:
     # half; one tick is a nanosecond and a sample ten
     options = {"LINK_QUAD": int(lanes == 4), "SERVICE_SECONDS": SECONDS,
                "SERVICE_SECOND_US": period * DUMPS_A_SECOND // 100, "SERVICE_CHECK_US": period // 40,
-               "SERVICE_RATIO_Q32": "0xA00000000ull", "SERVICE_IRQ": 0} | options  # fmt: skip
+               "SERVICE_RATIO_Q32": "0xA00000000ull", "SERVICE_IRQ": 0,
+               "SERVICE_SAMPLE_HZ": "100000000u"} | options  # fmt: skip
     options = {k: v for k, v in options.items() if v is not None}
     exe = out / "service"
     subprocess.run(
