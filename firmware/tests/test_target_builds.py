@@ -224,3 +224,34 @@ def test_a_changed_generator_input_rebuilds_the_data():
     changed = make("-n", "-W", "../fpga/model/src/fpgamodel/frame.py", "data")
     assert changed.returncode == 0, changed.stderr
     assert [g for g in generators if g in changed.stdout] == list(generators), changed.stdout
+
+
+FLASHED = {"flash-id": "id", "flash-playback": "playback", "flash-playback-l5": "playback_l5",
+           "flash-corrupt": "corrupt", "flash-service": "service"}  # fmt: skip
+
+
+def flash_tool(tmp_path):
+    """A stand-in for the flash tool that keeps the arguments it was called with."""
+    tool, said = tmp_path / "tool", tmp_path / "said"
+    tool.write_text(f'#!/bin/sh\necho "$*" > {said}\n')
+    tool.chmod(0o755)
+    return tool, said
+
+
+@pytest.mark.parametrize("target", FLASHED)
+def test_a_flash_target_hands_its_program_to_the_flash_tool(target, tmp_path):
+    needs_cross()
+    needs_submodules()
+    needs_captures()
+    tool, said = flash_tool(tmp_path)
+    run = make(target, f"FLASH_TOOL={tool}")
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert said.exists(), f"make {target} built the program and did not call the flash tool"
+    assert said.read_text().split() == ["-c", "port=SWD", "-w", f"build/{FLASHED[target]}.elf", "-v", "-rst"]
+
+
+def test_reset_starts_the_board_again_and_writes_nothing(tmp_path):
+    tool, said = flash_tool(tmp_path)
+    run = make("reset", f"FLASH_TOOL={tool}")
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert said.read_text().split() == ["-c", "port=SWD", "-rst"]
