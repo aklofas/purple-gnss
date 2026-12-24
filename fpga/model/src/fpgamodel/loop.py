@@ -49,8 +49,7 @@ from pyrx.tracking import (
     dll_update,
 )
 
-from fpgamodel.channel import Channel, Dump, Measurement, code_step, nco_step
-from fpgamodel.compare import start_phase
+from fpgamodel.channel import Channel, Dump, Measurement, code_step, nco_step, start_phase
 
 B_FLL = (5.0, 2.0)  # Hz, halves of a 1 ms two-stage pull-in (pyrx sums 2 ms then 5 ms instead)
 

@@ -25,7 +25,6 @@ from dataclasses import dataclass
 
 import numpy as np
 from pyrx.signalspec import SignalSpec
-from pyrx.synth import synth_l1ca, synth_pilot
 
 from fpgamodel.quantize import iq_values, to_iq_sign, to_sign_mag, values
 
@@ -61,6 +60,18 @@ def code_step(chip_rate: float, fs: float) -> int:
     if word >> 34:
         raise ValueError(f"{chip_rate} chips/s cannot be stepped at {fs} samples/s")
     return word
+
+
+def start_phase(code_offset_s: float, chip_rate: float, code_len: int = 1023) -> tuple[int, int]:
+    """Quarter-chip index and 32-bit fraction of the code phase at sample 0 when a period of
+    the `code_len`-chip code starts `code_offset_s` seconds in."""
+    n_q = 4 * code_len
+    q = (-code_offset_s * 4.0 * chip_rate) % n_q  # n_q itself for a tiny positive offset
+    chip_q = int(np.floor(q))
+    frac = round((q - chip_q) * 2**32)
+    if frac == 2**32:
+        chip_q, frac = chip_q + 1, 0
+    return chip_q % n_q, frac
 
 
 @dataclass(frozen=True)
@@ -333,6 +344,10 @@ def synthetic_codes(
     seed: int = 0,
 ) -> np.ndarray:
     """2-bit codes of a synthetic real L1 C/A signal (see `pyrx.synth.synth_l1ca`)."""
+    # imported here: the synthesizer brings the position solver with it, and a replay of the
+    # integer channel needs neither
+    from pyrx.synth import synth_l1ca
+
     x = synth_l1ca(prn, fs, f_if, doppler, code_offset, n, cn0_dbhz, iq=False, seed=seed)
     return to_sign_mag(x.real)
 
@@ -349,5 +364,7 @@ def synthetic_pilot_codes(
 ) -> np.ndarray:
     """1-bit I/Q codes of a synthetic pilot signal with its data component at zero IF (see
     `pyrx.synth.synth_pilot`)."""
+    from pyrx.synth import synth_pilot
+
     x = synth_pilot(spec, prn, fs, 0.0, doppler, code_offset, n, cn0_dbhz, seed=seed)
     return to_iq_sign(x)
