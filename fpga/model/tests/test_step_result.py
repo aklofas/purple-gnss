@@ -8,6 +8,7 @@ from math import atan, atan2, cos, pi, sin
 
 import numpy as np
 import pytest
+import scripted
 from pyrx.codes import CA_CHIP_RATE, gps_ca
 from pyrx.signals import L1_FREQ
 from pyrx.signalspec import L5
@@ -22,6 +23,7 @@ from fpgamodel.loop import (
     EV_COAST,
     EV_SUM,
     EV_SYMBOL,
+    EV_SYNC,
     EV_WINDOW,
     PilotSeed,
     PilotTracker,
@@ -109,6 +111,53 @@ def test_a_window_without_power_has_no_lock_value():
             assert r.lock_valid and r.phase_lock == 1.0
     assert r.events == EV_WINDOW and not r.lock_valid and r.phase_lock == 0.0
     assert math.isnan(tracker.phase_lock) and r.ended == ENDED_NO  # not bad on phase
+
+
+def _l1_from_the_start():
+    return Tracker(FS, F_IF, 250.0)
+
+
+def _pilot_from_the_start():
+    return PilotTracker(L5, PRN, FS, 0.0, 250.0)
+
+
+@pytest.mark.parametrize("make", [_l1_from_the_start, _pilot_from_the_start])
+def test_windows_without_power_are_counted_and_never_bad(make):
+    # three seconds of signal (a pilot's sync has stood by then), three of nothing, one of
+    # signal again
+    dumps = scripted.with_secondary(scripted.tone(7000), SEC, 0)
+    dumps = [_dump(d.epoch, 0, 0) if 3000 < d.epoch <= 6000 else d for d in dumps]
+    loop = make()
+    r = {d.epoch: loop.update(d) for d in dumps}
+    closes = [k for k, x in r.items() if x.events & EV_WINDOW]
+    assert closes == [*range(1000, 7001, 1000)]
+    # the count is of windows in a row whose lock value has no denominator, and falls to
+    # zero with the next window that has one
+    assert [r[k].no_power for k in closes] == [0, 0, 0, 1, 2, 3, 0]
+    assert [r[k].lock_valid for k in closes] == [True, True, True, False, False, False, True]
+    assert all(r[k].phase_lock == 0.0 for k in (4000, 5000, 6000)) and r[7000].phase_lock == 1.0
+    # between the closes it stands
+    assert all(r[k].no_power == 3 for k in range(6000, 7000)) and r[3999].no_power == 0
+    # no window was bad: the estimate of C/N0 stands without power, and a window without
+    # a lock value is not bad on phase
+    assert r[6000].cn0 == r[3000].cn0 and r[7000].ended == ENDED_NO
+
+
+@pytest.mark.parametrize("make", [_l1_from_the_start, _pilot_from_the_start])
+def test_zeros_from_the_first_dump(make):
+    # a dead input: every sum zero for five seconds
+    loop = make()
+    start = loop.steps()
+    results = [loop.update(Dump(k, 0, 0, 0, 0, 0, 0, 0)) for k in range(1, 5001)]
+    for k, r in enumerate(results, 1):
+        assert all(math.isfinite(v) for v in dataclasses.astuple(r) if isinstance(v, float))
+        # nothing moves: not the pull-in, not the carrier loop, not the DLL
+        assert (r.carr_step, r.code_step, r.doppler, r.rate_offset) == (*start, 250.0, 0.0)
+        assert not r.phase_valid and r.cn0 == 45.0 and not r.lock_valid and r.phase_lock == 0.0
+        assert r.events == (EV_WINDOW if k % 1000 == 0 else 0)
+        assert r.no_power == k // 1000
+        assert not r.events & (EV_SYNC | EV_SUM) and r.sync_polarity == 0
+    assert results[-1].ended == ENDED_NO and results[-1].no_power == 5
 
 
 def test_the_phase_error_is_valid_only_for_a_taken_update():
