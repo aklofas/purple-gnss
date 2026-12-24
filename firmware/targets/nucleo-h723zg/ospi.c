@@ -188,6 +188,7 @@ static int give_up(void)
 static int move_by_dma(uint8_t *data, uint32_t n_bytes, uint32_t addr)
 {
     MDMA_Channel_TypeDef *const ch = MDMA_Channel0;
+    uint32_t primask;
 
     done_ = failed_ = 0;
     ch->CIFCR = CHANNEL_FLAGS;
@@ -201,12 +202,30 @@ static int move_by_dma(uint8_t *data, uint32_t n_bytes, uint32_t addr)
     /* request 22 is OCTOSPI1's FIFO threshold */
     ch->CTBR = (22u << MDMA_CTBR_TSEL_Pos) | (write_ ? MDMA_CTBR_SBUS : MDMA_CTBR_DBUS);
     ch->CCR = MDMA_CCR_CTCIE | MDMA_CCR_TEIE;
+    if (!write_) {
+        /* The channel's request is the FIFO's threshold flag itself, whatever DMAEN says,
+           and in write mode an empty FIFO raises it: a channel enabled then moves at
+           once, which is how a write begins. A read is put in read mode first, where the
+           flag is down until data has come, or the channel would take the read's first
+           bytes from a FIFO that has none. */
+        OCTOSPI1->CR |= OCTOSPI_CR_FMODE_0;     /* indirect read */
+        while (OCTOSPI1->SR & OCTOSPI_SR_FTF) {
+            if (expired()) {
+                return give_up();
+            }
+        }
+    }
     ch->CCR |= MDMA_CCR_EN;
     if (!write_) {
-        OCTOSPI1->CR |= OCTOSPI_CR_FMODE_0;     /* indirect read */
         OCTOSPI1->AR = addr;                    /* rewriting AR starts the transfer */
     }
+    /* A short write is all in the FIFO a few cycles from here, and the channel's handler
+       then sets a bit of this register: the update below must not write an old value over
+       it, or the frame's end never comes. */
+    primask = __get_PRIMASK();
+    __disable_irq();
     OCTOSPI1->CR |= OCTOSPI_CR_DMAEN;
+    __set_PRIMASK(primask);
     while (!done_) {
         if (expired()) {
             return give_up();

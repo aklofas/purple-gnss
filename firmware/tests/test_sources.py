@@ -134,3 +134,36 @@ def test_the_dma_mover_sleeps_through_the_program_s_wait():
     assert set(waits) == {"WORK", "MOVED"} and "#define MOVED 1u" in shell
     # the bare shell installs none
     assert "board_link_wait" not in code(TARGET / "service_bare.c")
+
+
+def test_a_dma_read_is_in_read_mode_before_its_channel_is_enabled():
+    # The channel's request is the FIFO's threshold flag, and in write mode an empty FIFO
+    # raises it: a channel enabled before the switch to read mode takes a read's first
+    # bytes from a FIFO that has none. The order is: read mode, the flag seen down, the
+    # channel, the address that starts the transfer.
+    mover = body(code(TARGET / "ospi.c"), "move_by_dma")
+    order = [mover.index(step) for step in (
+        "OCTOSPI1->CR |= OCTOSPI_CR_FMODE_0;",
+        "while (OCTOSPI1->SR & OCTOSPI_SR_FTF)",
+        "ch->CCR |= MDMA_CCR_EN;",
+        "OCTOSPI1->AR = addr;",
+    )]  # fmt: skip
+    assert order == sorted(order)
+
+
+def test_the_mover_changes_the_control_register_under_a_mask_while_its_handlers_can_run():
+    # The channel's handler sets a bit of the peripheral's control register, and a short
+    # write is done a few cycles after the channel is enabled: from there to the frame's
+    # end the mover reads and writes that register only with interrupts masked, or the
+    # handler's bit is lost and the frame's end never comes.
+    mover = body(code(TARGET / "ospi.c"), "move_by_dma")
+    live = mover[mover.index("ch->CCR |= MDMA_CCR_EN;") : mover.index("while (!done_)")]
+    changes = [m.start() for m in re.finditer(r"OCTOSPI1->CR\s*(\|=|&=|=)", live)]
+    assert changes
+    for at in changes:
+        before, after = live[:at], live[at:]
+        assert before.rfind("__disable_irq();") > before.rfind("__set_PRIMASK("), live[at : at + 40]
+        assert "__set_PRIMASK(" in after
+    # and the handlers themselves do not interrupt each other: one priority for both
+    priorities = re.findall(r"NVIC_SetPriority\((MDMA|OCTOSPI1)_IRQn, (\w+)\)", code(TARGET / "ospi.c"))
+    assert len(priorities) == 2 and len({name for _, name in priorities}) == 1
