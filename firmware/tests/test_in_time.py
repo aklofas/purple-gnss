@@ -262,8 +262,12 @@ def test_a_repeated_pair_is_judged_by_the_repeat():
     assert svc.run() == OK
     assert core.tags(n) == ["P", f"B{K}", f"A{K}", f"C{K}", "S", f"C{K}", f"A{K}", "P"]
     repeat = core.frames[n + 6]
-    assert svc.verdicts == [(K, 1, 1, repeat.end - e)] and repeat.end - e == 500 + 7 * FT
-    assert svc.counts["repeats"] == 1
+    assert repeat.end - e == 500 + 7 * FT and svc.counts["repeats"] == 1
+    # no check has covered the repeat: the next one does, and the handler hears then
+    assert svc.verdicts == []
+    core.clock += 300
+    assert svc.run() == OK
+    assert svc.verdicts == [(K, 1, 1, repeat.end - e)]
     # the check comes a period later: the pair had landed in time or it had not, and the
     # repeat is far too late to show it
     core, svc = serving()
@@ -275,6 +279,51 @@ def test_a_repeated_pair_is_judged_by_the_repeat():
     settle(core, svc)
     assert core.tags(n) == ["P", "S", f"C{K}", f"A{K}"]
     assert svc.verdicts == [(K, 1, 0, core.frames[n + 3].end - e)]
+
+
+@pytest.mark.parametrize(("gap", "in_time"), [(300, 1), (1000, 0)])
+def test_a_repeat_that_is_lost_too_is_judged_by_the_next(gap, in_time):
+    core, svc = serving(check_period=300)
+    e = idle(core, svc)
+    core.land(K)
+    core.regs[R.LINK_STATUS], core.regs[R.LINK_STATUS2] = status_words(rejected=1)
+    core.clock = e + 100
+    assert svc.run() == OK
+    # the repeat did not land either: the pair that lands is the second repeat's
+    core.regs[R.LINK_STATUS], core.regs[R.LINK_STATUS2] = status_words(rejected=2)
+    core.clock += gap
+    n = len(core.frames)
+    assert svc.run() == OK
+    assert core.tags(n) == ["P", "S", f"C{K}", f"A{K}"]
+    second = core.frames[n + 3]
+    assert (second.end - e < allowed(1000)) == bool(in_time)
+    if not in_time:
+        # past the time allowed whatever the next check finds
+        assert svc.verdicts == [(K, 1, 0, second.end - e)]
+        return
+    assert svc.verdicts == []
+    core.clock += 300
+    assert svc.run() == OK
+    assert svc.verdicts == [(K, 1, 1, second.end - e)] and svc.counts["repeats"] == 2
+
+
+def test_a_dump_served_after_a_repeat_keeps_both_verdicts():
+    core, svc = serving(check_period=300)
+    e = idle(core, svc)
+    core.land(K)
+    core.regs[R.LINK_STATUS], core.regs[R.LINK_STATUS2] = status_words(rejected=1)
+    core.clock = e + 500
+    n = len(core.frames)
+    assert svc.run() == OK
+    repeat = core.frames[n + 6]
+    assert svc.verdicts == []
+    # the next dump is served, and the check after it covers the repeat and the new pair
+    core.land(K)
+    n = len(core.frames)
+    assert svc.run() == OK
+    assert core.tags(n)[:5] == ["P", f"B{K}", f"A{K}", f"C{K}", "S"]
+    assert [v[:3] for v in svc.verdicts] == [(K, 1, 1), (K, 2, 1)]
+    assert svc.verdicts[0][3] == repeat.end - e
 
 
 def test_two_commits_under_one_moved_check_are_both_marked():
@@ -425,6 +474,9 @@ def test_a_repeat_on_the_last_tick_is_not_in_time(late, in_time):
     core.clock = e + allowed(1000) + late - 4 * FT
     n = len(core.frames)
     assert svc.run() == OK and core.tags(n)[:3] == ["P", "S", f"C{K}"]
+    if in_time:
+        assert svc.verdicts == []  # until a check has covered the repeat
+        settle(core, svc)
     assert svc.verdicts == [(K, 1, in_time, allowed(1000) + late)]
 
 
@@ -498,4 +550,7 @@ def test_of_a_repeated_slot_only_the_last_commit_can_be_shown():
     n = len(core.frames)
     assert svc.run() == OK
     assert core.tags(n)[:7] == ["P", f"B{K}", f"A{K}", "S", f"C{K}", "S", f"C{K}"]
+    assert [v[:3] for v in svc.verdicts] == [(K, 1, 0), (K, 2, 0)]
+    svc.cfg.check_period = 1  # the check that covers the repeat
+    assert svc.run() == OK
     assert [v[:3] for v in svc.verdicts] == [(K, 1, 0), (K, 2, 0), (K, 3, 1)]

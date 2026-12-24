@@ -194,8 +194,9 @@ void link_service_set_ratio(uint64_t ticks_per_sample_q32);
    rule does not show. The rule can
    mark a commit that was in time, never show one that was not. A verdict is final, and
    the handler hears it, when a check of the link counters has covered the commit: a pair
-   that had to be sent again is judged by the repeat's finish, and a slot with more than
-   one pair under a moved counter is marked.
+   that had to be sent again is judged by the repeat's finish and, while that shows it in
+   time, heard of only when a check has covered the repeat; a slot with more than one pair
+   under a moved counter is marked.
 
    The order. Of the pending slots, one without evidence is served first, then the one
    whose evidence is oldest. A torn dump is read again torn_tries times and then left for
