@@ -1,6 +1,7 @@
 """The pilot stages of the tracker on synthetic L5 and E5a signals: secondary-code sync,
 the coherent four-quadrant loop, the data component's symbols."""
 
+import cmath
 from math import atan2, cos, pi, sin, sqrt
 
 import numpy as np
@@ -10,6 +11,7 @@ from support import assert_tracks_equal
 
 from pyrx import tracking
 from pyrx.acquisition import acquire_signal
+from pyrx.channels import _pilot_holds
 from pyrx.codes import CA_PERIOD
 from pyrx.observables import NEAR_WRAP
 from pyrx.samples import ArraySamples, SampleFile
@@ -673,3 +675,164 @@ def test_secondary_sync_takes_what_track_took():
         )
     assert took[-1] == r.sec_polarity != 0 and not any(took[:-1])
     assert len(took) > 1  # at least one search before it found nothing
+
+
+# A sync on a wrong alignment, on correlator sums given by script. The pilot's secondary
+# code runs from epoch 1472 (epochs counted from zero here, as the result's fields are),
+# while the first search, at epoch 1499, tests the alignment that starts at 1480. The code
+# and itself eight chips on agree in twelve chips of twenty. Where the prompts of the other
+# eight are a tenth of the size, the wrong alignment passes the search's ratio; once the
+# prompts are of one size again its coherent sums cancel to a fifth of their size or less.
+NH20 = L5.secondary(1).astype(float)
+TRUE_ORIGIN, WRONG_ORIGIN = 1472, 1480
+
+
+def _wrong_first(k, unequal=((1400, 1500),)):
+    """The prompt of epoch `k`: the code from TRUE_ORIGIN, at a tenth of its size during the
+    spans of `unequal` where it differs from the code from WRONG_ORIGIN."""
+    chip = NH20[(k - TRUE_ORIGIN) % 20]
+    weak = chip != NH20[(k - WRONG_ORIGIN) % 20] and any(a <= k < b for a, b in unequal)
+    return chip * (0.1 if weak else 1.0)
+
+
+def _scripted_pilot(monkeypatch, prompt, seconds=3.0, duration=None):
+    """An L5 track whose prompt of epoch k is `prompt(k)`: early and late equal, a small
+    noise tap, no data prompt. Nothing is read from the source."""
+
+    class NoSamples:
+        fs = 24e6
+        n_samples = int(24e6 * seconds)
+
+        def read(self, start, n):
+            return None
+
+    calls = [0]
+
+    def scripted(*args):
+        calls[0] += 1
+        return np.array([prompt(calls[0] - 1), 0.5, 0.5, 0.1, 0.0], dtype=np.complex64)
+
+    monkeypatch.setattr(tracking, "correlate", scripted)
+    return track(NoSamples(), 0.0, L5, 1, 0.0, 0.0, 45.0, duration=duration)
+
+
+def _coasted(r):
+    return np.flatnonzero(r.held).tolist()
+
+
+def test_the_wrong_alignment_of_these_cases_passes_the_search_and_then_cancels():
+    agree = NH20 == np.roll(NH20, TRUE_ORIGIN - WRONG_ORIGIN)
+    assert agree.sum() == 12
+    last = np.array([_wrong_first(k) for k in range(1480, 1500)])
+    assert abs(np.dot(last, NH20)) / 20 >= SEC_SYNC_RATIO * np.mean(np.abs(last))
+    equal = np.array([_wrong_first(k) for k in range(1500, 1520)])
+    assert np.dot(equal, NH20) ** 2 < COAST_COHERENCE * 20 * np.sum(equal**2)
+
+
+def test_a_sync_whose_first_ten_sums_all_coast_is_dropped(monkeypatch):
+    r = _scripted_pilot(monkeypatch, _wrong_first)
+    # the wrong sync at epoch 1499 is gone with its tenth coasted sum, at 1699; the search
+    # goes on and takes the code where it is, at the first epoch that ends a period of it
+    assert (r.sec_sync, r.sec_origin, r.sec_polarity) == (1711, 1692, 1)
+    assert (r.sec_origin - TRUE_ORIGIN) % 20 == 0
+    # the ten sums stay marked: their phase was not tracked
+    assert _coasted(r) == [*range(1519, 1700, 20)]
+    # between the drop and the new sync the loop works on single prompts again
+    assert np.isfinite(r.carrier_error[1700:1712]).all()
+    after = np.flatnonzero(np.isfinite(r.carrier_error[1712:])) + 1712
+    assert after.tolist() == [*range(1731, 3000, 20)]
+    # the symbols count from the sync that stands
+    assert r.symbol_epoch == 1712 and len(r.symbols) == (3000 - 1712) // 10
+    assert r.locked and len(r.t) == 3000 and r.phase_lock[[999, 1999, 2999]].tolist() == [1, 1, 1]
+
+
+def test_a_drop_clears_the_coast_state(monkeypatch):
+    # the first sum after the new sync stands 0.02 cycle off. A loop that still remembered
+    # the ten coasted sums would treat it as the first sum after a coast and move the
+    # Doppler by its proportional term alone; it is a first sum, and takes the whole update
+    def prompt(k):
+        return _wrong_first(k) * (cmath.exp(2j * pi * 0.02) if k >= 1712 else 1.0)
+
+    r = _scripted_pilot(monkeypatch, prompt)
+    assert r.sec_sync == 1711 and r.carrier_error[1731] == pytest.approx(0.02, rel=1e-6)
+    assert r.doppler[1730] == 0.0  # nothing has moved the loop until then
+    dt, e = T_PILOT_COH, float(r.carrier_error[1731])
+    whole = 2.4 * W * e + 1.1 * W * W * e * dt + (W**3 * e * dt) * dt
+    assert r.doppler[1731] == pytest.approx(whole, rel=1e-12)
+    assert whole > 1.05 * 2.4 * W * e
+
+
+def test_the_search_does_not_run_on_the_epoch_of_a_drop(monkeypatch):
+    # the epoch that completes the tenth sum of a sync is the one at which that very
+    # alignment ends a period of the code again. Here its last twenty prompts pass the search
+    # once more (their in-phase parts are unequal again) and still coast as a sum (they carry
+    # twice that power on the other axis, where it cancels): the sync is dropped, and not
+    # taken again on the spot
+    def prompt(k):
+        z = _wrong_first(k, unequal=((1400, 1500), (1680, 1700)))
+        if 1680 <= k < 1700:
+            z += 1.1j * NH20[(k - WRONG_ORIGIN) % 20] * (1 if k % 2 else -1)
+        return z
+
+    r = _scripted_pilot(monkeypatch, prompt)
+    assert _coasted(r)[:10] == [*range(1519, 1700, 20)]
+    assert (r.sec_sync, r.sec_origin) == (1711, 1692)
+
+
+def test_a_second_wrong_sync_is_dropped_as_the_first(monkeypatch):
+    # after the drop the same wrong alignment passes the search again, the prompts being
+    # unequal once more (and the true alignment's first window holding a prompt without an
+    # in-phase part): the ten sums are counted afresh from each sync
+    def prompt(k):
+        return 0.0 if k == 1695 else _wrong_first(k, unequal=((1400, 1500), (1700, 1720)))
+
+    r = _scripted_pilot(monkeypatch, prompt)
+    assert _coasted(r) == [*range(1519, 1700, 20), *range(1739, 1920, 20)]
+    assert (r.sec_sync, r.sec_origin, r.sec_polarity) == (1931, 1912, 1)
+
+
+def test_a_weak_correct_sync_is_kept(monkeypatch):
+    # the right alignment, whose sums do not add up for nine sums after the sync (a sign
+    # that turns every epoch) and do from the tenth: nine coasted sums of ten are no drop
+    def prompt(k):
+        chip = NH20[(k - WRONG_ORIGIN) % 20]
+        return chip * (-1 if 1500 <= k < 1680 and k % 2 else 1)
+
+    r = _scripted_pilot(monkeypatch, prompt)
+    assert (r.sec_sync, r.sec_origin, r.sec_polarity) == (1499, 1480, 1)
+    assert _coasted(r) == [*range(1519, 1680, 20)] and np.isfinite(r.carrier_error[1699])
+
+
+def test_an_outage_after_the_tenth_sum_coasts_as_before(monkeypatch):
+    # ten sums taken, then nothing for 0.4 s: every sum of the outage coasts and the sync
+    # stands; only the first ten sums after a sync are counted
+    def prompt(k):
+        return 0.0 if 1700 <= k < 2100 else NH20[(k - WRONG_ORIGIN) % 20]
+
+    r = _scripted_pilot(monkeypatch, prompt)
+    assert (r.sec_sync, r.sec_origin) == (1499, 1480) and r.locked
+    assert _coasted(r) == [*range(1719, 2100, 20)]
+
+
+@pytest.mark.parametrize(
+    ("unequal", "coasted"),
+    [
+        (((1400, 10**9),), []),  # unequal for good: every sum adds up on the wrong alignment
+        (((1400, 1500), (1690, 1790)), [*range(1519, 1680, 20), *range(1799, 3000, 20)]),
+    ],
+)
+def test_a_wrong_sync_with_one_taken_sum_stands(monkeypatch, unequal, coasted):
+    # what the rule leaves: a wrong alignment one of whose first ten sums is taken, here
+    # the tenth, is kept for the track
+    r = _scripted_pilot(monkeypatch, lambda k: _wrong_first(k, unequal))
+    assert (r.sec_sync, r.sec_origin) == (1499, 1480)
+    assert (r.sec_origin - TRUE_ORIGIN) % 20 != 0
+    assert _coasted(r) == coasted and r.locked
+
+
+def test_a_trial_that_ends_within_ten_sums_is_judged_as_before(monkeypatch):
+    # a track that ends seven sums after a wrong sync still reports that sync, and a trial
+    # of that length holds as it did: its one whole window is phase-locked
+    r = _scripted_pilot(monkeypatch, _wrong_first, duration=1.6505)
+    assert len(r.t) == 1650 and (r.sec_sync, r.sec_origin) == (1499, 1480)
+    assert _coasted(r) == [*range(1519, 1650, 20)] and _pilot_holds(r)

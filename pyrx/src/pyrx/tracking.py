@@ -75,6 +75,11 @@ T_PILOT_COH = 0.020  # s, the coherent sum of the pilot's carrier loop once the 
 # their count times their summed power, reaches COAST_COHERENCE: 1 on a clean signal, 1/20 on
 # noise, 0.28 at 25 dB-Hz. Below it the sum carries no signal and the loop coasts.
 COAST_COHERENCE = 0.20
+# A sync on a wrong alignment of the secondary code gives coherent sums that cancel, and the
+# loop would coast on every one of them for the rest of the track. A sync whose first
+# SYNC_CONFIRM_SUMS coherent sums all coast is dropped and the code is searched again. One
+# sum taken among them keeps the sync.
+SYNC_CONFIRM_SUMS = 10
 B_DLL = 0.25  # Hz
 T_FLL_PULLIN = 1.0  # s
 T_DLL = 0.010  # s, non-coherent early/late accumulation
@@ -586,6 +591,7 @@ def track(
     # pilot: the secondary code's sync, then the coherent sum the carrier loop works on
     sec_sync = None
     sec_origin = sec_polarity = 0
+    sync_sums = sync_coasts = 0  # coherent sums since the sync, to SYNC_CONFIRM_SUMS; coasted
     coh_acc = 0j
     coh_pow = 0.0
     coh_n = 0
@@ -625,6 +631,7 @@ def track(
         if n_side:
             sum_side -= (c[4 : 4 + n_side] * prompt.conjugate()).real
         lock_term = prompt  # what this epoch adds to the phase-lock indicator, None for nothing
+        searching = pilot and sec_sync is None  # not on the epoch that drops a sync
 
         # carrier: FLL during pull-in on coherent sums of prompts, Costas PLL after
         if epoch <= pull_in.last:
@@ -650,14 +657,23 @@ def track(
                 out_held[k] = pll.coasting
                 lock_term = coh_acc
                 coh_acc, coh_pow, coh_n = 0j, 0.0, 0
+                if sync_sums < SYNC_CONFIRM_SUMS:
+                    sync_sums += 1
+                    sync_coasts += pll.coasting
+                    if sync_sums == sync_coasts == SYNC_CONFIRM_SUMS:
+                        # dropped: the loop is the one before a sync again, on single
+                        # prompts from the next epoch, and has not coasted. The sums stay
+                        # marked in `held`: their phase was not tracked
+                        sec_sync = None
+                        sec_origin = sec_polarity = 0
+                        pll.coasting = False
 
         # pilot: the secondary code at the current alignment against the last in-phase
         # prompts, accepted while the Costas loop is phase-locked; the chip is removed from
         # the next epoch on (Pocket SDR's C tracker removes it from the epoch of the sync,
         # which is the first of its first coherent sum)
         if (
-            pilot
-            and sec_sync is None
+            searching
             and epoch >= SEC_SEARCH_FROM
             and epoch >= max(len(sec), SEC_SYNC_LOCK_EPOCHS)
             and epoch % spec.epochs == 0  # a secondary chip ends with a code period
@@ -680,6 +696,7 @@ def track(
             )
             if polarity:
                 sec_sync = k
+                sync_sums = sync_coasts = 0
                 sec_origin = k - (len(sec) - 1)
                 sec_polarity = polarity
 
