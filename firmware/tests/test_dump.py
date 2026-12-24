@@ -127,6 +127,16 @@ def test_a_count_passing_2_32_is_the_next_dump():
     assert link.take_dump(1)[0] == SEEN
 
 
+def test_a_gap_across_2_32_counts_the_dumps_lost():
+    # the counts 0xFFFFFFFE and then 1: the two between them, 0xFFFFFFFF and 0, were lost
+    link, fpga, _ = serving()
+    fpga.reply(burst(1, 0xFFFFFFFE)).write().reply(burst(1, 1)).write().reply(burst(1, 2)).write()
+    assert link.take_dump(1)[0] == OK
+    status, d, lost = link.take_dump(1)
+    assert (status, d.count, lost) == (GAP, 1, 2)
+    assert link.take_dump(1)[::2] == (OK, 0)
+
+
 def test_the_first_dump_of_a_slot_is_new_whatever_its_count():
     for count in (1, 0, 5, 0xFFFFFFFF):
         link, fpga, _ = serving()

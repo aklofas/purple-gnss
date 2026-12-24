@@ -40,9 +40,7 @@ def _wrong_first(k: int, unequal=((1400, 1500),)) -> int:
     """The in-phase prompt of the dump of index `k`: the code from TRUE_ORIGIN, at a tenth
     of its size during the spans of `unequal` where it differs from the code from
     WRONG_ORIGIN."""
-    chip = NH20[(k - TRUE_ORIGIN) % 20]
-    weak = chip != NH20[(k - WRONG_ORIGIN) % 20] and any(a <= k < b for a, b in unequal)
-    return chip * (SIZE // 10 if weak else SIZE)
+    return scripted.wrong_alignment(k, NH20, TRUE_ORIGIN, WRONG_ORIGIN, unequal, SIZE)
 
 
 def _dump(k: int, ip: int, qp: int = 0) -> Dump:
