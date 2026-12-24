@@ -359,7 +359,8 @@ lanes, row D with each mover:
   one lane and 74 % on four, about 0.3 ms of the processor for each dump, and commits were
   marked in the first seconds. At the default period the slots' programming does not
   finish: every deadline is past, a request never has room, and the run ends with
-  `SETUP_FAILED` at the third slot, in the bare loop and under the kernel.
+  `SETUP_FAILED` with two to four of the ten slots programmed, in the bare loop and under
+  the kernel, on one lane and on four.
 - **The clock ratio.** The FPGA's oscillator wanders: the ratio measured over one second
   differed from the next second's by up to 423 parts per million, and over ten minutes it
   ranged over 995. The rule's margin for the ratio's error is 2,000 parts per million of
