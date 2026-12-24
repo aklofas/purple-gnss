@@ -657,6 +657,19 @@ def test_a_write_that_timed_out_is_in_doubt_like_one_that_went_out():
         assert svc.finished == [(r, status)]
 
 
+def test_a_request_that_would_pass_the_last_address_is_refused_whole():
+    core, svc = serving()
+    w = svc.write(0xFFC0, list(range(1, 129)), incr=True)
+    r = svc.read(0xFFC0, 65, incr=True)
+    assert run(core, svc) == ["P", "P", "P"]  # no frame of either
+    assert svc.finished == [(w, BAD_ARG), (r, BAD_ARG)]
+    # up to the last address, and past it without counting up
+    a = svc.read(0xFFC0, 64, incr=True)
+    b = svc.read(0xFFFF, 100)
+    assert [t for t in run(core, svc) if t != "P"] == ["RFFC0x64", "RFFFFx64", "RFFFFx36"]
+    assert svc.finished[2:] == [(a, OK), (b, OK)]
+
+
 def test_a_request_of_no_known_kind_is_refused():
     core, svc = serving()
     r = Request(kind=9)
