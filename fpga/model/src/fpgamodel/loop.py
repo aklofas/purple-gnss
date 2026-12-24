@@ -101,6 +101,16 @@ dump in it, over the dumps it saw. More lost dumps than `GAP_LIMIT` end the trac
 word that reached the channel late (`late_commit`) changes nothing in a loop: the next
 result says so, once.
 
+A sync on trial
+---------------
+
+A pilot's secondary sync whose first `SYNC_CONFIRM_SUMS` completed sums all coast is dropped
+with the last of them, as in pyrx: such a sync was taken on a wrong alignment, where the
+sums cancel. The loop is then the one before a sync again: single prompts from the next
+dump, no coast state, the search running again from the next dump on the ring as it stands.
+The lock window under way goes on. The data symbols given since that sync are void, and the
+result's EV_SYNC_DROPPED tells a reader so. A sum lost to a gap is not one of the count.
+
 What an update returns
 ----------------------
 
@@ -125,6 +135,7 @@ from pyrx.tracking import (
     PILOT_PULL_IN,
     SEC_SEARCH_FROM,
     SEC_SYNC_LOCK_EPOCHS,
+    SYNC_CONFIRM_SUMS,
     T_CN0,
     T_DLL,
     T_PILOT_COH,
@@ -299,6 +310,7 @@ class Tracker:
         self._close = N_CN0
         self._bad_windows = 0
         self._lock = (0.0, False)  # the last window's lock value and whether it has one
+        self._no_power = 0  # the lock windows in a row that had none
         _check_start(fs, f_if, self.doppler, self.cn0)
         self._code_hi = self.steps()[1] >> 32  # the part of the code word a channel keeps
 
@@ -349,6 +361,7 @@ class Tracker:
             cn0=self.cn0,
             phase_lock=self._lock[0],
             lock_valid=self._lock[1],
+            no_power=self._no_power,
         )
         return self.result
 
@@ -420,6 +433,7 @@ class Tracker:
             self.cn0 = _cn0_from_moments(self.cn0, self._m2 / n, self._m4 / n)
             # the phase-lock indicator as pyrx sums it, in the same order, and its loss rule
             value, valid = self._lock = lock_value(self._sum_d, self._m2)
+            self._no_power = 0 if valid else self._no_power + 1
             self.phase_lock = value if valid else nan
             events |= EV_WINDOW
             # the carrier spins by design in the window that holds the pull-in: the first
@@ -566,7 +580,8 @@ class PilotTracker:
       Costas loop with its hold on single prompts until the secondary code is found; from
       the epoch after the sync the prompt goes into the hold's power window and, its
       secondary chip removed, into a coherent sum of 20 ms, and the epoch that completes a
-      sum updates the carrier loop (`coasting` says the loop did not take the last sum);
+      sum updates the carrier loop (`coasting` says the loop did not take the last sum). A
+      sync whose first `SYNC_CONFIRM_SUMS` sums all coast is dropped;
     - the search for the secondary code, while there is none, at every epoch from
       `SEC_SEARCH_FROM` on: pyrx's test of the code against the last in-phase prompts, with
       the phase lock of the last `SEC_SYNC_LOCK_EPOCHS`. The loop keeps those prompts in a
@@ -635,6 +650,8 @@ class PilotTracker:
         self._coh_i = self._coh_q = 0
         self._coh_pow = 0.0
         self._coh_from, self._in_sum = 0, False
+        # the sums completed since the sync, to SYNC_CONFIRM_SUMS, and those of them coasted
+        self._sync_sums = self._sync_coasts = 0
         self._symbol, self._in_symbol = 0.0, False  # the data symbol in progress
         self._sum_e = self._sum_l = 0.0
         # over the C/N0 window: the prompt's power and its square, the dumps counted, I^2 - Q^2
@@ -646,6 +663,7 @@ class PilotTracker:
         self._close = N_CN0
         self._window_void = False
         self._bad_windows = 0
+        self._no_power = 0  # the lock windows in a row that had no lock value
         self._epoch_chips = spec.code_length // spec.epochs
         self._lock = (0.0, False)  # the last window's lock value and whether it has one
         if seed is not None:
@@ -659,6 +677,7 @@ class PilotTracker:
         self.rate_offset = seed.rate_offset
         self.coasting = seed.carrier.coasting
         self._synced = True
+        self._sync_sums = SYNC_CONFIRM_SUMS  # the seed's sync has stood
         self._sec_origin = int(seed.sec_origin)
         self._sec_polarity = int(seed.sec_polarity)
         self._pll = replace(seed.carrier)  # the seed stays as it is
@@ -723,6 +742,7 @@ class PilotTracker:
             cn0=self.cn0,
             phase_lock=self._lock[0],
             lock_valid=self._lock[1],
+            no_power=self._no_power,
             symbol=symbol,
         )
         return self.result
@@ -789,6 +809,18 @@ class PilotTracker:
             self.doppler += increment
         else:
             fade_window(self._pll, power, whole)
+            # the data symbol this epoch is part of, on the grid of the secondary code
+            at = (k - self._sec_origin) % self.spec.symbol_epochs
+            if at == 0:
+                self._symbol, self._in_symbol = 0.0, True
+            if self._in_symbol:
+                chip = int(self._data_sec[(k - self._sec_origin) % self._n_data_sec])
+                self._symbol += symbol_term(
+                    self.spec, float(_sum(dump.ipd)), float(_sum(dump.qpd)), chip * self._sec_polarity
+                )
+                if at == self.spec.symbol_epochs - 1:
+                    events |= EV_SYMBOL
+                    symbol, self._in_symbol = self._symbol, False
             # the 20 ms sum this epoch is part of, on the grid counted from the sync
             at = (k - self._coh_from) % N_COH
             if at == 0:
@@ -810,24 +842,24 @@ class PilotTracker:
                 self._sum_d += float(self._coh_i * self._coh_i - self._coh_q * self._coh_q)
                 self._sum_ps += total
                 self._in_sum = False
-            # the data symbol this epoch is part of, on the grid of the secondary code
-            at = (k - self._sec_origin) % self.spec.symbol_epochs
-            if at == 0:
-                self._symbol, self._in_symbol = 0.0, True
-            if self._in_symbol:
-                chip = int(self._data_sec[(k - self._sec_origin) % self._n_data_sec])
-                self._symbol += symbol_term(
-                    self.spec, float(_sum(dump.ipd)), float(_sum(dump.qpd)), chip * self._sec_polarity
-                )
-                if at == self.spec.symbol_epochs - 1:
-                    events |= EV_SYMBOL
-                    symbol, self._in_symbol = self._symbol, False
+                if self._sync_sums < SYNC_CONFIRM_SUMS:
+                    self._sync_sums += 1
+                    self._sync_coasts += 1 if self.coasting else 0
+                    if self._sync_sums == self._sync_coasts == SYNC_CONFIRM_SUMS:
+                        # every sum since the sync coasted: it is dropped. The loop is the
+                        # one before a sync again, on single prompts from the next dump,
+                        # and has not coasted. No symbol is under way: a sum of the sync's
+                        # grid ends where a symbol ends
+                        self._synced = False
+                        self._sec_origin = self._sec_polarity = 0
+                        self._pll.coasting = self.coasting = False
+                        events |= EV_SYNC_DROPPED
         if single:  # before the sync the lock value is formed from the prompts
             self._sum_d += float(ip * ip - qp * qp)
             self._sum_ps += power
 
         # the secondary code against the prompts up to this one; the chip is removed from
-        # the next epoch on
+        # the next epoch on. Not on the dump that drops a sync: `single` is of its start
         self._ring_i[self._ring_at] = ip
         self._ring_q[self._ring_at] = qp
         self._ring_at = (self._ring_at + 1) % self._n_ring
@@ -840,6 +872,7 @@ class PilotTracker:
                 self._sec_origin = k - (self._n_sec - 1)
                 self._sec_polarity = polarity
                 self._coh_from = k + 1
+                self._sync_sums = self._sync_coasts = 0
                 events |= EV_SYNC
 
         self._sum_e += sqrt(sum_power(_sum(dump.ie), _sum(dump.qe)))
@@ -861,6 +894,7 @@ class PilotTracker:
                 n = self._n_window
                 self.cn0 = _cn0_from_moments(self.cn0, self._m2 / n, self._m4 / n)
                 value, valid = self._lock = lock_value(self._sum_d, self._sum_ps)
+                self._no_power = 0 if valid else self._no_power + 1
                 self.phase_lock = value if valid else nan
                 events |= EV_WINDOW
                 # the carrier spins by design in the window that holds the pull-in
