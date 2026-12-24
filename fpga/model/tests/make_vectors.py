@@ -298,12 +298,12 @@ def _():
 
 @vector("l1-zeros")
 def _():
-    return _l1(_plain([Dump(count, 0, 0, 0, 0, 0, 0, 0) for count in range(1, 2001)]))
+    return _l1(_plain([Dump(count, 0, 0, 0, 0, 0, 0, 0) for count in range(1, 3001)]))
 
 
 @vector("l5-zeros")
 def _():
-    return Vector("L5", 18, _plain([Dump(count, 0, 0, 0, 0, 0, 0, 0) for count in range(1, 1011)]))
+    return Vector("L5", 18, _plain([Dump(count, 0, 0, 0, 0, 0, 0, 0) for count in range(1, 3001)]))
 
 
 # sums at the channel's limit on every tap, and a pilot's 20 ms sums of them (its prompt in
