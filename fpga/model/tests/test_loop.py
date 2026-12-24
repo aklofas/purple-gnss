@@ -19,6 +19,7 @@ from pyrx.tracking import (
     track_l1ca,
 )
 
+from fpgamodel import stream
 from fpgamodel.channel import Channel, Dump, nco_step
 from fpgamodel.compare import start_phase
 from fpgamodel.loop import Epoch, StepResult, Tracker, compare_with_pyrx, track_model
@@ -498,6 +499,27 @@ def test_comparison_with_pyrx_needs_a_window_for_every_dump():
             with pytest.raises(ValueError, match="follow"):
                 compare_with_pyrx(broken, ref, FS, t_from)
     assert compare_with_pyrx(missing, ref, FS, t_from=0.012)[0] == 0.0  # after the gap
+
+
+def test_comparison_with_pyrx_takes_a_stream_s_records():
+    # the records of a stream hold what an Epoch holds: the sample count, the Doppler and
+    # the code phase as its two fields
+    rng = np.random.default_rng(5)
+    t = np.arange(50) * CA_PERIOD
+    ref = SimpleNamespace(t=t, code_offset=np.zeros(50), doppler=rng.normal(0, 1, 50))
+    per_window = round(CA_PERIOD * FS)
+    records = np.zeros(49, dtype=stream.RECORD_V2)
+    records["sample"] = np.arange(1, 50) * per_window
+    records["doppler"] = rng.normal(0, 1, 49)
+    records["chip_q"] = rng.integers(0, 4, 49)
+    records["code_frac"] = rng.integers(0, 2**32, 49)
+    history = [
+        Epoch(int(r["sample"]), float(r["doppler"]), int(r["chip_q"]) + int(r["code_frac"]) / 2**32)
+        for r in records
+    ]
+    for t_from in (0.0, 0.020):
+        got = compare_with_pyrx(records, ref, FS, t_from)
+        assert got == compare_with_pyrx(history, ref, FS, t_from) and got[0] > 0.5 and got[1] > 0.1
 
 
 def test_track_model_does_not_depend_on_block_size():

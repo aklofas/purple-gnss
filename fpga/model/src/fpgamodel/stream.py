@@ -28,10 +28,12 @@ too.
 
 import zlib
 from dataclasses import dataclass
+from operator import attrgetter
 from pathlib import Path
 
 import numpy as np
 
+from fpgamodel.channel import Dump
 from fpgamodel.loop import StepResult
 
 MAGIC = b"PGLS"
@@ -116,6 +118,9 @@ _PLAIN = (
 )  # fmt: skip
 _FLAGS = ("phase_valid", "fading", "coasting", "lock_valid")
 _REALS = ("doppler", "rate_offset", "phase_error", "cn0", "phase_lock", "symbol")
+_TOLD = ("count", "sample", "chip_q", "code_frac", "sums", "lost", "late", "pad")
+# the fields of a version 2 record that are the loop's, in the record's order
+_LOOP = tuple(name for name in RECORD_V2.names if name not in _TOLD)
 
 
 @dataclass(frozen=True)
@@ -167,6 +172,46 @@ def result_of(record) -> StepResult:
     fields.update({name: bool(record[name]) for name in _FLAGS})
     fields.update({name: float(record[name]) for name in _REALS})
     return StepResult(code_step=join_code(record["code_lo"], record["code_hi"]), **fields)
+
+
+def replay(tracker, records: np.ndarray) -> np.ndarray:
+    """Feed a loop the sums of a version 2 stream's records, telling it of the dumps lost
+    before each and of the late commits as the records do: the records with the loop's
+    fields from each update's result."""
+    if records.dtype != RECORD_V2:
+        raise ValueError("only version 2 records hold what a loop was told and gave")
+    got = records.copy()
+    fields = attrgetter(*_PLAIN, "code_step")
+    rows = []
+    told = zip(*(records[name].tolist() for name in ("count", "sample", "sums", "lost", "late")))
+    for count, sample, sums, lost, late in told:
+        if late:
+            tracker.late_commit()
+        ie, qe, ip, qp, il, ql, ipd, qpd = sums
+        rows.append(fields(tracker.update(Dump(count, ie, qe, ip, qp, il, ql, sample, ipd, qpd), lost)))
+    if rows:
+        *plain, code = zip(*rows)
+        for name, column in zip(_PLAIN, plain):
+            got[name] = column
+        got["code_lo"], got["code_hi"] = split_code(np.array(code, dtype=np.uint64))
+    return got
+
+
+def first_difference(got: np.ndarray, want: np.ndarray) -> tuple[int, str] | None:
+    """(The index of the first record of `got` that differs from `want`'s in a field of the
+    loop's, that field's name: the first in the record's order); None when none differs.
+    Every field is compared as bits, a double too: no result holds a nan, and a zero of
+    the other sign is another value."""
+    if len(got) != len(want):
+        raise ValueError(f"{len(got)} records against {len(want)}: as many are compared")
+    first = None
+    for name in _LOOP:
+        a, b = np.ascontiguousarray(got[name]), np.ascontiguousarray(want[name])
+        unsigned = f"<u{a.dtype.itemsize}"
+        differs = np.flatnonzero(a.view(unsigned) != b.view(unsigned))
+        if len(differs) and (first is None or differs[0] < first[0]):
+            first = (int(differs[0]), name)
+    return first
 
 
 def write(path, header: Header, records: np.ndarray) -> None:

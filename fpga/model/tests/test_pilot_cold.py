@@ -6,9 +6,9 @@ from math import inf, nan, pi
 
 import baseline
 import freeze_set
-import freeze_streams
 import numpy as np
 import pytest
+import record_streams
 import scripted
 from conftest import capture_file
 from freeze_set import BAND
@@ -16,7 +16,7 @@ from pyrx.samples import SampleFile
 from pyrx.signalspec import SIGNALS
 from pyrx.tracking import PILOT_PULL_IN, SEC_SEARCH_FROM, CarrierLoop, PullIn
 
-from fpgamodel.channel import Dump, start_phase
+from fpgamodel.channel import Dump
 from fpgamodel.loop import (
     ENDED_LOCK,
     ENDED_NO,
@@ -277,20 +277,13 @@ def from_the_acquisition(captures, name: str, seconds: float) -> list:
     """The results of a pilot's loop on the first `seconds` of its set's recording, through
     the model channel, started from the set's acquisition as the L1 loops are: the channel
     in mid-period at the first sample, the partial first dump skipped."""
-    set_name, signal, prn = freeze_set.parse(name)
-    spec = SIGNALS[signal]
+    set_name, signal, _ = freeze_set.parse(name)
     rec = freeze_set.source(set_name, BAND[signal])
     acq = baseline.read(capture_file(captures, f"{FROZEN}/acq/{set_name}.acq"))
-    code_offset, doppler, cn0 = freeze_set.seed(acq, signal, prn)
     samples = SampleFile(capture_file(captures, rec.name), FS, rec.iq)
     codes = to_iq_sign(samples.read(freeze_set.first_sample(set_name), round(seconds * FS)))
-    chip_rate = spec.chip_rate * (1 + doppler / spec.carrier)
-    chip_q, frac = start_phase(code_offset, chip_rate, spec.code_length)
-    ch = freeze_streams.channel(signal, prn, rec.iq)
-    tracker = _Results(PilotTracker(spec, prn, FS, rec.f_if, doppler, cn0, skip_first=True))
-    ch.set_steps(*tracker.steps())
-    ch.set_phase(0, frac, chip_q)
-    ch.enabled = True
+    ch, tracker = record_streams.started(name, acq)
+    tracker = _Results(tracker)
     track_model(ch, tracker, codes)
     return tracker.results
 
