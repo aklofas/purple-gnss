@@ -21,6 +21,7 @@ from fpgamodel.loop import (
     ENDED_NO,
     EV_COAST,
     EV_SUM,
+    EV_SYMBOL,
     EV_WINDOW,
     PilotSeed,
     PilotTracker,
@@ -33,6 +34,7 @@ from fpgamodel.quantize import code_bits
 FS, F_IF = 24e6, 6.0e6
 PRN = 18
 SEC = L5.secondary(PRN)
+OTHER = ~EV_SYMBOL  # every event but a data symbol's end, which a pilot gives every 10 ms
 K0 = 4000  # a pilot seed's epoch: a 1 s window and, with the origin at 0, a 20 ms sum start
 
 
@@ -50,7 +52,7 @@ def _pilot(cn0=40.0, doppler=100.0, fs=FS):
         carrier=CarrierLoop(fade_ref=1e6), coh_acc=0j, coh_pow=0.0, coh_n=0,
         sum_e=0.0, sum_l=0.0, rate_offset=0.0,
     )  # fmt: skip
-    return PilotTracker(L5, PRN, fs, 0.0, seed)
+    return PilotTracker(L5, PRN, fs, 0.0, seed=seed)
 
 
 def _pilot_dump(tr, size=1000, phase=0.0):
@@ -125,9 +127,9 @@ def test_the_phase_error_is_valid_only_for_a_taken_update():
     for n in range(40):
         r = pilot.update(_pilot_dump(pilot, phase=2.0))
         if (n + 1) % 20:
-            assert not r.phase_valid and r.phase_error == 0.0 and r.events == 0
+            assert not r.phase_valid and r.phase_error == 0.0 and r.events & OTHER == 0
         else:  # the dump that completes a sum: the four-quadrant phase of the sum
-            assert r.events == EV_SUM and r.phase_valid
+            assert r.events & OTHER == EV_SUM and r.phase_valid
             assert r.phase_error == pytest.approx(2.0 / (2.0 * pi), abs=1e-3)
             i, q = 20 * round(1000 * cos(2.0)), 20 * round(1000 * sin(2.0))
             assert r.phase_error == atan2(q, i) / (2.0 * pi)
@@ -141,7 +143,7 @@ def test_a_coast_is_an_event_and_coasting_a_level():
         cancels = 60 <= n < 100
         size = -1000 if cancels and n % 2 else 1000
         r = pilot.update(_pilot_dump(pilot, size))
-        events.append(r.events)
+        events.append(r.events & OTHER)
         levels.append(r.coasting)
         valid.append(r.phase_valid)
         assert r.coasting == pilot.coasting
@@ -179,7 +181,8 @@ def test_a_code_word_off_its_high_part_ends_the_track():
     assert pilot.steps()[1] >> 32 == 1
     results = [pilot.update(_pilot_dump(pilot, phase=-0.4 * pi)) for _ in range(25)]
     assert [r.ended for r in results] == [ENDED_NO] * 19 + [ENDED_CODE_HIGH] * 6
-    assert results[19].events == EV_SUM and results[19].doppler < 0.0 < results[18].doppler
+    assert results[19].events & OTHER == EV_SUM
+    assert results[19].doppler < 0.0 < results[18].doppler
     assert results[19].code_step >> 32 == 0 and results[20].events == 0
 
 
@@ -300,7 +303,8 @@ def test_a_result_goes_through_a_record_unchanged():
         symbol=-1e300,
     )  # fmt: skip
     results.append(extremes)
-    assert {r.events for r in results} >= {0, EV_WINDOW, EV_SUM, EV_SUM | EV_COAST}
+    assert {r.events & OTHER for r in results} >= {0, EV_WINDOW, EV_SUM, EV_SUM | EV_COAST}
+    assert any(r.events & EV_SYMBOL for r in results)
     records = np.zeros(len(results), dtype=stream.RECORD_V2)
     for n, r in enumerate(results):
         records[n] = stream.result_record(r)

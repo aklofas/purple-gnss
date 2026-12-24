@@ -107,7 +107,7 @@ def replay_seeded(header: stream.Header, records: np.ndarray, ref) -> tuple[int 
     seed = freeze_streams.seeded_start(ref, header.signal, header.prn, header.f_if)[0]
     assert (seed.doppler, seed.cn0) == (header.doppler0, header.cn0_0)
     spec = SIGNALS[header.signal]
-    tracker = PilotTracker(spec, header.prn, header.fs, header.f_if, seed, header.skip_first)
+    tracker = PilotTracker(spec, header.prn, header.fs, header.f_if, skip_first=header.skip_first, seed=seed)
     return compare(_replay(tracker, records), records)
 
 

@@ -1,0 +1,53 @@
+"""Dump sequences made by hand, for tests of the loops that need no recording: every sum is
+an integer, as a channel's is, and every sequence says what its loop should make of it."""
+
+from math import cos, sin
+
+from fpgamodel.channel import Dump
+
+
+def tone(n, size=1000, turn=0.0, phase=0.0, first=1, early=0, late=0):
+    """`n` dumps counted from `first` whose prompt has the magnitude `size` and the phase
+    `phase` radians at the dump counted 0, turning `turn` radians a dump; `early` and `late`
+    are in-phase sums of those sizes."""
+    dumps = []
+    for count in range(first, first + n):
+        angle = phase + turn * count
+        dumps.append(Dump(count, early, 0, round(size * cos(angle)), round(size * sin(angle)), late, 0, 0))
+    return dumps
+
+
+def with_secondary(dumps, code, origin, polarity=1):
+    """The dumps with a secondary code on their prompts: each is turned by the chip of its
+    epoch (a dump's count less one, as the loops index epochs), of the code that starts at
+    the epoch `origin`, times `polarity`."""
+    out = []
+    for d in dumps:
+        chip = int(code[(d.epoch - 1 - origin) % len(code)]) * polarity
+        out.append(Dump(d.epoch, d.ie, d.qe, chip * d.ip, chip * d.qp, d.il, d.ql, d.sample, d.ipd, d.qpd))
+    return out
+
+
+def with_data(dumps, code, origin, polarity, symbols, epochs, axis, size=500):
+    """The dumps with a data component: symbol n (0 or 1) lasts `epochs` epochs from the
+    epoch `origin + n * epochs`, a symbol 0 standing at `axis` (+1j or -1j) times `size`;
+    each epoch carries the chip of `code` from `origin`, times `polarity`. Epochs before
+    `origin` or past the symbols have no data sum."""
+    out = []
+    for d in dumps:
+        n = (d.epoch - 1 - origin) // epochs
+        if not 0 <= n < len(symbols):
+            out.append(d)
+            continue
+        chip = int(code[(d.epoch - 1 - origin) % len(code)]) * polarity
+        value = size * chip * (1 - 2 * symbols[n])
+        qpd = value * round(axis.imag)
+        out.append(Dump(d.epoch, d.ie, d.qe, d.ip, d.qp, d.il, d.ql, d.sample, 0, qpd))
+    return out
+
+
+def gap(dumps, at, lost):
+    """The dumps without the `lost` ones from index `at` on, as (dump, dumps lost before it)
+    pairs: what a loop is given when the service missed them."""
+    kept = dumps[:at] + dumps[at + lost :]
+    return [(d, lost if n == at else 0) for n, d in enumerate(kept)]

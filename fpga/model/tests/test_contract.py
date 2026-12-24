@@ -31,7 +31,7 @@ def test_the_pinned_words():
     assert nco_step(f + 0.1, FS_BOARD) == 3_603_746_008
     # a pilot's code word with 1 Hz of Doppler and an eighth of a chip a second from the
     # DLL: in binary32 the factor is 1 and the offset is lost in the rate
-    tracker = PilotTracker(L5, 1, FS_BOARD, 0.0, _seed(doppler=1.0, rate_offset=0.125))
+    tracker = PilotTracker(L5, 1, FS_BOARD, 0.0, seed=_seed(doppler=1.0, rate_offset=0.125))
     assert tracker.steps()[1] == 4_576_824_585
     assert np.float32(1.0) + np.float32(1.0 / L5.carrier) == np.float32(1.0)
     assert np.float32(L5.chip_rate) + np.float32(0.125) == np.float32(L5.chip_rate)
@@ -105,7 +105,7 @@ def test_powers_are_exact_at_the_largest_sum():
     assert loop.sum_power(i, q) == float(i * i + q * q) == 1.1255883233609685e17
     assert float(i) * float(i) + float(q) * float(q) == 1.1255883233609683e17
     # and through the pilot loop: fifty sums of prompts at the largest size
-    pilot = PilotTracker(L5, 1, FS, 0.0, _seed())
+    pilot = PilotTracker(L5, 1, FS, 0.0, seed=_seed())
     sec = L5.secondary(1)
     for k in range(4000, 5000):
         s = BIG * int(sec[k % 20])
@@ -123,8 +123,8 @@ BUILTINS = {"round", "abs", "max", "float", "int", "ValueError"}
 BUILTINS |= {"isinstance"}
 # a result is a record: one is filled, or copied with a field changed
 BUILTINS |= {"StepResult", "replace"}
-# the seeded pilot loop keeps every data prompt as it comes, for the tests that read them
-COLLECTS = {"complex", "append"}
+# the search for a secondary code walks the ring of the last prompts
+BUILTINS |= {"range"}
 CLASSES = (Tracker, PilotTracker, PullIn, CarrierLoop)
 
 
@@ -196,9 +196,12 @@ def test_no_library_call_but_the_contract_s():
         "Tracker.steps", "Tracker.chip_rate", "nco_step", "code_step", "PullIn.step",
         "fll_update", "costas_update", "fade_window", "dll_update", "lock_value", "window_bad",
     } <= set(path)  # fmt: skip
-    path, wrong = _update_path(PilotTracker.update, COLLECTS)
+    path, wrong = _update_path(PilotTracker.update)
     assert wrong == []
-    assert {"coherent_update", "fade_window", "dll_update", "sum_power", "nco_step"} <= set(path)
+    assert {
+        "PullIn.step", "costas_update", "coherent_update", "fade_window", "dll_update",
+        "sum_power", "nco_step", "PilotTracker._search", "secondary_sync", "symbol_term",
+    } <= set(path)  # fmt: skip
     # none of them is the offline tracker's wrapper of a complex sum
     assert not any(name.startswith("CarrierLoop.") for name in path)
 
@@ -254,6 +257,20 @@ def test_the_state_does_not_grow():
     assert sizes[1500] == sizes[5000]
     held = [v for v in vars(tracker).values() if isinstance(v, (list, dict, set, np.ndarray))]
     assert held == []  # a second's powers are two running sums
+    # a pilot loop from its first dump, through the sync, with the data component's sums
+    code = L5.secondary(1)
+    pilot = PilotTracker(L5, 1, FS, 0.0, 0.0)
+    for k in range(5000):
+        chip = int(code[k % 20])
+        noise = (int(x) for x in rng.integers(-30, 30, 8))
+        ie, qe, ip, qp, il, ql, ipd, qpd = noise
+        pilot.update(Dump(k + 1, ie, qe, 3000 * chip + ip, qp, il, ql, 0, ipd, 500 * chip + qpd))
+        if k + 1 in (1, 5000):
+            sizes[-k] = _size(pilot)
+    assert pilot.result.sync_polarity == 1 and not pilot.result.ended
+    assert sizes[0] == sizes[-4999]
+    held = {n: len(v) for n, v in vars(pilot).items() if isinstance(v, (list, dict, set))}
+    assert held == {"_ring_i": 100, "_ring_q": 100}  # the last prompts, no history
 
 
 def _turning(k: int, turn: float, size: float = 1000.0):
