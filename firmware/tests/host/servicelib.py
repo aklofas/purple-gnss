@@ -233,7 +233,7 @@ class Service:
         return addressof(r)
 
     def _done(self, _ctx, r, status):
-        self.finished.append((self._taken.pop(r), status))
+        self.finished.append((self._taken[r], status))  # kept: a second report must show
 
     # ---- requests, as a requester fills them ----
 

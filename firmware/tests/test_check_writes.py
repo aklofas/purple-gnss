@@ -320,3 +320,81 @@ def test_without_the_session_nothing_is_checked():
     assert link.lib.link_commit(2, 10, 20) == OK
     fpga.silent = True
     assert link.check_writes() == (BAD_CLOSE, FILL, FILL)
+
+
+def test_the_first_and_the_last_slot_are_repeated_like_any_other():
+    fpga = Registers()
+    fpga.regs[R.N_CHANNELS] = 32
+    link = Link(fpga)
+    link.serve()
+    take(link, 0, 5)
+    take(link, 31, 6)
+    assert link.lib.link_commit(0, 10, 20) == OK
+    assert link.lib.link_commit(31, 30, 40) == OK
+    move(fpga, lost=1)
+    start = len(link.frames)
+    assert link.check_writes() == (MOVED, 1 | 1 << 31, 0)
+    assert sent(link, start) == [*COUNTER_READS, pair(0, 10, 20), pair(31, 30, 40), ack(0, 5), ack(31, 6)]
+
+
+def test_a_check_that_found_nothing_covers_the_first_slot_too():
+    link, fpga = serving()
+    take(link, 0, 5)
+    assert link.lib.link_commit(0, 10, 20) == OK
+    assert link.check_writes() == (OK, 0, 0)
+    move(fpga, lost=1)
+    start = len(link.frames)
+    assert link.check_writes() == (MOVED, 0, 0)
+    assert sent(link, start) == COUNTER_READS
+
+
+def test_a_repeat_is_one_commit_for_the_next_check():
+    link, fpga = serving()
+    take(link, 2, 5)
+    assert link.lib.link_commit(2, 10, 20) == OK
+    assert link.lib.link_commit(2, 11, 21) == OK
+    move(fpga, lost=1)
+    assert link.check_writes() == (MOVED, 1 << 2, 1 << 2)
+    # the repeat went out once since: lost again, it is repeated and nothing is unknown
+    move(fpga, lost=2)
+    start = len(link.frames)
+    assert link.check_writes() == (MOVED, 1 << 2, 0)
+    assert sent(link, start) == [*COUNTER_READS, pair(2, 11, 21), ack(2, 5)]
+
+
+def test_an_acknowledgment_that_did_not_go_out_again_is_owed():
+    link, fpga = serving()
+    take(link, 2, 5)
+    move(fpga, lost=1)
+    start = len(link.frames)
+    fpga.faults = {start + 2: Step("hang")}  # the two counter words, then the acknowledgment
+    assert link.check_writes() == (MOVED, 0, 0)
+    # the reading was not taken as the new baseline: the same counters send it again
+    start = len(link.frames)
+    assert link.check_writes() == (MOVED, 0, 0)
+    assert sent(link, start) == [*COUNTER_READS, ack(2, 5)]
+    assert not link.frames[-1].incr  # one word: no incrementing address is asked for
+    start = len(link.frames)
+    assert link.check_writes() == (OK, 0, 0)
+    assert sent(link, start) == COUNTER_READS
+
+
+def test_a_new_session_forgets_a_finding_nobody_was_told():
+    fpga = Registers()
+    link = Link(fpga, uncovered_max=1)
+    link.serve()
+    take(link, 0, 5)
+    assert link.lib.link_commit(0, 10, 20) == OK
+    move(fpga, lost=1)
+    start = len(link.frames)
+    assert link.lib.link_commit(0, 11, 21) == OK  # its check finds the counters moved
+    assert sent(link, start)[:2] == COUNTER_READS
+    link.serve()
+    start = len(link.frames)
+    assert link.check_writes() == (OK, 0, 0)
+    assert sent(link, start) == COUNTER_READS
+    # nor is the old session's commit to the first slot sent in the new one
+    move(fpga, lost=1)
+    start = len(link.frames)
+    assert link.check_writes() == (MOVED, 0, 0)
+    assert sent(link, start) == COUNTER_READS

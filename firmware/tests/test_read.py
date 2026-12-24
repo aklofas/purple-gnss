@@ -107,3 +107,11 @@ def test_the_failure_count_covers_every_read_frame():
 
 def test_the_layer_has_no_read_that_returns_a_bare_value():
     assert "link_read1" not in (FIRMWARE / "link" / "fpga_link.h").read_text()
+
+
+def test_the_budget_is_used_up_at_its_last_tick():
+    # four tries of 1020 ticks: a frame that came back at tick 4080 was the last
+    link = Link(Script().no_answer(duration=4080).reply([R.ID_VALUE]))
+    assert link.read(R.ID, 1)[0] == BAD_CLOSE and len(link.frames) == 1
+    link = Link(Script().no_answer(duration=4079).reply([R.ID_VALUE]))
+    assert link.read(R.ID, 1) == (OK, [R.ID_VALUE]) and len(link.frames) == 2

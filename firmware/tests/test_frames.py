@@ -10,7 +10,7 @@ from conftest import FIRMWARE
 import linklib
 from fpgamodel import frame
 from fpgamodel import regmap as R
-from linklib import BAD_CLOSE, BAD_CRC, BUSY, OK, TIMEOUT, Link, Script
+from linklib import BAD_CLOSE, BAD_CRC, BUSY, OK, TIMEOUT, Config, Link, Script
 
 
 def long_words(n: int) -> list[int]:
@@ -194,3 +194,11 @@ def test_the_wire_reports_a_frame_the_script_did_not_expect():
     link.diag_read_frame(R.ID, 1)
     with pytest.raises(AssertionError, match="beyond the script"):
         link.script.done()
+
+
+def test_the_default_limits():
+    config = Config.in_dll(linklib.load(), "LINK_CONFIG_DEFAULT")
+    assert {name: getattr(config, name) for name, _ in Config._fields_} == {
+        "read_tries": 4, "frame_base_us": 1000, "frame_word_us": 20, "unanswered_limit": 8,
+        "open_timeout_ms": 2000, "torn_tries": 3, "set_tries": 3, "uncovered_max": 4,
+    }  # fmt: skip

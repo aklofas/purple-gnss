@@ -234,3 +234,22 @@ def test_without_the_session_nothing_is_read():
     assert link.open()[0] == OK
     n = len(link.frames)
     assert link.read_set(MASK)[0] == SESSION_OVER and len(link.frames) == n
+
+
+def test_an_image_of_31_slots_has_no_slot_31():
+    link, fpga, _ = serving()
+    fpga.regs[R.N_CHANNELS] = 31
+    link.serve()
+    start = len(link.frames)
+    assert link.read_set(1 << 31)[0] == BAD_ARG and len(link.frames) == start
+
+
+def test_a_refused_job_stays_refused():
+    link = Link(Registers())
+    out = link.meas_array()
+    job = SetJob()
+    link.lib.link_set_begin(byref(job), MASK, out)
+    assert link.lib.link_set_step(byref(job)) == SESSION_OVER
+    link.serve()  # a session opens: the job was refused before it
+    start = len(link.frames)
+    assert link.lib.link_set_step(byref(job)) == SESSION_OVER and len(link.frames) == start
