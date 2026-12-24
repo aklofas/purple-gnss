@@ -129,7 +129,9 @@ def header() -> str:
             f"        .sec = {codes['sec']}, .data_sec = {codes['data_sec']},\n"
             f"    }},\n"
         )
+    longest = max(len(SIGNALS[name].secondary(1)) for name in NAMES if SIGNALS[name].pilot)
     text += f"\n#define LOOP_SIGNALS {len(NAMES)}\n"
+    text += f"#define LOOP_SEC_MAX {longest} /* chips of the longest secondary code */\n"
     text += "static const struct loop_codes LOOP_CODES[LOOP_SIGNALS] = {\n" + "".join(entries) + "};\n"
     return text + BOTTOM
 

@@ -9,9 +9,14 @@
  * model's C library it gives the model's results in every field, the doubles bit for bit;
  * on another library the words and the decisions.
  *
- * A dump is one code period of 1 ms. The loop is told how many dumps were lost before the
- * one it is given, never a dump count, and its own count of epochs is 64 bits wide: it
- * does not wrap. Nothing here allocates, waits or calls a kernel.
+ * A dump is one code period of 1 ms. GPS L1 C/A is tracked on its one component; GPS L5
+ * and Galileo E5a on their pilot, whose secondary code the loop finds in the prompts
+ * itself, and from that sync on it sums the prompts over 20 ms with the secondary chips
+ * removed and gives the data component's symbols.
+ *
+ * The loop is told how many dumps were lost before the one it is given, never a dump
+ * count, and its own count of epochs is 64 bits wide: it does not wrap. Nothing here
+ * allocates, waits or calls a kernel.
  */
 #ifndef LOOP_H
 #define LOOP_H
@@ -38,6 +43,9 @@ enum {
 };
 
 #define LOOP_GAP_LIMIT 100u /* lost dumps in a row a loop rides through */
+/* The last prompts a pilot loop keeps to find its secondary code in: the phase lock is
+   read off 100 of them, and no secondary code is longer. */
+#define LOOP_RING 100u
 
 /* A loop's start: the signal and its PRN, the sample rate and the IF in Hz, the
    acquisition's Doppler in Hz and C/N0 in dB-Hz. skip_first drops the first dump: a
@@ -85,20 +93,31 @@ struct loop {
     /* the Costas loop and its integrator hold */
     double err_prev, phase_acc, fade_sum, fade_ref;
     double sum_e, sum_l;       /* early and late magnitudes over the 10 ms window */
-    /* over the lock window: the prompt's power, its square and its I*I - Q*Q */
+    /* over the lock window: the prompt's power, its square, and I*I - Q*Q */
     double m2, m4, sum_d;
+    double sum_ps;             /* and I*I + Q*Q of what the lock value is formed from */
     double lock;               /* the last lock window's value */
+    /* a pilot: the 20 ms sum under way, its two parts and its prompts' power, counted
+       from the epoch coh_from, the one after the sync; the data symbol under way */
+    int64_t coh_i, coh_q;
+    double coh_pow, symbol;
+    uint64_t sec_origin, coh_from;
+    int32_t ring_i[LOOP_RING], ring_q[LOOP_RING]; /* the last prompts */
+    uint32_t ring_at, ring_n;  /* where the next goes, how many the ring holds */
+    uint32_t sync_sums, sync_coasts; /* the sums since the sync, to ten, and those coasted */
     uint32_t n_window;         /* the dumps of the lock window under way */
     uint32_t bad_windows, no_power;
     uint32_t prn;
     uint8_t signal, code_hi, pull_stage, ended;
-    bool skip, late, pull_has_prev, fading, window_void, lock_valid;
+    int8_t sec_polarity;
+    bool skip, late, pull_has_prev, fading, coasting, window_void, lock_valid;
+    bool synced, in_sum, in_symbol;
 };
 
-/* Start a loop. 0, or -1 for a start it refuses: a signal it has no loop for, a Doppler or
-   a C/N0 that is not finite, a carrier that is not inside half the sample rate, a chip
-   rate the sample rate cannot step. l->result then holds the words to start the channel
-   with. */
+/* Start a loop. 0, or -1 for a start it refuses: a signal it has no loop for, a pilot's
+   PRN whose secondary code it does not have, a Doppler or a C/N0 that is not finite, a
+   carrier that is not inside half the sample rate, a chip rate the sample rate cannot
+   step. l->result then holds the words to start the channel with. */
 int loop_init(struct loop *l, const struct loop_config *c);
 
 /* Take one dump's sums (ie qe ip qp il ql ipd qpd, each the channel's: at most 2^24 in

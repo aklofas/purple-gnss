@@ -16,8 +16,19 @@
 #define CN0_LOST 25.0                /* dB-Hz */
 #define PLI_LOCKED 0.25
 #define LOST_WINDOWS 2u              /* consecutive bad windows that end a track */
+#define T_PILOT_COH 0.020            /* s, a pilot's coherent sum */
+#define COAST_COHERENCE 0.20
+#define SEC_SYNC_RATIO 0.8
+#define SEC_SYNC_LOCK 0.5
+#define SEC_SYNC_LOCK_EPOCHS 100u
+#define SEC_SEARCH_FROM 1500u        /* the first epoch a secondary code is searched at */
+#define SYNC_CONFIRM_SUMS 10u        /* a sync whose first sums all coast is dropped */
 #define N_DLL 10u                    /* dumps a 10 ms window */
+#define N_COH 20u                    /* dumps a coherent sum */
 #define N_CN0 1000u                  /* dumps a lock window */
+
+_Static_assert(LOOP_SEC_MAX <= LOOP_RING && SEC_SYNC_LOCK_EPOCHS <= LOOP_RING,
+               "the ring holds a whole secondary code and the prompts of the phase lock");
 
 /* The pull-in's stages: the last epoch of each, its bandwidth in Hz, and whether its
    first prompt has no predecessor. Every stage takes a difference per epoch. */
@@ -27,6 +38,7 @@ struct stage {
     bool afresh;
 };
 static const struct stage L1_PULL_IN[] = {{499, 5.0, false}, {1000, 2.0, false}};
+static const struct stage PILOT_PULL_IN[] = {{500, 5.0, true}, {1000, 2.0, true}};
 #define PULL_IN_LAST 1000u
 
 /* I*I + Q*Q of a sum's two parts: exact, and converted once. */
@@ -61,7 +73,7 @@ static bool words(const struct loop *l, uint32_t *carr, uint64_t *code)
    they now stand. A code word off the channel's high part ends the track, and so does a
    rate no word says; the words then stay the last ones. */
 static void give(struct loop *l, uint64_t epoch, uint16_t events, bool valid, double error,
-                 uint32_t gap, struct loop_result *r) /* error: 0.0 unless valid */
+                 uint32_t gap, double symbol, struct loop_result *r) /* error: 0.0 unless valid */
 {
     uint32_t carr = l->result.carr_step;
     uint64_t code = l->result.code_step;
@@ -78,14 +90,18 @@ static void give(struct loop *l, uint64_t epoch, uint16_t events, bool valid, do
     r->rate_offset = l->rate_offset;
     r->ended = l->ended;
     r->events = events;
+    r->sync_origin = l->sec_origin;
+    r->sync_polarity = l->sec_polarity;
     r->gap = gap;
     r->phase_error = error;
     r->phase_valid = valid;
     r->fading = l->fading;
+    r->coasting = l->coasting;
     r->cn0 = l->cn0;
     r->phase_lock = l->lock;
     r->lock_valid = l->lock_valid;
     r->no_power = l->no_power;
+    r->symbol = symbol;
     l->result = *r;
 }
 
@@ -125,11 +141,146 @@ static double costas_update(struct loop *l, double re, double im, double power, 
     return increment;
 }
 
+/* The third-order update on the four-quadrant phase of a pilot's 20 ms sum: its two parts,
+   its power and the power of its prompts. A sum whose coherence is below COAST_COHERENCE
+   carries no signal the loop can use: the loop coasts on it, the discriminator reading
+   zero and the integrated term still steering, and *valid stays false. The first sum
+   taken after a coasted one moves the Doppler by its proportional term alone. */
+static double coherent_update(struct loop *l, double re, double im, double total_power,
+                              double power, double *error, bool *valid)
+{
+    double err, increment;
+
+    if (!(power > 0.0 && total_power >= COAST_COHERENCE * (double)N_COH * power)) {
+        increment = -2.4 * W * l->err_prev + l->phase_acc * T_PILOT_COH;
+        l->err_prev = 0.0;
+        l->coasting = true;
+        return increment;
+    }
+    err = atan2(im, re) / TWO_PI;
+    if (l->coasting) {
+        increment = 2.4 * W * (err - l->err_prev) + l->phase_acc * T_PILOT_COH;
+    } else {
+        if (!l->fading)
+            l->phase_acc += W * W * W * err * T_PILOT_COH;
+        increment = 2.4 * W * (err - l->err_prev) + 1.1 * W * W * err * T_PILOT_COH
+                    + l->phase_acc * T_PILOT_COH;
+    }
+    l->err_prev = err;
+    l->coasting = false;
+    *error = err;
+    *valid = true;
+    return increment;
+}
+
+/* A synced pilot's prompt of the epoch after `k`: into the hold's window, into the data
+   symbol and into the 20 ms sum, each on its grid; the dump that completes a sum updates
+   the carrier loop. A sync whose first SYNC_CONFIRM_SUMS sums all coast is dropped. */
+static void synced_update(struct loop *l, const struct loop_codes *c, uint64_t k,
+                          const int32_t sums[8], double power, bool whole, uint16_t *events,
+                          double *error, bool *valid, double *symbol)
+{
+    const int64_t ip = sums[2], qp = sums[3];
+    uint64_t at;
+
+    fade_window(l, power, whole);
+    /* the data symbol this epoch is part of, on the grid of the secondary code */
+    at = (k - l->sec_origin) % c->symbol_epochs;
+    if (at == 0) {
+        l->symbol = 0.0;
+        l->in_symbol = true;
+    }
+    if (l->in_symbol) {
+        const int chip = loop_data_secondary(c, l->prn)[(k - l->sec_origin) % c->n_data_sec]
+                         * l->sec_polarity;
+
+        l->symbol += (double)chip
+                     * ((double)sums[6] * c->data_axis_re + (double)sums[7] * c->data_axis_im);
+        if (at == c->symbol_epochs - 1u) {
+            *events |= LOOP_EV_SYMBOL;
+            *symbol = l->symbol;
+            l->in_symbol = false;
+        }
+    }
+    /* the 20 ms sum this epoch is part of, on the grid counted from the sync */
+    at = (k - l->coh_from) % N_COH;
+    if (at == 0) {
+        l->coh_i = l->coh_q = 0;
+        l->coh_pow = 0.0;
+        l->in_sum = true;
+    }
+    if (l->in_sum) {
+        const int chip = loop_secondary(c, l->prn)[(k - l->sec_origin) % c->n_sec]
+                         * l->sec_polarity;
+
+        l->coh_i += chip * ip;
+        l->coh_q += chip * qp;
+        l->coh_pow += power;
+    }
+    if (l->in_sum && at == N_COH - 1u) {
+        const double total = sum_power(l->coh_i, l->coh_q);
+
+        l->doppler += coherent_update(l, (double)l->coh_i, (double)l->coh_q, total, l->coh_pow,
+                                      error, valid);
+        *events |= LOOP_EV_SUM | (l->coasting ? LOOP_EV_COAST : 0);
+        l->sum_d += (double)(l->coh_i * l->coh_i - l->coh_q * l->coh_q);
+        l->sum_ps += total;
+        l->in_sum = false;
+        if (l->sync_sums < SYNC_CONFIRM_SUMS) {
+            l->sync_sums++;
+            l->sync_coasts += l->coasting ? 1u : 0u;
+            if (l->sync_sums == SYNC_CONFIRM_SUMS && l->sync_coasts == SYNC_CONFIRM_SUMS) {
+                /* every sum since the sync coasted: it is dropped. The loop is the one
+                   before a sync again, on single prompts from the next dump, and has not
+                   coasted. No symbol is under way: a sum of the sync's grid ends where a
+                   symbol ends */
+                l->synced = false;
+                l->sec_origin = 0;
+                l->sec_polarity = 0;
+                l->coasting = false;
+                *events |= LOOP_EV_SYNC_DROPPED;
+            }
+        }
+    }
+}
+
+/* pyrx's test of the secondary code on the ring: the polarity, or 0 for no sync. The code
+   against the last in-phase prompts, one a chip, every one of them nonzero, and the phase
+   lock of the last SEC_SYNC_LOCK_EPOCHS prompts; the sums are exact. */
+static int search(const struct loop *l, const struct loop_codes *c)
+{
+    const int8_t *sec = loop_secondary(c, l->prn);
+    const uint32_t n_sec = c->n_sec, at = l->ring_at;
+    int64_t match = 0, size = 0, coherent = 0, power = 0;
+    bool whole = true;
+    double mean_match;
+
+    for (uint32_t j = 0; j < n_sec; j++) {
+        const int64_t i = l->ring_i[(at + LOOP_RING - n_sec + j) % LOOP_RING];
+
+        match += sec[j] * i;
+        size += i < 0 ? -i : i;
+        whole = whole && i != 0;
+    }
+    for (uint32_t j = 0; j < SEC_SYNC_LOCK_EPOCHS; j++) {
+        const int64_t i = l->ring_i[(at + LOOP_RING - 1u - j) % LOOP_RING];
+        const int64_t q = l->ring_q[(at + LOOP_RING - 1u - j) % LOOP_RING];
+
+        coherent += i * i - q * q;
+        power += i * i + q * q;
+    }
+    mean_match = (double)match / (double)n_sec;
+    if (whole && fabs(mean_match) >= SEC_SYNC_RATIO * ((double)size / (double)n_sec)
+        && (double)coherent >= SEC_SYNC_LOCK * (double)power)
+        return mean_match > 0.0 ? 1 : -1;
+    return 0;
+}
+
 /* The FLL pull-in on the prompt of `epoch`: the Doppler's increment from the turn since
    the prompt before, zero without one or for two prompts at a right angle. */
 static double pull_in(struct loop *l, uint64_t epoch, double re, double im)
 {
-    const struct stage *stages = L1_PULL_IN;
+    const struct stage *stages = LOOP_CODES[l->signal].n_sec ? PILOT_PULL_IN : L1_PULL_IN;
     double increment = 0.0;
 
     while (epoch > stages[l->pull_stage].last) {
@@ -186,6 +337,8 @@ static void lose(struct loop *l, uint32_t lost)
     l->window_void = l->epoch % N_DLL != 0; /* the next dump does not start a 10 ms window */
     l->fade_sum = 0.0;
     l->sum_e = l->sum_l = 0.0;
+    l->in_sum = l->in_symbol = false;
+    l->ring_n = 0;
 }
 
 int loop_init(struct loop *l, const struct loop_config *c)
@@ -193,7 +346,9 @@ int loop_init(struct loop *l, const struct loop_config *c)
     uint32_t carr;
     uint64_t code;
 
-    if (c->signal != LOOP_L1CA)
+    if ((unsigned)c->signal >= LOOP_SIGNALS)
+        return -1;
+    if (LOOP_CODES[c->signal].n_sec && loop_secondary(&LOOP_CODES[c->signal], c->prn) == NULL)
         return -1;
     if (!isfinite(c->doppler) || !isfinite(c->cn0))
         return -1;
@@ -229,10 +384,10 @@ void loop_update(struct loop *l, const int32_t sums[8], uint32_t lost, struct lo
     const int64_t ip = sums[2], qp = sums[3];
     const double re = (double)ip, im = (double)qp;
     const double power = sum_power(ip, qp);
-    double error = 0.0;
-    bool valid = false, closes, whole;
+    double error = 0.0, symbol = 0.0;
+    bool valid = false, closes, whole, single;
     uint16_t events;
-    uint64_t epoch;
+    uint64_t k, epoch;
 
     if (l->ended) {
         *r = l->result;
@@ -243,7 +398,7 @@ void loop_update(struct loop *l, const int32_t sums[8], uint32_t lost, struct lo
     l->late = false;
     if (lost > LOOP_GAP_LIMIT) {
         l->ended = LOOP_ENDED_GAP; /* nothing is taken from the dump, no count moves */
-        give(l, l->epoch, events | LOOP_EV_GAP, false, 0.0, lost, r);
+        give(l, l->epoch, events | LOOP_EV_GAP, false, 0.0, lost, 0.0, r);
         return;
     }
     if (lost) {
@@ -252,17 +407,47 @@ void loop_update(struct loop *l, const int32_t sums[8], uint32_t lost, struct lo
     }
     if (l->skip) {
         l->skip = false; /* the partial first period: no update, no epoch */
-        give(l, l->epoch, events, false, 0.0, lost, r);
+        give(l, l->epoch, events, false, 0.0, lost, 0.0, r);
         return;
     }
+    k = l->epoch;
     epoch = ++l->epoch;
     closes = epoch % N_DLL == 0;
     whole = closes && !l->window_void; /* this dump ends a 10 ms window seen whole */
+    single = !l->synced;               /* the carrier loop works on this prompt alone */
 
     if (epoch <= PULL_IN_LAST)
         l->doppler += pull_in(l, epoch, re, im); /* a turn, not a phase error */
-    else
+    else if (single)
         l->doppler += costas_update(l, re, im, power, whole, &error, &valid);
+    else
+        synced_update(l, c, k, sums, power, whole, &events, &error, &valid, &symbol);
+    if (single) { /* before a sync the lock value is formed from the prompts */
+        l->sum_d += (double)(ip * ip - qp * qp);
+        l->sum_ps += power;
+    }
+
+    if (c->n_sec) {
+        /* the secondary code against the prompts up to this one; the chip is removed from
+           the next epoch on. Not on the dump that drops a sync: `single` is of its start */
+        l->ring_i[l->ring_at] = sums[2];
+        l->ring_q[l->ring_at] = sums[3];
+        l->ring_at = (l->ring_at + 1u) % LOOP_RING;
+        if (l->ring_n < LOOP_RING)
+            l->ring_n++;
+        if (single && epoch >= SEC_SEARCH_FROM && l->ring_n == LOOP_RING) {
+            const int polarity = search(l, c);
+
+            if (polarity) {
+                l->synced = true;
+                l->sec_origin = k - (c->n_sec - 1u);
+                l->sec_polarity = (int8_t)polarity;
+                l->coh_from = k + 1u;
+                l->sync_sums = l->sync_coasts = 0;
+                events |= LOOP_EV_SYNC;
+            }
+        }
+    }
 
     l->sum_e += sqrt(sum_power(sums[0], sums[1]));
     l->sum_l += sqrt(sum_power(sums[4], sums[5]));
@@ -277,19 +462,19 @@ void loop_update(struct loop *l, const int32_t sums[8], uint32_t lost, struct lo
         }
     }
 
-    /* C/N0 from the moments of the prompt's power, and the phase-lock indicator, over the
-       lock window: it closes at the first dump at or after its scheduled close */
+    /* C/N0 from the moments of the prompt's power, and the phase-lock indicator (from
+       the prompts before a sync, from the 20 ms sums after it), over the lock window: it
+       closes at the first dump at or after its scheduled close */
     l->m2 += power;
     l->m4 += power * power;
-    l->sum_d += (double)(ip * ip - qp * qp);
     l->n_window++;
     if (epoch >= l->close) {
         const double n = (double)l->n_window;
         bool bad;
 
         l->cn0 = cn0_from_moments(l->cn0, l->m2 / n, l->m4 / n);
-        l->lock_valid = l->m2 > 0.0; /* a window without power has no lock value */
-        l->lock = l->lock_valid ? l->sum_d / l->m2 : 0.0;
+        l->lock_valid = l->sum_ps > 0.0; /* a window without power has no lock value */
+        l->lock = l->lock_valid ? l->sum_d / l->sum_ps : 0.0;
         l->no_power = l->lock_valid ? 0 : l->no_power + 1;
         events |= LOOP_EV_WINDOW;
         /* the carrier spins by design in the window that holds the pull-in: the first */
@@ -297,9 +482,10 @@ void loop_update(struct loop *l, const int32_t sums[8], uint32_t lost, struct lo
         l->bad_windows = bad ? l->bad_windows + 1 : 0;
         if (l->bad_windows >= LOST_WINDOWS)
             l->ended = LOOP_ENDED_LOCK;
-        l->m2 = l->m4 = l->sum_d = 0.0;
+        l->m2 = l->m4 = 0.0;
+        l->sum_d = l->sum_ps = 0.0;
         l->n_window = 0;
         l->close = (epoch / N_CN0 + 1) * N_CN0;
     }
-    give(l, epoch, events, valid, error, lost, r);
+    give(l, epoch, events, valid, error, lost, symbol, r);
 }
