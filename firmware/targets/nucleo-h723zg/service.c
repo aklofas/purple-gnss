@@ -45,6 +45,11 @@
 #ifndef SERVICE_MEAS_SAMPLES
 #define SERVICE_MEAS_SAMPLES 7500000u
 #endif
+/* The sample clock's rated frequency: a measured ratio of the clocks far from the rated
+   one is not taken. */
+#ifndef SERVICE_SAMPLE_HZ
+#define SERVICE_SAMPLE_HZ 37500000u
+#endif
 
 #define N SERVICE_N_SLOTS
 #define PAST 8          /* dumps whose CRC is kept: a verdict comes up to four commits late */
@@ -381,7 +386,8 @@ static void halt(const char *name, uint32_t a, uint32_t b, uint32_t n)
 static void stamp_done(int status)
 {
     /* during the run a stamp a second, which is the ratio to a part in ten million; before
-       it one an edge, so that the first ratio comes with the second edge */
+       it one an edge, so that the first ratio comes with the third: two measurements that
+       agree */
     stamp_due_ = board_now() + (phase_ == RUN ? second_ticks_ : edge_ticks_);
     if (status == LINK_OK && link_ratio_words(&stamp_, stamp_words_, edge_ticks_)) {
         service_ratio(stamp_.q32);
@@ -531,6 +537,7 @@ int service_setup(const struct link_session *s, int (*irq_level)(void), int (*ir
     captures_ = work_ = sec_ = set_seq_ = slot_next_ = 0;
     running_ = pending_report_ = done_ = request_out_ = traffic_out_ = bulk_data_ = stamp_half_ = 0;
     memset(&stamp_, 0, sizeof stamp_);
+    stamp_.rated = (((uint64_t)board_transport.ticks_per_ms * 1000u) << 32) / SERVICE_SAMPLE_HZ;
     edge_ticks_ = ticks_per_edge;
     ratio_ = 0;
     phase_ = edge_ticks_ ? MEASURE : PROGRAM_SLOT;

@@ -9,12 +9,20 @@
 #include <stdint.h>
 
 /* The stamp measured from, and the ratio once two stamps gave one: timer ticks per sample
-   as a number of 32 fraction bits. Zeroed before its first use. */
+   as a number of 32 fraction bits. Zeroed before its first use; `rated` may be set then. */
 struct link_ratio {
     uint32_t seq;       /* EVT_SEQ of the stamp; 0 while there is none */
     uint64_t sample;
     int valid;
     uint64_t q32;
+    /* The ratio of the two clocks' rated frequencies in the same form, or 0. The event
+       input takes any edge, and an edge the timer did not make counts like one it made:
+       with a rated ratio, a measurement is refused when it lies more than an eighth of
+       the rated ratio from it (an oscillator without a crystal is rated to several
+       percent), and taken only when the measurement before it was not refused and the
+       two agree to one part in 8192. */
+    uint64_t rated;
+    uint64_t last;      /* the measurement before, when it was near the rated ratio */
 };
 
 /* Take a stamp: the event's number and its sample count, with the timer's ticks between
@@ -22,7 +30,9 @@ struct link_ratio {
    before, rounded down. 0, with `valid` and q32 as they were, for the first stamp, for the
    same stamp again (EVT_SEQ 0, no event yet, is a zeroed structure's own), and for a pair
    that gives no ratio between 1 and 16 ticks per sample or lies 2^32 samples or more
-   apart; a stamp refused for its ratio is still the one the next is measured from. */
+   apart, and with a rated ratio for a measurement that is far from it or that the one
+   before does not confirm; a stamp refused for its ratio is still the one the next is
+   measured from. */
 int link_ratio_update(struct link_ratio *r, uint32_t evt_seq, uint64_t evt_sample,
                       uint32_t ticks_per_edge);
 

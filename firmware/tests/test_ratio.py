@@ -11,7 +11,8 @@ EDGE = 26_000_000  # ticks between two edges: 100 ms of a 260 MHz timer
 
 
 class Ratio(Structure):
-    _fields_ = [("seq", c_uint32), ("sample", c_uint64), ("valid", c_int), ("q32", c_uint64)]
+    _fields_ = [("seq", c_uint32), ("sample", c_uint64), ("valid", c_int), ("q32", c_uint64),
+                ("rated", c_uint64), ("last", c_uint64)]  # fmt: skip
 
 
 @pytest.fixture(scope="module")
@@ -137,3 +138,85 @@ def test_seq_wraps(lib):
     lib.link_ratio_update(byref(r), 0xFFFF_FFFB, 1_000_000, EDGE)
     assert lib.link_ratio_update(byref(r), 5, 38_500_000, EDGE) == 1
     assert r.q32 == exact(10, 37_500_000)
+
+
+# ---- with the rated ratio given ----
+
+PERIOD = 3_834_619  # samples between two edges on the bench: a sample clock of 38.35 MHz
+RATED = (260_000_000 << 32) // 37_500_000  # the fabric clock is rated 37.5 MHz, to 7 %
+
+
+def rated(lib) -> tuple[Ratio, object]:
+    """A structure with the rated ratio and its first stamp, and a function that takes the
+    next stamp `seqs` edges and `samples` samples on."""
+    r = Ratio(rated=RATED)
+    at = [7, 1_000_000]
+    assert lib.link_ratio_update(byref(r), *at, EDGE) == 0
+
+    def step(samples: int, seqs: int = 1) -> int:
+        at[0] += seqs
+        at[1] += samples
+        return lib.link_ratio_update(byref(r), *at, EDGE)
+
+    return r, step
+
+
+def test_with_a_rated_ratio_a_measurement_is_taken_when_the_next_agrees(lib):
+    r, step = rated(lib)
+    # one measurement is not taken: an edge the timer did not make gives one as well
+    assert step(PERIOD) == 0 and r.valid == 0
+    assert step(PERIOD + 1) == 1
+    assert (r.valid, r.q32) == (1, exact(1, PERIOD + 1))
+    # and so on: each is compared with the one before it
+    assert step(10 * PERIOD + 3, 10) == 1
+    assert r.q32 == exact(10, 10 * PERIOD + 3)
+
+
+def test_a_ratio_far_from_the_rated_one_is_never_taken(lib):
+    # what the bench showed: two edges counted in one edge period and 12 microseconds, time
+    # after time, which is a ratio of 13.56 between the limits of 1 and 16
+    r, step = rated(lib)
+    for _ in range(5):
+        assert step(PERIOD + 453, 2) == 0
+    assert r.valid == 0
+    # after it two measurements are needed again
+    assert step(PERIOD) == 0
+    assert step(PERIOD) == 1 and r.q32 == exact(1, PERIOD)
+    # during a run it changes nothing either
+    assert step(PERIOD + 453, 2) == 0
+    assert (r.valid, r.q32) == (1, exact(1, PERIOD))
+
+
+@pytest.mark.parametrize(("off", "taken"), [(1 / 8.1, 1), (-1 / 8.1, 1), (1 / 7.9, 0), (-1 / 7.9, 0)])
+def test_the_window_is_an_eighth_of_the_rated_ratio(lib, off, taken):
+    r, step = rated(lib)
+    samples = round(EDGE / (RATED / 2**32 * (1 + off)))
+    assert step(samples) == 0
+    assert step(samples) == taken
+    assert r.valid == taken
+
+
+@pytest.mark.parametrize(("apart", "taken"), [(1 / 9000, 1), (-1 / 9000, 1), (1 / 7500, 0), (-1 / 7500, 0)])
+def test_two_measurements_agree_to_one_part_in_8192(lib, apart, taken):
+    r, step = rated(lib)
+    assert step(PERIOD) == 0
+    assert step(round(PERIOD * (1 + apart))) == taken
+    assert r.valid == taken
+    # a measurement that did not agree is the one the next is compared with
+    assert step(round(PERIOD * (1 + apart))) == 1
+
+
+def test_a_refused_measurement_breaks_the_chain(lib):
+    r, step = rated(lib)
+    assert step(PERIOD) == 0
+    assert step(PERIOD) == 1
+    good = r.q32
+    # one edge too many between two good measurements: the one after it stands alone
+    assert step(PERIOD, 2) == 0
+    assert step(PERIOD - 20) == 0
+    assert r.q32 == good
+    assert step(PERIOD - 20) == 1 and r.q32 == exact(1, PERIOD - 20)
+    # the same with a ratio outside the limits of 1 and 16
+    assert step(PERIOD, 400) == 0
+    assert step(PERIOD) == 0
+    assert step(PERIOD) == 1
