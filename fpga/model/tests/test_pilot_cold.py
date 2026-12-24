@@ -1,8 +1,10 @@
 """The pilot loop from the acquisition on: its sequence on dumps made by hand, where every
-event can be worked out, and its sync on the parked recordings against pyrx's."""
+event can be worked out, its sync on the parked recordings against pyrx's, and the whole
+loop on pyrx's own sums against pyrx."""
 
 from dataclasses import replace
-from math import inf, nan, pi
+from math import inf, isnan, nan, pi
+from pathlib import Path
 
 import baseline
 import freeze_set
@@ -14,7 +16,7 @@ from conftest import capture_file
 from freeze_set import BAND
 from pyrx.samples import SampleFile
 from pyrx.signalspec import SIGNALS
-from pyrx.tracking import PILOT_PULL_IN, SEC_SEARCH_FROM, CarrierLoop, PullIn
+from pyrx.tracking import PILOT_PULL_IN, SEC_SEARCH_FROM, PullIn
 
 from fpgamodel.channel import Dump
 from fpgamodel.loop import (
@@ -24,8 +26,8 @@ from fpgamodel.loop import (
     EV_SUM,
     EV_SYMBOL,
     EV_SYNC,
+    EV_SYNC_DROPPED,
     EV_WINDOW,
-    PilotSeed,
     PilotTracker,
     Tracker,
     track_model,
@@ -208,18 +210,6 @@ def test_symbols_are_formed_in_the_loop(spec, prn, axis, epochs, polarity):
     assert not hasattr(loop, "data_prompts")  # a running sum, no history
 
 
-def test_a_seeded_loop_gives_symbols_from_the_next_symbol_s_start():
-    # a loop that takes over in the middle of a symbol gives none for the part it saw
-    seed = PilotSeed(5005, 100.0, 45.0, 1487, 1, CarrierLoop(), 0j, 0.0, 0, 0.0, 0.0, 0.0)
-    dumps = scripted.with_secondary(scripted.tone(40, first=5006), L5.secondary(18), 1487)
-    dumps = scripted.with_data(dumps, L5.data_secondary(18), 5007, 1, [1, 0, 1], 10, 1j)
-    for d in dumps[:2]:  # the tail of the symbol under way at the takeover
-        dumps[d.epoch - 5006] = Dump(d.epoch, 0, 0, d.ip, d.qp, 0, 0, 0, 0, 900)
-    loop = PilotTracker(L5, 18, FS, 0.0, seed=seed)
-    ended = [r for r in _run(loop, dumps) if r.events & EV_SYMBOL]
-    assert [(r.epoch, r.symbol) for r in ended] == [(5017, -5000.0), (5027, 5000.0), (5037, -5000.0)]
-
-
 def test_two_bad_windows_end_the_track_and_the_pull_in_s_is_not_one():
     # a prompt that turns for good: its I^2 - Q^2 sums to nothing over a window, in the
     # pull-in's window as in the next two. The first is not judged, so the track ends on
@@ -248,13 +238,7 @@ def test_a_start_the_loop_cannot_take_is_refused():
             PilotTracker(L5, 18, FS, f_if, doppler)
     assert Tracker(FS, 11.9e6, 0.0).steps()[0] == round(11.9e6 / FS * 2**32)
     assert PilotTracker(L5, 18, FS, -11.9e6, 0.0).steps()[0] == round(-11.9e6 / FS * 2**32) % 2**32
-    # a pilot loop starts from an acquisition's Doppler or from a seed: one of them
-    seed = PilotSeed(5005, 100.0, 45.0, 1487, 1, CarrierLoop(), 0j, 0.0, 0, 0.0, 0.0, 0.0)
-    with pytest.raises(ValueError, match="seed"):
-        PilotTracker(L5, 18, FS, 0.0)
-    with pytest.raises(ValueError, match="seed"):
-        PilotTracker(L5, 18, FS, 0.0, 100.0, seed=seed)
-    # and runs on dumps of one code period: E1's period is four
+    # a pilot loop runs on dumps of one code period: E1's period is four
     with pytest.raises(ValueError, match="code period"):
         PilotTracker(SIGNALS["E1"], 1, FS, 0.0, 100.0)
 
@@ -302,3 +286,58 @@ def test_the_sync_is_on_pyrx_s_epoch(name, captures):
     assert synced[0].epoch == ref.sec_sync + 1 and synced[0].sync_origin == ref.sec_origin
     assert synced[0].sync_polarity in (1, -1)
     assert not results[-1].ended and results[-1].epoch > 2900
+
+
+_LISTED = (Path(__file__).parent / "streams_of_record.sha256").read_text().split()[1::2]
+PILOTS = [Path(name).stem for name in _LISTED if "-L1CA-" not in name]
+
+
+@pytest.mark.needs_captures(FROZEN)
+@pytest.mark.parametrize("name", PILOTS)
+def test_on_pyrx_s_own_sums_the_loop_is_pyrx_s(name, captures):
+    # the loop from the acquisition's values, fed the sums pyrx itself formed, epoch for
+    # epoch from the first: pyrx's arithmetic in pyrx's order on pyrx's numbers
+    assert len(PILOTS) == 23
+    set_name, signal, prn = freeze_set.parse(name)
+    spec = SIGNALS[signal]
+    ref = baseline.to_track(baseline.read(capture_file(captures, f"{FROZEN}/tracks/{name}.track")))
+    acq = baseline.read(capture_file(captures, f"{FROZEN}/acq/{set_name}.acq"))
+    _, doppler, cn0 = freeze_set.seed(acq, signal, prn)
+    loop = PilotTracker(spec, prn, FS, 0.0, doppler, cn0)
+    results = []
+    sums = zip(ref.corr[:, :3].tolist(), ref.data_prompt.tolist(), strict=True)
+    for k, ((prompt, early, late), data) in enumerate(sums):
+        dump = Dump(k + 1, early.real, early.imag, prompt.real, prompt.imag, late.real, late.imag,
+                    0, data.real, data.imag)  # fmt: skip
+        results.append(loop.update(dump))
+    n, sync = len(results), ref.sec_sync
+    # the Doppler of every epoch, to the bit
+    assert [r.doppler for r in results] == ref.doppler.tolist()
+    # the secondary code: found at pyrx's epoch with pyrx's origin and polarity, and kept
+    found = [(k, r.sync_origin, r.sync_polarity) for k, r in enumerate(results) if r.events & EV_SYNC]
+    assert found == [(sync, ref.sec_origin, ref.sec_polarity)]
+    assert not any(r.events & EV_SYNC_DROPPED for r in results)
+    # the hold of every epoch before the sync; a sum every 20 epochs after it, each with
+    # pyrx's decision to take it or to coast
+    held = ref.held.tolist()
+    assert [r.fading for r in results[:sync]] == held[:sync]
+    completed = [k for k, r in enumerate(results) if r.events & EV_SUM]
+    assert completed == list(range(sync + 20, n, 20))
+    assert [bool(results[k].events & EV_COAST) for k in completed] == [held[k] for k in completed]
+    # the lock value of every 1 s window: pyrx squares a sum's magnitude where the loop adds
+    # the squares of its parts, and the two differ in the last places
+    windows = [k for k, r in enumerate(results) if r.events & EV_WINDOW]
+    assert windows == list(range(999, n, 1000))
+    for k in windows:
+        theirs = float(ref.phase_lock[k])
+        assert results[k].lock_valid and abs(results[k].phase_lock - theirs) <= 1e-12, k
+    # the data symbols, every one on pyrx's grid; pyrx keeps them in single precision
+    ended = [(r.epoch, r.symbol) for r in results if r.events & EV_SYMBOL]
+    grid = [ref.symbol_epoch + (j + 1) * spec.symbol_epochs for j in range(len(ended))]
+    assert [epoch for epoch, _ in ended] == grid and len(ended) == len(ref.symbols)
+    np.testing.assert_allclose([s for _, s in ended], ref.symbols, rtol=1e-5, atol=0.01)
+    # and the end: where pyrx lost the track, for its reason, and nowhere else
+    assert not any(r.ended for r in results[:-1])
+    assert results[-1].ended == (ENDED_NO if ref.locked else ENDED_LOCK)
+    if not ref.locked:
+        assert n % 1000 == 0 and not isnan(ref.lost_at)

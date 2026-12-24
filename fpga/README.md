@@ -977,8 +977,8 @@ agree to the digit.
 ### Pilot signals
 
 `fpgamodel.loop.PilotTracker` is the loop of a signal tracked on its pilot (GPS L5, Galileo
-E5a) in its steady state, on a channel that dumps every 1 ms code period. Per dump, in pyrx's
-order: the prompt goes into the hold's power window; the prompt with the epoch's secondary
+E5a), on a channel that dumps every 1 ms code period. From the secondary code's sync on, per
+dump, in pyrx's order: the prompt goes into the hold's power window; the prompt with the epoch's secondary
 chip removed adds to a coherent sum of 20 ms, on which pyrx's carrier loop runs
 (`CarrierLoop.update_coherent`, which coasts on a sum that carries no signal: one whose
 coherence is below `pyrx.tracking.COAST_COHERENCE`, 0.20); the early and
@@ -993,36 +993,31 @@ positive, a symbol 0 lies on `data_axis` of the data prompt (+j for GPS L5, −j
 E5a), each dump is first multiplied by its chip of `data_secondary`, and a symbol is the sum
 of `symbol_epochs` dumps (10 and 20).
 
-The tracker has no pull-in and no search for the secondary code; it takes over a pyrx track
-at an epoch after the secondary code's sync. pyrx returns its Doppler but not its loop's
-state, so `pilot_seed` rebuilds that state by replaying pyrx's own updates on pyrx's recorded
-sums, the sums in progress included: the 20 ms sums count from the sync and the 10 ms windows
-from the channel's start, so in general an epoch starts neither. Those sums and the hold's
-powers are in the gain of pyrx's correlator and are continued with the channel's dumps, which
-is sound only while the two gains are about equal: here the channel's prompts are 0.96 of
-pyrx's in amplitude and the hold stays down, where a channel at half the amplitude would
-read as a fade from the handover on (both pinned in the test). A loop that runs on its
-channel's dumps from the start, as a receiver's does, has no such state to take over.
-`channel_start` gives the sample and the NCO phases at which a channel continues pyrx's. Fed pyrx's own sums from the
-seed epoch on, the tracker reproduces pyrx's Doppler exactly on every epoch, from seeds 2000,
-2007 and 2013 epochs after the sync on both satellites below
-(`fpga/model/tests/test_pilot_loop.py`).
+The tracker starts from an acquisition's Doppler and C/N0, as a receiver's does, on its
+channel's dumps from the first: it pulls the carrier in on pyrx's pilot schedule, runs the
+Costas loop on single prompts while it searches the secondary code with pyrx's test, and
+counts its 20 ms sums from the sync, not from multiples of 20. Fed pyrx's own sums from the
+first epoch on, it reproduces pyrx's Doppler exactly on every epoch, pyrx's sync, and pyrx's
+decision to take or to coast on every 20 ms sum, on the 23 GPS L5 and Galileo E5a tracks of
+two recordings (`fpga/model/tests/test_pilot_cold.py`).
 
 On `L5_20211226_082401_24MHz_IQ.bin` (24 MHz, zero IF) as 1-bit I/Q samples, the loop closed
-on the channel's dumps from 2 s after the sync, against `pyrx.tracking.track` of the same
-satellite, which correlates the recording's 2-bit samples in float:
+on the channel's dumps from the acquisition, against `pyrx.tracking.track` of the same
+satellite, which correlates the recording's 2-bit samples in float. The model's rows run
+from the sync to the end of the recording, the RTL's from 2 s after the sync:
 
 | Loop around | Satellite | Span | Doppler, RMS difference | Code-period start, largest difference |
 |---|---|---|---|---|
-| the model (`fpga/model/tests/test_pilot_loop.py`) | GPS L5 PRN 18, 45 dB-Hz | 3 s | 0.041 Hz | 0.0010 chips |
-| the model | Galileo E5a PRN 8, 41 dB-Hz | 3 s | 0.068 Hz | 0.0017 chips |
-| the RTL over SPI (`fpga/tb/test_loop.py`, `FPGA_SLOW=1 SIM=verilator`) | GPS L5 PRN 18 | 1 s | 0.038 Hz | 0.0010 chips |
+| the model (`fpga/model/tests/test_against_pyrx.py`) | GPS L5 PRN 18, 45 dB-Hz | 28.7 s | 0.052 Hz | 0.0030 chips |
+| the model | Galileo E5a PRN 8, 41 dB-Hz | 28.7 s | 0.068 Hz | 0.0027 chips |
+| the RTL over SPI (`fpga/tb/test_loop.py`, `FPGA_SLOW=1 SIM=verilator`) | GPS L5 PRN 18 | 1 s | 0.040 Hz | 0.0010 chips |
 
 In each run the loop stayed locked and took every 20 ms sum, and in the model runs every data
 symbol that pyrx reads clear of zero (above a tenth of the median soft value) has the same
-sign from the channel's `IPD`/`QPD` sums. The bounds are 1.5 times the model rows. The RTL
-run replays its samples and step schedule through the model and requires every dump's eight
-sums and the final Doppler to be equal. Early and late are the L1 channel's taps, a quarter
+sign from the channel's `IPD`/`QPD` sums. Each row is held to 1.5 times its figures. The RTL
+run starts its channel where the model's channel stood 2,000 epochs after the sync and
+continues the model's loop from there; it replays its samples and step schedule through the
+model and requires every dump's eight sums and the final Doppler to be equal. Early and late are the L1 channel's taps, a quarter
 chip from prompt on the top two bits of the chip fraction: at 0.426 chips per sample the code
 still agrees with pyrx's to 0.002 chips, so no finer spacing was added.
 
@@ -1105,39 +1100,41 @@ The same pilot loop at the target design's sample rate, on a synthetic GPS L5 si
 at 45 dB-Hz, `pyrx.synth.synth_pilot`) in both sample formats, the real one at an IF on
 either side of zero: a local oscillator 5.25 MHz below L5, and one 6.75 MHz above it, whose
 real samples hold the spectrum inverted. `pyrx.tracking.track` works on the quantized
-samples, the values the channel takes, times a constant (2.18 for the I/Q samples, 2.17 for
-the real ones) that brings the channel's prompt sums to the size of pyrx's, since the
-loop's seed carries sums in pyrx's gain; the loop is closed on the model channel's dumps
-from 500 epochs after the sync, for 1.05 s (`fpga/model/tests/test_pilot_loop_38m4.py`):
+samples, the values the channel takes; the loop is closed on the model channel's dumps from
+the acquisition and finds the secondary code at pyrx's epoch, and the two are compared from
+500 epochs after the sync, for 1.1 s (`fpga/model/tests/test_pilot_loop_38m4.py`):
 
 | Samples | Doppler, RMS difference | Code-period start, largest difference |
 |---|---|---|
-| 1-bit I/Q at zero IF | 0.023 Hz | 0.0009 chips |
-| 2-bit real at an IF of 5.25 MHz | 0.028 Hz | 0.0011 chips |
-| 2-bit real at an IF of −6.75 MHz | 0.030 Hz | 0.0010 chips |
+| 1-bit I/Q at zero IF | 0.025 Hz | 0.0016 chips |
+| 2-bit real at an IF of 5.25 MHz | 0.030 Hz | 0.0010 chips |
+| 2-bit real at an IF of −6.75 MHz | 0.110 Hz | 0.0020 chips |
 
-In all three the loop stayed locked and took every 20 ms sum; the bounds are 1.5 times the rows.
+In all three the loop stayed locked and took every 20 ms sum of the compared span; the bounds
+are 1.5 times the rows. The two loops pull in on schedules of their own and enter the Costas
+loop apart, and what is left of that still swings the third row's Doppler 2 s in.
 At 10.23 / 38.4 chips per sample `CODE_STEP_HI` is 1. This is the model alone: nothing in
 the RTL knows the sample rate, and the benches hold it to the model at 24 MHz and 8 MHz.
 
 ### Two bands at common latches
 
 GPS PRN 18 is on both recordings, two channels of one front end on one sample clock
-(L1 C/A at 41.3 dB-Hz, L5 at 45.5 dB-Hz). A C/A channel on input 0 runs the L1 loop from the
-start of the recording and a pilot channel on input 1 the pilot loop from 2000 epochs after
-its sync, each closed on its own dumps, and a measurement strobe every 240,000 samples
-(10 ms) latches both channels on the same sample. Each latch is compared with pyrx's track
-of its file at that sample, and the two bands with each other, over 114 latches in 1.13 s
-(`fpga/model/tests/test_common_latch.py`):
+(L1 C/A at 41.3 dB-Hz, L5 at 45.5 dB-Hz). A C/A channel on input 0 runs the L1 loop and a
+pilot channel on input 1 the pilot loop, each from its acquisition at the start of the
+recording and closed on its own dumps, and from 3.6 s on, 2 s after the pilot's sync, a
+measurement strobe every 240,000 samples (10 ms) latches both channels on the same sample.
+Each latch is compared with pyrx's track of its file at that sample, and the two bands with
+each other, over 110 latches in 1.09 s (`fpga/model/tests/test_common_latch.py`):
 
 | Between the bands, each taken against pyrx | Largest | Bound |
 |---|---|---|
-| the code phase at the latch, as time | 0.98 ns | 1.47 ns |
-| the carrier phase's change since the first latch | 0.0038 cycles | 0.0057 cycles |
+| the code phase at the latch, as time | 0.80 ns | 1.20 ns |
+| the carrier phase's change since the first latch | 0.0049 cycles | 0.0074 cycles |
 
 An L5 latch taken one sample late reads 42 ns. The RTL run (`common_latch_rtl` in
 `fpga/tb/test_loop.py`, with `FPGA_SLOW=1 SIM=verilator`, five minutes) drives a
-two-channel core over SPI the same way, one lane serving both channels: 4,700 C/A dumps,
+two-channel core over SPI, its pilot channel started where the model's stood 2,000 epochs
+after the sync, one lane serving both channels: 4,700 C/A dumps,
 1,185 pilot dumps and 118 common latches, every dump, step word and latch equal to what the
 model's two loops give on the same samples.
 

@@ -1,15 +1,15 @@
-"""Make the dump streams of the model's loops on the sets' recordings.
+"""Make the dump streams of the model's L1 loops on the sets' recordings.
 
     python fpga/model/tests/freeze_streams.py OUT [--workers N] [--only NAME ...]
 
-reads `OUT/acq/` and `OUT/tracks/` (made by `pyrx/tests/freeze.py`) and writes
-`OUT/streams/<track>.stream`, one record per dump the channel gives:
+reads `OUT/acq/` (made by `pyrx/tests/freeze.py`) and writes `OUT/streams/<track>.stream`,
+one record per dump the channel gives, for every GPS L1 C/A track: the loop from the
+acquisition, the channel started in mid-period at the slice's first sample (so the first
+record is the partial dump the loop skips).
 
-- GPS L1 C/A: the loop from the acquisition, the channel started in mid-period at the slice's
-  first sample (so the first record is the partial dump the loop skips);
-- GPS L5 and Galileo E5a: the pilot loop that takes over pyrx's track `FREEZE_SEED_EPOCHS`
-  epochs after its secondary sync, on a channel started where pyrx's NCOs stood. A pilot
-  whose pyrx track has no such epoch gets no stream and is listed.
+The kept streams of GPS L5 and Galileo E5a were made by a pilot loop that took over pyrx's
+track 2,000 epochs after its secondary sync, on a channel started where pyrx's NCOs stood.
+The loop no longer has that start, and this script does not make those streams.
 
 PYRX_CAPTURES names the recordings' directory. The quantized samples go to `OUT/work/` and
 are removed at the end. Two runs of one commit give the same bytes.
@@ -33,7 +33,7 @@ import fpgamodel
 from fpgamodel import stream
 from fpgamodel.channel import Channel
 from fpgamodel.compare import start_phase
-from fpgamodel.loop import PilotTracker, Tracker, channel_start, pilot_seed, track_model
+from fpgamodel.loop import Tracker, track_model
 from fpgamodel.quantize import code_bits, to_iq_sign, to_sign_mag
 
 REPO = Path(__file__).resolve().parents[3]
@@ -44,7 +44,6 @@ import freeze_set
 from freeze import captures, sources
 from freeze_set import BAND, FS, SETS
 
-FREEZE_SEED_EPOCHS = 2000  # after pyrx's sync: where a seeded pilot stream starts
 BLOCK = 6_000_000  # samples quantized at a time
 
 
@@ -86,7 +85,7 @@ def channel(signal: str, prn: int, iq: bool) -> Channel:
 
 class Recorder:
     """A tracker that keeps one record of every dump it is given: what the channel held at
-    the dump and what the loop holds after its update."""
+    the dump and what the loop holds after its update (no L1 loop coasts)."""
 
     def __init__(self, ch: Channel, tracker, first: int):
         self.ch, self.t, self.first = ch, tracker, first
@@ -110,7 +109,7 @@ class Recorder:
                 *stream.split_code(steps[1]),
                 t.locked,
                 t.fading,
-                getattr(t, "coasting", False),
+                False,
                 t.doppler,
                 t.cn0,
                 t.rate_offset,
@@ -142,50 +141,13 @@ def l1_stream(name: str, acq: dict, codes: np.ndarray):
     return values, recorder.records()
 
 
-def seeded_start(ref, signal: str, prn: int, f_if: float):
-    """Where a frozen seeded pilot stream starts: (the seed, the index in the recording of the
-    channel's first sample, its carrier phase word, quarter-chip index and fraction); None
-    for a track without a sync or one that ends before the seed's epoch."""
-    spec = SIGNALS[signal]
-    if ref.sec_sync is None or ref.sec_sync + FREEZE_SEED_EPOCHS >= len(ref.t):
-        return None
-    k0 = ref.sec_sync + FREEZE_SEED_EPOCHS
-    return pilot_seed(ref, spec, prn, k0), *channel_start(ref, spec, k0, FS, f_if)
-
-
-def pilot_stream(name: str, ref, codes: np.ndarray):
-    """(header values, records) of the seeded pilot loop, or None."""
-    set_name, signal, prn = freeze_set.parse(name)
-    rec = freeze_set.source(set_name, BAND[signal])
-    start = seeded_start(ref, signal, prn, rec.f_if)
-    if start is None:
-        return None
-    seed, first, carr_phase, chip_q, frac = start
-    ch = channel(signal, prn, rec.iq)
-    tracker = PilotTracker(SIGNALS[signal], prn, FS, rec.f_if, seed=seed)
-    ch.set_steps(*tracker.steps())
-    ch.set_phase(carr_phase, frac, chip_q)
-    ch.enabled = True
-    recorder = Recorder(ch, tracker, first)
-    track_model(ch, recorder, codes[first - freeze_set.first_sample(set_name) :])
-    values = {"f_if": rec.f_if, "doppler0": seed.doppler, "cn0_0": seed.cn0, "skip_first": False}
-    return values, recorder.records()
-
-
 def _job(job):
     name, acq, out, src = job
     out = Path(out)
     t0 = time.time()
     set_name, signal, prn = freeze_set.parse(name)
     codes = np.load(out / "work" / f"{set_name}_{BAND[signal]}.npy", mmap_mode="r")
-    if SIGNALS[signal].pilot:
-        ref = baseline.to_track(baseline.read(out / "tracks" / f"{name}.track"))
-        made = pilot_stream(name, ref, codes)
-        if made is None:
-            return f"{name}: no stream (no epoch {FREEZE_SEED_EPOCHS} after a sync in pyrx's track)"
-    else:
-        made = l1_stream(name, acq, codes)
-    values, records = made
+    values, records = l1_stream(name, acq, codes)
     tools = baseline.tools()
     header = stream.Header(
         version=1,
@@ -198,10 +160,8 @@ def _job(job):
     )
     stream.write(out / "streams" / f"{name}.stream", header, records)
     locked = "locked" if records["locked"][-1] else f"lost at dump {len(records)}"
-    return (
-        f"{name}: {len(records)} dumps, {locked}, {int(records['fading'].sum())} held, "
-        f"{int(records['coasting'].sum())} with the coast level, {time.time() - t0:.0f} s"
-    )
+    held = int(records["fading"].sum())
+    return f"{name}: {len(records)} dumps, {locked}, {held} held, {time.time() - t0:.0f} s"
 
 
 def main(argv=None) -> None:
@@ -221,6 +181,7 @@ def main(argv=None) -> None:
             raise SystemExit(f"{path} was made by other sources than this checkout's")
         acq = baseline.read(path)
         names = freeze_set.tracks(set_name, acq, loops_only=True)
+        names = [n for n in names if not SIGNALS[freeze_set.parse(n)[1]].pilot]
         jobs += [(n, acq, str(args.out), src) for n in names]
     if args.only is not None:
         unknown = set(args.only) - {j[0] for j in jobs}

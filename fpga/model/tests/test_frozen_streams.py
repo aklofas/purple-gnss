@@ -1,27 +1,29 @@
-"""The model's loops against their recorded dump streams.
+"""The model's L1 loop against its recorded dump streams.
 
 The streams were made once (`freeze_streams.py`) on the sets' recordings and are kept beside
 them, under `loops/frozen/streams/` of the captures directory; `frozen_streams.sha256` lists
-their digests. A loop fed a stream's sums, dump for dump, must give the stream's step words,
-flags and Doppler, and its other doubles within the bounds of `WITHIN`: the streams were
-made by loops that formed a power through `hypot` and a mean in pairs, forms a loop in
+their digests. An L1 loop fed a stream's sums, dump for dump, must give the stream's step
+words, flags and Doppler, and its other doubles within the bounds of `WITHIN`: the streams
+were made by loops that formed a power through `hypot` and a mean in pairs, forms a loop in
 another language does not have, and today's loops keep to forms it has. The streams are
 never made again to fit a change of the loops.
+
+The streams of GPS L5 and Galileo E5a were made by a pilot loop that took over pyrx's track
+after the secondary code's sync. The loop no longer has that start: those streams are kept
+and held to their digests, and no loop is run on them. The pilot loop from the acquisition
+is held to pyrx in `test_pilot_cold.py` and `test_against_pyrx.py`.
 """
 
 import hashlib
 from pathlib import Path
 
-import baseline
-import freeze_streams
 import numpy as np
 import pytest
 from conftest import capture_file
-from pyrx.signalspec import SIGNALS
 
 from fpgamodel import stream
 from fpgamodel.channel import Dump
-from fpgamodel.loop import ENDED_NO, PilotTracker, Tracker
+from fpgamodel.loop import ENDED_NO, Tracker
 
 FROZEN = "loops/frozen"
 DIGESTS = Path(__file__).parent / "frozen_streams.sha256"
@@ -101,22 +103,8 @@ def replay_l1(header: stream.Header, records: np.ndarray) -> tuple[int | None, d
     return compare(_replay(tracker, records), records)
 
 
-def replay_seeded(header: stream.Header, records: np.ndarray, ref) -> tuple[int | None, dict]:
-    """The same for a seeded pilot stream; the seed is taken from `ref`, pyrx's reference
-    track of the satellite, at the epoch the stream was made from."""
-    seed = freeze_streams.seeded_start(ref, header.signal, header.prn, header.f_if)[0]
-    assert (seed.doppler, seed.cn0) == (header.doppler0, header.cn0_0)
-    spec = SIGNALS[header.signal]
-    tracker = PilotTracker(spec, header.prn, header.fs, header.f_if, skip_first=header.skip_first, seed=seed)
-    return compare(_replay(tracker, records), records)
-
-
 def _stream(captures, name: str):
     return stream.read(capture_file(captures, f"{FROZEN}/streams/{name}.stream"))
-
-
-def _reference_track(captures, name: str):
-    return baseline.to_track(baseline.read(capture_file(captures, f"{FROZEN}/tracks/{name}.track")))
 
 
 def test_the_frozen_streams_are_the_ones_recorded(captures):
@@ -137,15 +125,6 @@ def test_the_l1_loop_gives_its_frozen_stream(name, captures):
     assert first is None
 
 
-@pytest.mark.parametrize("name", PILOTS)
-def test_the_seeded_pilot_loop_gives_its_frozen_stream(name, captures):
-    header, records = _stream(captures, name)
-    assert header.version == 1 and header.signal in ("L5", "E5A") and not header.skip_first
-    first, largest = replay_seeded(header, records, _reference_track(captures, name))
-    print(name, largest)
-    assert first is None
-
-
 def test_one_bit_of_a_step_word_is_found(captures):
     header, records = _stream(captures, L1[0])
     for field, bit in (("carr_step", 0), ("code_lo", 31), ("carr_step", 17)):
@@ -155,35 +134,33 @@ def test_one_bit_of_a_step_word_is_found(captures):
 
 
 def test_a_changed_flag_and_a_changed_double_are_found(captures):
-    header, records = _stream(captures, PILOTS[0])
-    ref = _reference_track(captures, PILOTS[0])
+    header, records = _stream(captures, L1[0])
     changed = records.copy()
     changed["fading"][777] ^= 1
-    assert replay_seeded(header, changed, ref)[0] == 777
+    assert replay_l1(header, changed)[0] == 777
     changed = records.copy()
     changed["doppler"][10] = np.nextafter(changed["doppler"][10], np.inf)
-    assert replay_seeded(header, changed, ref)[0] == 10
+    assert replay_l1(header, changed)[0] == 10
     changed = records.copy()
     assert np.isnan(changed["phase_lock"][0])  # no window has closed yet
     changed["phase_lock"][0] = 0.0
-    assert replay_seeded(header, changed, ref)[0] == 0
+    assert replay_l1(header, changed)[0] == 0
     changed = records.copy()
     assert not np.isnan(changed["phase_lock"][5000])
     changed["phase_lock"][5000] = np.nan
-    assert replay_seeded(header, changed, ref)[0] == 5000
+    assert replay_l1(header, changed)[0] == 5000
 
 
 def test_a_bounded_double_is_held_to_its_bound(captures):
-    header, records = _stream(captures, PILOTS[0])
-    ref = _reference_track(captures, PILOTS[0])
+    header, records = _stream(captures, L1[0])
     for name, bound in WITHIN.items():
         changed = records.copy()
         changed[name][6000] += 2.0 * bound
-        first, largest = replay_seeded(header, changed, ref)
+        first, largest = replay_l1(header, changed)
         assert first == 6000 and largest[name] == pytest.approx(2.0 * bound, rel=0.01)
         changed = records.copy()
         changed[name][6000] += 0.5 * bound
-        first, largest = replay_seeded(header, changed, ref)
+        first, largest = replay_l1(header, changed)
         assert first is None and largest[name] == pytest.approx(0.5 * bound, rel=0.01)
 
 

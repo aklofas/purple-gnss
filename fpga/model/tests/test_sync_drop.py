@@ -261,17 +261,3 @@ def test_a_sum_lost_to_a_gap_is_not_one_of_the_ten():
     assert _with(r, EV_COAST) == [1519, 1539, 1559, *range(1599, 1720, 20)]
     assert _with(r, EV_SYNC_DROPPED) == [1719]
     assert _with(r, EV_SYNC) == [1499, 1731] and r[1731].sync_origin == 1712
-
-
-def test_a_seeded_loop_s_sync_is_not_on_trial():
-    # a loop that takes over a synced track holds a sync that stood: ten coasted sums in
-    # a row are an outage, not a drop
-    from pyrx.tracking import CarrierLoop
-
-    from fpgamodel.loop import PilotSeed
-
-    seed = PilotSeed(4000, 0.0, 45.0, 1480, 1, CarrierLoop(), 0j, 0.0, 0, 0.0, 0.0, 0.0)
-    loop = PilotTracker(L5, 1, FS, 0.0, seed=seed)
-    results = [loop.update(d) for d in scripted.tone(400, size=0, first=4001)]
-    assert sum(bool(r.events & EV_COAST) for r in results) == 20
-    assert not any(r.events & EV_SYNC_DROPPED for r in results) and results[-1].sync_polarity == 1

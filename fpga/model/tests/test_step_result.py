@@ -12,7 +12,6 @@ import scripted
 from pyrx.codes import CA_CHIP_RATE, gps_ca
 from pyrx.signals import L1_FREQ
 from pyrx.signalspec import L5
-from pyrx.tracking import CarrierLoop
 
 from fpgamodel import stream
 from fpgamodel.channel import Channel, Dump, code_step, nco_step
@@ -25,7 +24,6 @@ from fpgamodel.loop import (
     EV_SYMBOL,
     EV_SYNC,
     EV_WINDOW,
-    PilotSeed,
     PilotTracker,
     StepResult,
     Tracker,
@@ -37,7 +35,7 @@ FS, F_IF = 24e6, 6.0e6
 PRN = 18
 SEC = L5.secondary(PRN)
 OTHER = ~EV_SYMBOL  # every event but a data symbol's end, which a pilot gives every 10 ms
-K0 = 4000  # a pilot seed's epoch: a 1 s window and, with the origin at 0, a 20 ms sum start
+K0 = 4000  # where a synced pilot loop is taken: a 1 s window and a 20 ms sum start here
 
 
 def _dump(k, ip=1000, qp=0, ie=0, il=0):
@@ -49,12 +47,7 @@ def _turning(k, turn):
 
 
 def _pilot(cn0=40.0, doppler=100.0, fs=FS):
-    seed = PilotSeed(
-        epoch=K0, doppler=doppler, cn0=cn0, sec_origin=0, sec_polarity=1,
-        carrier=CarrierLoop(fade_ref=1e6), coh_acc=0j, coh_pow=0.0, coh_n=0,
-        sum_e=0.0, sum_l=0.0, rate_offset=0.0,
-    )  # fmt: skip
-    return PilotTracker(L5, PRN, fs, 0.0, seed=seed)
+    return scripted.synced_pilot(L5, PRN, fs, doppler, cn0, epochs=K0)
 
 
 def _pilot_dump(tr, size=1000, phase=0.0):

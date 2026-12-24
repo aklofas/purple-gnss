@@ -84,3 +84,19 @@ def test_regmap_0x0500_sizes_the_dump_burst_by_the_build():
     # 32 channel slots, at 0x1000 to 0x2F00
     assert R.N_SLOTS == 32 and R.ch(R.N_SLOTS - 1, 0) == 0x2F00
     assert not any(hasattr(R, name) for name in ("DUMP_CLEAR", "EPOCH", "EPOCH_HEAD", "MEAS_EPOCH"))
+
+
+def test_the_takeover_is_gone():
+    # a pilot loop once started from a pyrx track's state; no file of the repository names
+    # what that took
+    root = Path(__file__).resolve().parents[3]
+    listed = subprocess.run(
+        ["git", "ls-files", "-z"], cwd=root, capture_output=True, check=True
+    ).stdout.split(b"\0")
+    names = [b"pilot" + b"_seed", b"Pilot" + b"Seed", b"channel" + b"_start"]
+    holders = []
+    for name in filter(None, listed):
+        path = root / name.decode()
+        if path.is_file() and any(n in path.read_bytes() for n in names):
+            holders.append(name.decode())
+    assert holders == []
