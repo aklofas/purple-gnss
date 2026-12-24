@@ -527,6 +527,31 @@ def test_a_wrong_crc_without_a_mark_is_an_unmarked_mismatch():
     assert v.unmarked_mismatch
 
 
+def test_a_slot_that_returns_no_dump_in_a_second_does_not_hold():
+    good = service_console()
+    # slot 1's count stands still after the first second, with the model's CRC through it
+    stalled = good
+    for sec in (2, 3):
+        stalled = replaced(stalled, s_line(sec, 1), s_line(sec, 1, count=PER_SEC))
+    v = judge_service(stalled)
+    assert (v.status, v.reasons) == (1, ["slot 1: no dump in second 2"])
+    # every slot, as after a core that was reset
+    for k in (0, 2, 3):
+        for sec in (2, 3):
+            stalled = replaced(stalled, s_line(sec, k), s_line(sec, k, count=PER_SEC))
+    v = judge_service(stalled)
+    assert (v.status, v.reasons) == (1, [f"slot {k}: no dump in second 2" for k in range(4)])
+    # a slot that never returned one: the CRC of no dump is the model's
+    never = good
+    for sec in (1, 2, 3):
+        never = replaced(never, s_line(sec, 2), s_line(sec, 2, count=0, crc=0))
+    v = judge_service(never)
+    assert (v.status, v.line()) == (1, "DOES NOT HOLD slot 2: no dump in second 1")
+    # in the last second alone
+    last = replaced(good, s_line(3, 0), s_line(3, 0, count=2 * PER_SEC))
+    assert judge_service(last).reasons == ["slot 0: no dump in second 3"]
+
+
 def marked(lines: list[str], k: int, at: int, crc: int | None = None) -> list[str]:
     """The console with slot k marked at count `at`: its K line, and from there on S lines
     with a mark and a CRC the model does not have."""
