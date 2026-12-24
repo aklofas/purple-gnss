@@ -10,11 +10,18 @@ from pyrx.codes import CA_CHIP_RATE, CA_PERIOD, gps_ca
 from pyrx.samples import ArraySamples, SampleFile, read_samples
 from pyrx.signals import L1_FREQ
 from pyrx.synth import synth_l1ca
-from pyrx.tracking import PLI_LOCKED, T_CN0, T_FLL_PULLIN, track_l1ca
+from pyrx.tracking import (
+    MODEL_L1_PULL_IN,
+    PLI_LOCKED,
+    T_CN0,
+    T_FLL_PULLIN,
+    lock_value,
+    track_l1ca,
+)
 
 from fpgamodel.channel import Channel, Dump, nco_step
 from fpgamodel.compare import start_phase
-from fpgamodel.loop import B_FLL, Epoch, Tracker, compare_with_pyrx, track_model
+from fpgamodel.loop import Epoch, Tracker, compare_with_pyrx, track_model
 from fpgamodel.quantize import code_bits, to_sign_mag
 
 FS, F_IF = 24e6, 6.0e6
@@ -33,7 +40,7 @@ def test_tracker_steps_follow_doppler():
 
 def test_an_update_returns_the_steps_of_the_doppler_it_just_set():
     # prompts that turn by 0.1 rad from each dump to the next: every update of the pull-in
-    # after the first raises the Doppler by B_FLL / 0.25 * 0.1 / 2 pi, about 0.32 Hz or 57
+    # after the first raises the Doppler by 5 Hz / 0.25 * 0.1 / 2 pi, about 0.32 Hz or 57
     # carrier step words at 24 MHz. The words an update returns hold its own correction
     turn = 0.1
     t = Tracker(FS, F_IF, doppler=0.0)
@@ -43,7 +50,7 @@ def test_an_update_returns_the_steps_of_the_doppler_it_just_set():
         returned = t.update(Dump(k, 0, 0, *prompt, 0, 0, 0))
         assert returned == t.steps()
         carr.append(returned[0])
-    per_dump = B_FLL[0] / 0.25 * turn / (2.0 * pi)
+    per_dump = MODEL_L1_PULL_IN[0][1] / 0.25 * turn / (2.0 * pi)
     expected = [nco_step(F_IF + (k - 1) * per_dump, FS) for k in range(1, 5)]
     assert expected == [2**30, 2**30 + 57, 2**30 + 114, 2**30 + 171]
     assert max(abs(a - b) for a, b in zip(carr, expected, strict=True)) <= 1
@@ -288,19 +295,26 @@ def test_noise_alone_loses_lock_two_windows_after_pull_in():
 
 
 def test_phase_lock_indicator_is_pyrx_window_for_window():
-    # on pyrx's own prompts the indicator is the same sums in the same order: equal to the bit
-    # in every window, the pull-in's included
+    # on pyrx's own prompts the indicator is pyrx's function of the same two sums in the same
+    # order, in every window, the pull-in's included. The power is I*I + Q*Q here; pyrx
+    # squares the prompt's magnitude, and its indicator differs in the last places
     x, _ = _synthetic(40.0, duration=4.2)
     ref = track_l1ca(ArraySamples(x, FS_SYN), F_IF_SYN, 7, 0.0, DOPPLER_SYN + 5.0, 45.0)
     tracker = Tracker(FS_SYN, F_IF_SYN, DOPPLER_SYN + 5.0, 45.0)
     assert np.isnan(tracker.phase_lock)
     windows = []
+    sum_d = power = 0.0
     for k in range(len(ref.t)):
         prompt, early, late = ref.corr[k][:3]
         tracker.update(Dump(k + 1, early.real, early.imag, prompt.real, prompt.imag, late.real, late.imag, 0))
+        re, im = float(prompt.real), float(prompt.imag)
+        sum_d += re * re - im * im
+        power += re * re + im * im
         if (k + 1) % N_CN0 == 0:
             windows.append(tracker.phase_lock)
-            assert tracker.phase_lock == ref.phase_lock[k]
+            assert tracker.phase_lock == lock_value(sum_d, power)[0]
+            assert tracker.phase_lock == pytest.approx(ref.phase_lock[k], abs=1e-12)
+            sum_d = power = 0.0
     assert len(windows) == 4 and min(windows[1:]) > 0.8
     assert tracker.locked
 
@@ -359,7 +373,9 @@ def test_the_pull_in_window_is_judged_on_cn0_alone():
 def test_the_exempt_window_is_pyrx_first_cn0_window_whatever_the_pull_in_lasts(monkeypatch):
     # pyrx exempts the first C/N0 window; a pull-in shorter than that window must not make
     # the model judge it
-    monkeypatch.setattr("fpgamodel.loop.T_FLL_PULLIN", T_CN0 / 2)
+    half = round(T_CN0 / CA_PERIOD) // 2
+    short = ((half // 2 - 1, 5.0, 1, False), (half, 2.0, 1, False))
+    monkeypatch.setattr("fpgamodel.loop.MODEL_L1_PULL_IN", short)
     tracker = Tracker(FS_SYN, F_IF_SYN, 0.0)
     k = _window(tracker, 0, _spinning)
     _window(tracker, k, _spinning)

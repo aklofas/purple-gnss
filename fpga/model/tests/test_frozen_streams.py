@@ -3,7 +3,10 @@
 The streams were made once (`freeze_streams.py`) on the sets' recordings and are kept beside
 them, under `loops/frozen/streams/` of the captures directory; `frozen_streams.sha256` lists
 their digests. A loop fed a stream's sums, dump for dump, must give the stream's step words,
-flags and doubles. The streams are never made again to fit a change of the loops.
+flags and Doppler, and its other doubles within the bounds of `WITHIN`: the streams were
+made by loops that formed a power through `hypot` and a mean in pairs, forms a loop in
+another language does not have, and today's loops keep to forms it has. The streams are
+never made again to fit a change of the loops.
 """
 
 import hashlib
@@ -26,10 +29,11 @@ LISTED = dict(reversed(line.split()) for line in DIGESTS.read_text().splitlines(
 STREAMS = [Path(name).stem for name in LISTED]
 L1 = [n for n in STREAMS if "-L1CA-" in n]
 PILOTS = [n for n in STREAMS if "-L1CA-" not in n]
-LOOP_FIELDS = (
-    "carr_step", "code_lo", "code_hi", "locked", "fading", "coasting",
-    "doppler", "cn0", "rate_offset", "phase_lock",
-)  # fmt: skip
+EXACT = ("carr_step", "code_lo", "code_hi", "locked", "fading", "coasting", "doppler")
+# dB-Hz, chips per second, a ratio; the largest differences over the streams are 2.1e-12,
+# 1.1e-16 and 2.2e-16
+WITHIN = {"cn0": 1e-9, "rate_offset": 1e-12, "phase_lock": 1e-12}
+LOOP_FIELDS = (*EXACT, *WITHIN)
 
 pytestmark = pytest.mark.needs_captures(FROZEN)
 
@@ -63,30 +67,47 @@ def _replay(tracker, records: np.ndarray) -> np.ndarray:
     return got
 
 
-def first_difference(got: np.ndarray, want: np.ndarray) -> int | None:
-    """The index of the first record whose bytes differ, None when all are equal."""
-    size = want.dtype.itemsize
-    a = np.frombuffer(got.tobytes(), dtype=np.uint8).reshape(-1, size)
-    b = np.frombuffer(want.tobytes(), dtype=np.uint8).reshape(-1, size)
-    differs = np.flatnonzero((a != b).any(axis=1))
-    return int(differs[0]) if len(differs) else None
+def _bits(column: np.ndarray) -> np.ndarray:
+    """A column's values as unsigned integers of their width: equal bits, equal values."""
+    column = np.ascontiguousarray(column)
+    return column.view(f"<u{column.dtype.itemsize}")
 
 
-def replay_l1(header: streamfile.Header, records: np.ndarray) -> int | None:
-    """The model's L1 loop from a stream's starting values, fed the stream's sums: the first
-    record whose step words, flags or doubles differ from the stream's, None when none does."""
+def compare(got: np.ndarray, want: np.ndarray) -> tuple[int | None, dict[str, float]]:
+    """(The index of the first record that differs, None when none does; the largest
+    difference of each bounded double.) The step words, the flags and the Doppler must be
+    equal bit for bit; a bounded double must lie within its bound of `WITHIN`, and be nan
+    where and only where the stream's is."""
+    differs = np.zeros(len(want), dtype=bool)
+    for name in EXACT:
+        differs |= _bits(got[name]) != _bits(want[name])
+    largest = {}
+    for name, bound in WITHIN.items():
+        a, b = got[name], want[name]
+        valid = ~np.isnan(b)
+        differs |= np.isnan(a) == valid
+        off = np.abs(a[valid & ~np.isnan(a)] - b[valid & ~np.isnan(a)])
+        largest[name] = float(off.max()) if len(off) else 0.0
+        differs[valid & ~np.isnan(a)] |= off > bound
+    first = np.flatnonzero(differs)
+    return (int(first[0]) if len(first) else None), largest
+
+
+def replay_l1(header: streamfile.Header, records: np.ndarray) -> tuple[int | None, dict]:
+    """The model's L1 loop from a stream's starting values, fed the stream's sums, against
+    the stream as `compare` judges it."""
     tracker = Tracker(header.fs, header.f_if, header.doppler0, header.cn0_0, header.skip_first)
-    return first_difference(_replay(tracker, records), records)
+    return compare(_replay(tracker, records), records)
 
 
-def replay_seeded(header: streamfile.Header, records: np.ndarray, ref) -> int | None:
+def replay_seeded(header: streamfile.Header, records: np.ndarray, ref) -> tuple[int | None, dict]:
     """The same for a seeded pilot stream; the seed is taken from `ref`, pyrx's reference
     track of the satellite, at the epoch the stream was made from."""
     seed = freeze_streams.seeded_start(ref, header.signal, header.prn, header.f_if)[0]
     assert (seed.doppler, seed.cn0) == (header.doppler0, header.cn0_0)
     spec = SIGNALS[header.signal]
     tracker = PilotTracker(spec, header.prn, header.fs, header.f_if, seed, header.skip_first)
-    return first_difference(_replay(tracker, records), records)
+    return compare(_replay(tracker, records), records)
 
 
 def _stream(captures, name: str):
@@ -110,14 +131,18 @@ def test_the_frozen_streams_are_the_ones_recorded(captures):
 def test_the_l1_loop_gives_its_frozen_stream(name, captures):
     header, records = _stream(captures, name)
     assert header.version == 1 and header.signal == "L1CA" and header.skip_first
-    assert replay_l1(header, records) is None
+    first, largest = replay_l1(header, records)
+    print(name, largest)
+    assert first is None
 
 
 @pytest.mark.parametrize("name", PILOTS)
 def test_the_seeded_pilot_loop_gives_its_frozen_stream(name, captures):
     header, records = _stream(captures, name)
     assert header.version == 1 and header.signal in ("L5", "E5A") and not header.skip_first
-    assert replay_seeded(header, records, _reference_track(captures, name)) is None
+    first, largest = replay_seeded(header, records, _reference_track(captures, name))
+    print(name, largest)
+    assert first is None
 
 
 def test_one_bit_of_a_step_word_is_found(captures):
@@ -125,7 +150,7 @@ def test_one_bit_of_a_step_word_is_found(captures):
     for field, bit in (("carr_step", 0), ("code_lo", 31), ("carr_step", 17)):
         changed = records.copy()
         changed[field][4321] ^= 1 << bit
-        assert replay_l1(header, changed) == 4321
+        assert replay_l1(header, changed)[0] == 4321
 
 
 def test_a_changed_flag_and_a_changed_double_are_found(captures):
@@ -133,14 +158,32 @@ def test_a_changed_flag_and_a_changed_double_are_found(captures):
     ref = _reference_track(captures, PILOTS[0])
     changed = records.copy()
     changed["fading"][777] ^= 1
-    assert replay_seeded(header, changed, ref) == 777
+    assert replay_seeded(header, changed, ref)[0] == 777
     changed = records.copy()
     changed["doppler"][10] = np.nextafter(changed["doppler"][10], np.inf)
-    assert replay_seeded(header, changed, ref) == 10
+    assert replay_seeded(header, changed, ref)[0] == 10
     changed = records.copy()
     assert np.isnan(changed["phase_lock"][0])  # no window has closed yet
     changed["phase_lock"][0] = 0.0
-    assert replay_seeded(header, changed, ref) == 0
+    assert replay_seeded(header, changed, ref)[0] == 0
+    changed = records.copy()
+    assert not np.isnan(changed["phase_lock"][5000])
+    changed["phase_lock"][5000] = np.nan
+    assert replay_seeded(header, changed, ref)[0] == 5000
+
+
+def test_a_bounded_double_is_held_to_its_bound(captures):
+    header, records = _stream(captures, PILOTS[0])
+    ref = _reference_track(captures, PILOTS[0])
+    for name, bound in WITHIN.items():
+        changed = records.copy()
+        changed[name][6000] += 2.0 * bound
+        first, largest = replay_seeded(header, changed, ref)
+        assert first == 6000 and largest[name] == pytest.approx(2.0 * bound, rel=0.01)
+        changed = records.copy()
+        changed[name][6000] += 0.5 * bound
+        first, largest = replay_seeded(header, changed, ref)
+        assert first is None and largest[name] == pytest.approx(0.5 * bound, rel=0.01)
 
 
 def test_one_input_sign_is_found(captures):
@@ -151,7 +194,7 @@ def test_one_input_sign_is_found(captures):
         changed = records.copy()
         assert changed["sums"][index, 2] != 0
         changed["sums"][index, 2] = -changed["sums"][index, 2]
-        assert replay_l1(header, changed) == index
+        assert replay_l1(header, changed)[0] == index
 
 
 def test_a_stream_holds_every_dump_from_the_first(captures):
