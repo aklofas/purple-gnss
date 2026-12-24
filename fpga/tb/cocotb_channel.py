@@ -131,6 +131,42 @@ async def valid_gaps_do_not_change_dumps(dut):
 
 
 @cocotb.test()
+async def stream_in_slices_equals_one_stream(dut):
+    # a recording played in slices, the sample valid low between them for a clock or for
+    # hundreds: a slice that ends with the sample that ends a period, one sample before it
+    # and one after, in the middle of a period, slices of a single sample, and a stream
+    # stopped and started twice with no sample between. The dumps, their counts and the
+    # state the channel is left in are the unbroken stream's
+    doppler, phase = -1500.0, (0x1234_5678, 0x9ABC_DEF0, 2000)
+    codes = synthetic_codes(PRN, FS, F_IF, doppler, 0, 100_000, 45.0)
+    m = model(dut, doppler=doppler, phase=phase)
+    expected = m.run(codes[:-1])
+    d1, d2 = expected[0].sample, expected[1].sample  # the samples taken at the first two dumps
+    assert len(expected) >= 3 and d1 < PERIOD_SAMPLES
+    bench = await setup(dut, doppler=doppler, phase=phase)
+    await bench.load_samples(codes)
+    bench.stream()
+    # (the first sample of the next slice, the clocks the stream stands before it)
+    slices = [(7, 1), (d1 - 1, 3), (d1, 500), (d1 + 1, 2), (d1 + PERIOD_SAMPLES // 2, 40),
+              (d2 - 1, 1), (d2, 1), (d2 + 1, 1), (d2 + 1000, 120)]  # fmt: skip
+    for k, clocks in slices:
+        await bench.pause_at(k)
+        await ClockCycles(dut.clk, clocks)
+        if k == d1 + 1:
+            for _ in range(2):  # stopped and started again where it stands
+                bench.stream(False)
+                await ClockCycles(dut.clk, 3)
+                bench.stream()
+                await ClockCycles(dut.clk, 3)
+        bench.resume()
+    # the state before the stream's last sample, as the latch holds it
+    await bench.strobe_with_sample(len(codes) - 1)
+    assert await bench.latched() == _latch_of(m.measurement())
+    await bench.finish()
+    assert_dumps_equal(bench.dumps, expected + m.run(codes[-1:]))
+
+
+@cocotb.test()
 async def step_update_one_sample_before_dump(dut):
     doppler, new_doppler = 1000.0, 4000.0
     codes = synthetic_codes(PRN, FS, F_IF, doppler, 0, 72_000, 200.0)
