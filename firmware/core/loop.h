@@ -1,0 +1,114 @@
+/*
+ * The tracking loops of one channel: from the sums of each dump, the carrier and code
+ * step words for the next code period.
+ *
+ * This is the model's loop (fpga/model, fpgamodel.loop) in C, line for line, and it keeps
+ * to the arithmetic that module states: binary64 throughout, every operation rounded once
+ * in the order written, nothing fused; powers of the integer sums formed in 64-bit
+ * integers and converted once; sqrt for a magnitude, rint for the words. Built with the
+ * model's C library it gives the model's results in every field, the doubles bit for bit;
+ * on another library the words and the decisions.
+ *
+ * A dump is one code period of 1 ms. The loop is told how many dumps were lost before the
+ * one it is given, never a dump count, and its own count of epochs is 64 bits wide: it
+ * does not wrap. Nothing here allocates, waits or calls a kernel.
+ */
+#ifndef LOOP_H
+#define LOOP_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+enum loop_signal { LOOP_L1CA, LOOP_L5, LOOP_E5A };
+
+/* Why a track has ended: the lock was lost; more dumps were lost than a loop rides
+   through; a step word the running channel cannot take, either a code word whose high
+   part is not the one the channel was started with (the channel takes only the low part
+   while it runs), or a carrier or a chip rate that no word says, which the model refuses:
+   a carrier at or past the sample rate, a chip rate that is negative or reaches it. */
+enum { LOOP_ENDED_NO, LOOP_ENDED_LOCK, LOOP_ENDED_GAP, LOOP_ENDED_CODE_HIGH };
+
+/* What happened at one dump: a lock window closed; a coherent sum was completed, and the
+   loop coasted on it; the secondary code was found, or its sync dropped; dumps were lost
+   before this one; the step words of the dump before reached the channel late; a data
+   symbol ended. */
+enum {
+    LOOP_EV_WINDOW = 1, LOOP_EV_SUM = 2, LOOP_EV_COAST = 4, LOOP_EV_SYNC = 8,
+    LOOP_EV_SYNC_DROPPED = 16, LOOP_EV_GAP = 32, LOOP_EV_LATE = 64, LOOP_EV_SYMBOL = 128
+};
+
+#define LOOP_GAP_LIMIT 100u /* lost dumps in a row a loop rides through */
+
+/* A loop's start: the signal and its PRN, the sample rate and the IF in Hz, the
+   acquisition's Doppler in Hz and C/N0 in dB-Hz. skip_first drops the first dump: a
+   channel started in mid-period dumps a partial period first. */
+struct loop_config {
+    enum loop_signal signal;
+    uint32_t prn;
+    double fs, f_if, doppler, cn0;
+    bool skip_first;
+};
+
+/* What one update gives, the model's StepResult field for field. No double is ever nan: a
+   value that is not valid is 0.0 and its flag says so. */
+struct loop_result {
+    uint64_t epoch;        /* the loop's count of this dump; 0 for a skipped first dump */
+    uint64_t code_step;    /* 34 bits */
+    uint64_t sync_origin;  /* the secondary code's, set with LOOP_EV_SYNC and kept */
+    double doppler;        /* Hz, what the words were made from */
+    double rate_offset;    /* chips/s, added to the chip rate the Doppler gives */
+    double phase_error;    /* cycles, the error this update took */
+    double cn0;            /* dB-Hz, of the last lock window; the start's before the first */
+    double phase_lock;     /* cos 2 phi over the last lock window */
+    double symbol;         /* the data symbol's sum, with LOOP_EV_SYMBOL */
+    uint32_t carr_step;
+    uint32_t gap;          /* the dumps lost, with LOOP_EV_GAP */
+    uint32_t no_power;     /* the lock windows in a row without a lock value */
+    uint16_t events;       /* LOOP_EV_ bits of this dump alone */
+    uint8_t ended;         /* LOOP_ENDED_NO while the track goes on, else why it ended */
+    int8_t sync_polarity;  /* +1 or -1 with a sync, else 0 */
+    bool phase_valid;      /* the update took a phase error */
+    bool fading;           /* level: the carrier loop's integrator is held */
+    bool coasting;         /* level: the last coherent sum was not taken */
+    bool lock_valid;       /* the last lock window has a lock value */
+};
+
+/* One loop's state, all of it: the caller keeps one per channel. Its fields are the
+   loop's own, except `result`. */
+struct loop {
+    struct loop_result result; /* the last update's; after loop_init the words of the start */
+    double fs, f_if;
+    double doppler, cn0, rate_offset;
+    uint64_t epoch;
+    uint64_t close;            /* the epoch at which the lock window under way is due */
+    double pull_re, pull_im;   /* the pull-in: the prompt before */
+    /* the Costas loop and its integrator hold */
+    double err_prev, phase_acc, fade_sum, fade_ref;
+    double sum_e, sum_l;       /* early and late magnitudes over the 10 ms window */
+    /* over the lock window: the prompt's power, its square and its I*I - Q*Q */
+    double m2, m4, sum_d;
+    double lock;               /* the last lock window's value */
+    uint32_t n_window;         /* the dumps of the lock window under way */
+    uint32_t bad_windows, no_power;
+    uint32_t prn;
+    uint8_t signal, code_hi, pull_stage, ended;
+    bool skip, late, pull_has_prev, fading, window_void, lock_valid;
+};
+
+/* Start a loop. 0, or -1 for a start it refuses: a signal it has no loop for, a Doppler or
+   a C/N0 that is not finite, a carrier that is not inside half the sample rate, a chip
+   rate the sample rate cannot step. l->result then holds the words to start the channel
+   with. */
+int loop_init(struct loop *l, const struct loop_config *c);
+
+/* Take one dump's sums (ie qe ip qp il ql ipd qpd, each the channel's: at most 2^24 in
+   size) with the count of dumps lost before it, and give the result with the words for
+   the next period. A loop that has ended changes nothing and gives its last result again
+   without its events. */
+void loop_update(struct loop *l, const int32_t sums[8], uint32_t lost, struct loop_result *r);
+
+/* The step words of the last result reached the channel after its next period had begun:
+   the next result says so, once. Nothing else changes. */
+void loop_late_commit(struct loop *l);
+
+#endif
