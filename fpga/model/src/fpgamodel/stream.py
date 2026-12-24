@@ -4,7 +4,7 @@ of it, little-endian throughout.
     header   magic "PGLS", version u32, signal 8 bytes, prn u32, fs f64, f_if f64,
              doppler0 f64, cn0_0 f64, skip_first u8, 7 pad, sources 2 x 32 bytes,
              tools 64 bytes, records u64
-    records  fixed width, `RECORD_V1` for version 1
+    records  fixed width, `RECORD_V1` for version 1, `RECORD_V2` for version 2
     trailer  CRC-32 (zlib) of everything before it, u32
 
 `doppler0` and `cn0_0` are the values the loop started from and `skip_first` whether it was
@@ -18,6 +18,12 @@ recording up to and including the dump's last one, the code phase right after th
 the loop, after its update on that dump, the carrier step word, the 34-bit code step word as
 its low 32 bits and its high part, three flags and four doubles. `phase_lock` is nan until a
 window has closed; a file is compared as bytes.
+
+A version 2 record holds the same from the channel, then what the loop was told with the
+dump (`lost`, the dumps lost before it, and `late`, that the words of the dump before reached
+the channel late), then the loop's `StepResult`, field for field, the code word again as its
+two parts. No double of a result is ever nan, so two files of results are compared as bytes
+too.
 """
 
 import zlib
@@ -25,6 +31,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+
+from fpgamodel.loop import StepResult
 
 MAGIC = b"PGLS"
 
@@ -66,7 +74,48 @@ RECORD_V1 = np.dtype(
     ]
 )
 
-RECORDS = {1: RECORD_V1}
+RECORD_V2 = np.dtype(
+    [
+        ("count", "<u8"),
+        ("sample", "<u8"),
+        ("chip_q", "<u4"),
+        ("code_frac", "<u4"),
+        ("sums", "<i4", (8,)),
+        ("lost", "<u4"),
+        ("late", "u1"),
+        ("epoch", "<u4"),
+        ("carr_step", "<u4"),
+        ("code_lo", "<u4"),
+        ("code_hi", "u1"),
+        ("ended", "u1"),
+        ("events", "<u2"),
+        ("sync_origin", "<i4"),
+        ("sync_polarity", "i1"),
+        ("phase_valid", "u1"),
+        ("fading", "u1"),
+        ("coasting", "u1"),
+        ("lock_valid", "u1"),
+        ("pad", "V3"),
+        ("gap", "<u4"),
+        ("no_power", "<u4"),
+        ("doppler", "<f8"),
+        ("rate_offset", "<f8"),
+        ("phase_error", "<f8"),
+        ("cn0", "<f8"),
+        ("phase_lock", "<f8"),
+        ("symbol", "<f8"),
+    ]
+)
+
+RECORDS = {1: RECORD_V1, 2: RECORD_V2}
+# a result's fields that a version 2 record holds under their own names
+_PLAIN = (
+    "epoch", "carr_step", "ended", "events", "sync_origin", "sync_polarity", "phase_valid",
+    "fading", "coasting", "lock_valid", "gap", "no_power", "doppler", "rate_offset",
+    "phase_error", "cn0", "phase_lock", "symbol",
+)  # fmt: skip
+_FLAGS = ("phase_valid", "fading", "coasting", "lock_valid")
+_REALS = ("doppler", "rate_offset", "phase_error", "cn0", "phase_lock", "symbol")
 
 
 @dataclass(frozen=True)
@@ -100,6 +149,24 @@ def join_code(lo, hi):
     if isinstance(lo, np.ndarray):
         return lo.astype(np.uint64) | (hi.astype(np.uint64) << np.uint64(32))
     return int(lo) | (int(hi) << 32)
+
+
+def result_record(result: StepResult) -> np.void:
+    """A version 2 record with the loop's fields of `result`; the channel's fields and what
+    the loop was told are zero, for the caller to fill."""
+    record = np.zeros((), dtype=RECORD_V2)
+    for name in _PLAIN:
+        record[name] = getattr(result, name)
+    record["code_lo"], record["code_hi"] = split_code(result.code_step)
+    return record[()]
+
+
+def result_of(record) -> StepResult:
+    """The step result a version 2 record holds."""
+    fields = {name: int(record[name]) for name in _PLAIN}
+    fields.update({name: bool(record[name]) for name in _FLAGS})
+    fields.update({name: float(record[name]) for name in _REALS})
+    return StepResult(code_step=join_code(record["code_lo"], record["code_hi"]), **fields)
 
 
 def write(path, header: Header, records: np.ndarray) -> None:

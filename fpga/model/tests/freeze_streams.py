@@ -25,12 +25,12 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
-import streamfile
 from pyrx.codes import gps_ca
 from pyrx.samples import SampleFile
 from pyrx.signalspec import SIGNALS
 
 import fpgamodel
+from fpgamodel import stream
 from fpgamodel.channel import Channel
 from fpgamodel.compare import start_phase
 from fpgamodel.loop import PilotTracker, Tracker, channel_start, pilot_seed, track_model
@@ -97,7 +97,8 @@ class Recorder:
 
     def update(self, dump):
         t, ch = self.t, self.ch
-        steps = t.update(dump)
+        result = t.update(dump)
+        steps = result.steps
         self.rows.append(
             (
                 dump.epoch,
@@ -106,7 +107,7 @@ class Recorder:
                 ch.dump_code_frac,
                 (dump.ie, dump.qe, dump.ip, dump.qp, dump.il, dump.ql, dump.ipd, dump.qpd),
                 steps[0],
-                *streamfile.split_code(steps[1]),
+                *stream.split_code(steps[1]),
                 t.locked,
                 t.fading,
                 getattr(t, "coasting", False),
@@ -116,10 +117,10 @@ class Recorder:
                 t.phase_lock,
             )
         )
-        return steps
+        return result
 
     def records(self) -> np.ndarray:
-        return np.array(self.rows, dtype=streamfile.RECORD_V1)
+        return np.array(self.rows, dtype=stream.RECORD_V1)
 
 
 def l1_stream(name: str, acq: dict, codes: np.ndarray):
@@ -186,7 +187,7 @@ def _job(job):
         made = l1_stream(name, acq, codes)
     values, records = made
     tools = baseline.tools()
-    header = streamfile.Header(
+    header = stream.Header(
         version=1,
         signal=signal,
         prn=prn,
@@ -195,7 +196,7 @@ def _job(job):
         tools=f"python {tools['python']} numpy {tools['numpy']} {tools['libc']}",
         **values,
     )
-    streamfile.write(out / "streams" / f"{name}.stream", header, records)
+    stream.write(out / "streams" / f"{name}.stream", header, records)
     locked = "locked" if records["locked"][-1] else f"lost at dump {len(records)}"
     return (
         f"{name}: {len(records)} dumps, {locked}, {int(records['fading'].sum())} held, "

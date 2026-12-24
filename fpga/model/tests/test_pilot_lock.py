@@ -62,7 +62,7 @@ def test_an_update_returns_the_steps_of_the_doppler_it_just_set():
     for _ in range(40):
         k = tr.epoch
         p = 1000 * chip(k) * cmath.exp(0.3j)
-        returned.append(tr.update(Dump(k + 1, 100, 0, p.real, p.imag, 100, 0, 0)))
+        returned.append(tr.update(Dump(k + 1, 100, 0, p.real, p.imag, 100, 0, 0)).steps)
         assert returned[-1] == tr.steps()
     assert [n for n in range(1, 41) if returned[n] != returned[n - 1]] == [20, 40]
 

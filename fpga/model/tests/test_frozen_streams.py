@@ -16,12 +16,12 @@ import baseline
 import freeze_streams
 import numpy as np
 import pytest
-import streamfile
 from conftest import capture_file
 from pyrx.signalspec import SIGNALS
 
+from fpgamodel import stream
 from fpgamodel.channel import Dump
-from fpgamodel.loop import PilotTracker, Tracker
+from fpgamodel.loop import ENDED_NO, PilotTracker, Tracker
 
 FROZEN = "loops/frozen"
 DIGESTS = Path(__file__).parent / "frozen_streams.sha256"
@@ -40,7 +40,8 @@ pytestmark = pytest.mark.needs_captures(FROZEN)
 
 def _replay(tracker, records: np.ndarray) -> np.ndarray:
     """The records a loop gives when fed the sums of `records`, dump for dump: the channel's
-    fields as they are, the loop's fields as the loop has them after each update."""
+    fields as they are, the loop's fields from each update's result. A stream's lock value
+    is nan where a result has none."""
     got = records.copy()
     for name in LOOP_FIELDS:
         got[name] = 0
@@ -48,18 +49,18 @@ def _replay(tracker, records: np.ndarray) -> np.ndarray:
     rows = []
     for count, sample, sums in zip(counts, samples, records["sums"].tolist()):
         ie, qe, ip, qp, il, ql, ipd, qpd = sums
-        steps = tracker.update(Dump(count, ie, qe, ip, qp, il, ql, sample, ipd, qpd))
+        r = tracker.update(Dump(count, ie, qe, ip, qp, il, ql, sample, ipd, qpd))
         rows.append(
             (
-                steps[0],
-                *streamfile.split_code(steps[1]),
-                tracker.locked,
-                tracker.fading,
-                getattr(tracker, "coasting", False),
-                tracker.doppler,
-                tracker.cn0,
-                tracker.rate_offset,
-                tracker.phase_lock,
+                r.carr_step,
+                *stream.split_code(r.code_step),
+                r.ended == ENDED_NO,
+                r.fading,
+                r.coasting,
+                r.doppler,
+                r.cn0,
+                r.rate_offset,
+                r.phase_lock if r.lock_valid else np.nan,
             )
         )
     for name, column in zip(LOOP_FIELDS, zip(*rows)):
@@ -93,14 +94,14 @@ def compare(got: np.ndarray, want: np.ndarray) -> tuple[int | None, dict[str, fl
     return (int(first[0]) if len(first) else None), largest
 
 
-def replay_l1(header: streamfile.Header, records: np.ndarray) -> tuple[int | None, dict]:
+def replay_l1(header: stream.Header, records: np.ndarray) -> tuple[int | None, dict]:
     """The model's L1 loop from a stream's starting values, fed the stream's sums, against
     the stream as `compare` judges it."""
     tracker = Tracker(header.fs, header.f_if, header.doppler0, header.cn0_0, header.skip_first)
     return compare(_replay(tracker, records), records)
 
 
-def replay_seeded(header: streamfile.Header, records: np.ndarray, ref) -> tuple[int | None, dict]:
+def replay_seeded(header: stream.Header, records: np.ndarray, ref) -> tuple[int | None, dict]:
     """The same for a seeded pilot stream; the seed is taken from `ref`, pyrx's reference
     track of the satellite, at the epoch the stream was made from."""
     seed = freeze_streams.seeded_start(ref, header.signal, header.prn, header.f_if)[0]
@@ -111,7 +112,7 @@ def replay_seeded(header: streamfile.Header, records: np.ndarray, ref) -> tuple[
 
 
 def _stream(captures, name: str):
-    return streamfile.read(capture_file(captures, f"{FROZEN}/streams/{name}.stream"))
+    return stream.read(capture_file(captures, f"{FROZEN}/streams/{name}.stream"))
 
 
 def _reference_track(captures, name: str):
