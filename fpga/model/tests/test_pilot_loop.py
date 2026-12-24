@@ -11,7 +11,7 @@ from pyrx.acquisition import acquire_signal
 from pyrx.codes import CA_PERIOD
 from pyrx.samples import SampleFile, read_samples
 from pyrx.signalspec import E5A, L5
-from pyrx.tracking import T_PILOT_COH, _symbols, track
+from pyrx.tracking import T_PILOT_COH, _symbols, lock_value, track
 
 from fpgamodel.channel import Channel, Dump, code_step, nco_step
 from fpgamodel.loop import (
@@ -135,7 +135,22 @@ def test_a_window_the_tracker_did_not_see_whole_is_not_judged(captures):
     for k in range(4000, 5000):
         tracker.update(_pyrx_dump(ref, k))
     assert tracker.cn0 != seed.cn0 and tracker.phase_lock > 0.9
-    assert tracker.phase_lock == ref.phase_lock[4999]  # the coherent sums' indicator, as pyrx's
+    # the coherent sums' indicator: pyrx's function of the two sums over the 20 ms sums that
+    # the window completes, each sum's power being I*I + Q*Q. pyrx squares the sum's
+    # magnitude, and its indicator differs in the last places
+    sec, sum_d, power = L5.secondary(18), 0.0, 0.0
+    ends = [k for k in range(ref.sec_sync + N_COH, 5000, N_COH) if k >= 4000]
+    assert len(ends) == 50
+    for end in ends:
+        re = im = 0.0
+        for k in range(end - N_COH + 1, end + 1):
+            chip = int(sec[(k - ref.sec_origin) % len(sec)]) * ref.sec_polarity
+            re += chip * float(ref.corr[k][0].real)
+            im += chip * float(ref.corr[k][0].imag)
+        sum_d += re * re - im * im
+        power += re * re + im * im
+    assert tracker.phase_lock == lock_value(sum_d, power)[0]
+    assert tracker.phase_lock == pytest.approx(ref.phase_lock[4999], abs=1e-12)
 
 
 @pytest.mark.needs_captures(RECORDING)

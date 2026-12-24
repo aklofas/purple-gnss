@@ -3,11 +3,12 @@
 `Tracker` reproduces pyrx.tracking's discriminators and loop constants (FLL pull-in then a
 third-order Costas PLL for the carrier, its integrator held while the prompt power is down,
 a non-coherent early-minus-late DLL every 10 ms for the code) and
-turns them into the NCO step words a channel takes. The Costas loop, its hold and the DLL
-discriminator are pyrx's own functions, and the loss rule is pyrx's: two consecutive 1 s
-windows bad by C/N0 (below CN0_LOST) or, after the pull-in window, by the phase-lock indicator
-(cos 2φ of the prompt below PLI_LOCKED, the same sums as pyrx's). This rule on the C/N0 of
-difference 3 is the firmware's. Four deliberate differences from pyrx:
+turns them into the NCO step words a channel takes. The pull-in's discriminator, the Costas
+loop, its hold and the DLL discriminator are pyrx's own functions, and the loss rule is
+pyrx's: two consecutive 1 s windows bad by C/N0 (below CN0_LOST) or, after the pull-in
+window, by the phase-lock indicator (cos 2φ of the prompt below PLI_LOCKED, the same sums as
+pyrx's). This rule on the C/N0 of difference 3 is the firmware's. Four deliberate
+differences from pyrx:
 
 1. pyrx moves its correlation window in time at each DLL update, while a channel can only
    change its code NCO rate, so the DLL output becomes a chip-rate offset applied over the
@@ -17,8 +18,9 @@ difference 3 is the firmware's. Four deliberate differences from pyrx:
 3. pyrx estimates C/N0 from a noise correlator tap the channel does not have; the tracker
    uses the second and fourth moments of the prompt magnitude instead, which data bits and
    the residual carrier of pull-in leave alone.
-4. The FLL pull-in is the 1 ms two-stage one (5 Hz, then 2 Hz); pyrx pulls in on 2 ms then
-   5 ms coherent sums, so the two Dopplers agree only from the handover on.
+4. The FLL pull-in is the 1 ms two-stage one (5 Hz, then 2 Hz; `MODEL_L1_PULL_IN`); pyrx
+   pulls in on 2 ms then 5 ms coherent sums, so the two Dopplers agree only from the
+   handover on.
 
 `PilotTracker` is the loop of a pilot signal (GPS L5, Galileo E5a) in its steady state, after
 the secondary code is known: the channel dumps every 1 ms code period, the tracker removes the
@@ -27,31 +29,98 @@ pyrx's DLL every 10 ms, with differences 1 to 3 as above. It has no pull-in and 
 for the secondary code: it starts from a `PilotSeed`, the state of a pyrx track at an epoch
 after the sync (`pilot_seed`), with the channel placed where pyrx's NCOs stood
 (`channel_start`).
+
+The arithmetic
+--------------
+
+The step words are the loops' output, and a loop written in another language must give the
+same words and the same decisions dump for dump. It does when it keeps to this:
+
+- Every real is binary64, and every operation is rounded once, in the order the source
+  writes it: nothing is fused, nothing reassociated, nothing kept in binary32. At
+  38.4 MHz binary32 cannot tell -6,180,000 Hz from 0.1 Hz more, whose carrier words are
+  3,603,745,997 and 3,603,746,008; and it loses a pilot's 1 Hz of Doppler and 0.125 chip/s
+  of DLL offset in the chip rate, whose code word is 4,576,824,585 with them and
+  4,576,824,525 without.
+- A correlator sum is a signed integer of at most 25 bits, so at most B = 2^24 in size.
+  What is formed from the sums, with its bound:
+
+      I*I + Q*Q and I*I - Q*Q of a dump; the dot and the      2^49   exact, in binary64 and
+        cross product of two dumps                                    in 64-bit integers alike
+      a part of a 20 ms sum of prompts                        20 B   an integer
+      I*I + Q*Q and I*I - Q*Q of a 20 ms sum                  2^58   formed in 64-bit integers
+                                                                      and converted once
+      the powers of 10 or 20 dumps, summed                    2^54   a running sum
+      a second's powers; their squares; its I*I - Q*Q         2^59, 2^108, 2^58
+                                                                      running sums
+      I*I + Q*Q and I*I - Q*Q of a second's 20 ms sums        2^64   running sums
+
+  A magnitude is `sqrt` of the exact power, a square of a real is the product `x * x`, and
+  a sum over a window is a running sum in binary64 in the order of the dumps. No `hypot`, no
+  `pow`, no sum in pairs: each rounds differently.
+- The library gives `sqrt`, which IEEE 754 has every library round correctly, and `atan`,
+  `atan2` and `log10`, which two libraries may round differently in the last place: a loop
+  on another library is held to the words and the decisions, not to the doubles. The rest
+  is exact: the conversions, `rint` (to nearest, ties to even; Python's `round`), `fabs`
+  and `fmax`.
+- The words. The carrier's is `rint((f_if + doppler) / fs * 2^32)` reduced modulo 2^32: a
+  negative frequency wraps, and so does the whole turn a frequency just below the sample
+  rate rounds to (in C, the signed 64-bit integer of the `rint` converted to an unsigned
+  32-bit one). The code's is `rint(chip_rate / fs * 2^34)` with
+  `chip_rate = nominal * (1.0 + doppler / carrier) + rate_offset`: 34 bits, and a rate
+  that is negative or reaches the sample rate is refused (`channel.nco_step`,
+  `channel.code_step`).
+- The schedules are tests of the epoch count, an integer from one: the pull-in's stages
+  (`MODEL_L1_PULL_IN`: 5 Hz to epoch 499, 2 Hz to epoch 1,000, the Costas loop from 1,001),
+  the 10 ms windows (`N_DLL`), the 20 ms sums (`N_COH`) and the 1 s windows (`N_CN0`).
+- The state is bounded: a second's powers are two running sums, not a list.
+
+The updates accept real sums as well (tests feed them pyrx's): those are taken as binary64
+and the same expressions are evaluated on them.
 """
 
 from dataclasses import dataclass, replace
-from math import atan, ceil, log10, nan, pi, sqrt
+from math import ceil, log10, nan, sqrt
 
 import numpy as np
+from pyrx import tracking
 from pyrx.codes import CA_CHIP_RATE, CA_PERIOD
 from pyrx.signals import L1_FREQ
 from pyrx.signalspec import L1CA, SignalSpec
 from pyrx.tracking import (
-    CN0_LOST,
     LOST_WINDOWS,
-    PLI_LOCKED,
     T_CN0,
     T_DLL,
-    T_FLL_PULLIN,
     T_PILOT_COH,
     CarrierLoop,
+    PullIn,
     TrackResult,
+    coherent_update,
+    costas_update,
     dll_update,
+    fade_window,
+    lock_value,
+    window_bad,
 )
 
 from fpgamodel.channel import Channel, Dump, Measurement, code_step, nco_step, start_phase
 
-B_FLL = (5.0, 2.0)  # Hz, halves of a 1 ms two-stage pull-in (pyrx sums 2 ms then 5 ms instead)
+MODEL_L1_PULL_IN = tracking.MODEL_L1_PULL_IN  # the L1 loop's pull-in, in epochs
+N_DLL = round(T_DLL / CA_PERIOD)  # dumps a DLL window, a coherent sum, a C/N0 window
+N_COH = round(T_PILOT_COH / CA_PERIOD)
+N_CN0 = round(T_CN0 / CA_PERIOD)
+
+
+def _sum(x):
+    """A correlator sum as the loops take it: the channel's integer as it is, a real sum as
+    binary64."""
+    return x if isinstance(x, int) else float(x)
+
+
+def sum_power(i, q) -> float:
+    """I*I + Q*Q of a sum's two parts. Of integers it is exact, below 2^63 for the parts of
+    a 20 ms sum, and converted to binary64 once; of reals it is the same expression."""
+    return float(i * i + q * q)
 
 
 @dataclass(frozen=True)
@@ -89,14 +158,12 @@ class Tracker:
         self.rate_offset = 0.0  # chips per second added to the Doppler-scaled chip rate
         self._skip = skip_first
         self._last_epoch: int | None = None
-        self._prompt_prev = 0j
+        self._pull = PullIn(MODEL_L1_PULL_IN)
         self._pll = CarrierLoop()  # pyrx's Costas loop and integrator hold
         self._sum_e = self._sum_l = 0.0
-        self._prompt_mag2: list[float] = []
-        self._sum_d = self._sum_p = 0.0  # prompt I^2 - Q^2 and I^2 + Q^2 over the C/N0 window
+        # over the C/N0 window: the prompt's power, its square and its I^2 - Q^2
+        self._m2 = self._m4 = self._sum_d = 0.0
         self._bad_windows = 0
-        self._n_dll = round(T_DLL / CA_PERIOD)
-        self._n_cn0 = round(T_CN0 / CA_PERIOD)
 
     @property
     def fading(self) -> bool:
@@ -116,7 +183,6 @@ class Tracker:
         FLL differences consecutive prompts): a dump whose epoch is not the previous one
         plus one raises ValueError, and the caller ends the track there.
         """
-        t = CA_PERIOD
         if self._last_epoch is not None and dump.epoch != self._last_epoch + 1:
             raise ValueError(
                 f"dump epoch {dump.epoch} after {self._last_epoch}: the loops need every dump in order"
@@ -125,25 +191,21 @@ class Tracker:
         if self._skip:
             self._skip = False  # the partial first period: no update, no epoch
             return self.steps()
-        self.epoch += 1
-        prompt = complex(dump.ip, dump.qp)
-        if self.epoch * t <= T_FLL_PULLIN:
-            if self.epoch > 1:
-                prev = self._prompt_prev
-                dot = prompt.real * prev.real + prompt.imag * prev.imag
-                cross = prompt.real * prev.imag - prompt.imag * prev.real
-                if dot != 0.0:
-                    b = B_FLL[0] if self.epoch * t < T_FLL_PULLIN / 2 else B_FLL[1]
-                    self.doppler -= b / 0.25 * atan(cross / dot) / (2.0 * pi)
+        self.epoch = epoch = self.epoch + 1
+        ip, qp = _sum(dump.ip), _sum(dump.qp)
+        re, im = float(ip), float(qp)
+        power = sum_power(ip, qp)
+        closes = epoch % N_DLL == 0
+        if epoch <= self._pull.last:
+            self.doppler += self._pull.step(epoch, re, im)[0]
         else:
             # pyrx's own update, so the increments match bit for bit; integer dumps with
             # ip == 0 are routine and skip the discriminator only
-            self.doppler += self._pll.update(prompt, self.epoch % self._n_dll == 0)[0]
-        self._prompt_prev = prompt
+            self.doppler += costas_update(self._pll, re, im, power, closes)[0]
 
-        self._sum_e += abs(complex(dump.ie, dump.qe))
-        self._sum_l += abs(complex(dump.il, dump.ql))
-        if self.epoch % self._n_dll == 0:
+        self._sum_e += sqrt(sum_power(_sum(dump.ie), _sum(dump.qe)))
+        self._sum_l += sqrt(sum_power(_sum(dump.il), _sum(dump.ql)))
+        if closes:
             # pyrx moves t_code by the advance; a window without early or late power moves nothing
             self.rate_offset = dll_update(self._sum_e, self._sum_l)[1] * CA_CHIP_RATE / T_DLL
             self._sum_e = self._sum_l = 0.0
@@ -154,30 +216,27 @@ class Tracker:
         # than a noise tap near the loss threshold (about 1.6 dB per window at 28 dB-Hz, 0.3 dB
         # at 35), so a satellite near 28 dB-Hz reads below CN0_LOST a few percent of the time;
         # the half-gain smoothing and the two-window rule keep such a reading from ending a track.
-        self._prompt_mag2.append(abs(prompt) ** 2)
-        self._sum_d += prompt.real**2 - prompt.imag**2
-        self._sum_p += abs(prompt) ** 2
-        if self.epoch % self._n_cn0 == 0:
-            self.cn0 = _cn0_from_moments(self.cn0, self._prompt_mag2)
+        self._m2 += power
+        self._m4 += power * power
+        self._sum_d += float(ip * ip - qp * qp)
+        if epoch % N_CN0 == 0:
+            self.cn0 = _cn0_from_moments(self.cn0, self._m2 / N_CN0, self._m4 / N_CN0)
             # the phase-lock indicator as pyrx sums it, in the same order, and its loss rule
-            self.phase_lock = self._sum_d / self._sum_p if self._sum_p > 0.0 else nan
+            value, valid = lock_value(self._sum_d, self._m2)
+            self.phase_lock = value if valid else nan
             # the carrier spins by design in the window that holds the pull-in: the first
             # one, as pyrx counts it
-            past_pull_in = self.epoch > self._n_cn0
-            bad = self.cn0 < CN0_LOST or (past_pull_in and self.phase_lock < PLI_LOCKED)
+            bad = window_bad(self.cn0, epoch > N_CN0, value, valid)
             self._bad_windows = self._bad_windows + 1 if bad else 0
             if self._bad_windows >= LOST_WINDOWS:
                 self.locked = False
-            self._prompt_mag2.clear()
-            self._sum_d = self._sum_p = 0.0
+            self._m2 = self._m4 = self._sum_d = 0.0
         return self.steps()
 
 
-def _cn0_from_moments(cn0: float, prompt_mag2: list[float]) -> float:
-    """The C/N0 estimate moved halfway to that of one window of 1 ms prompts, given their
-    squared magnitudes; unchanged for a window without noise."""
-    mag2 = np.array(prompt_mag2)
-    m2, m4 = mag2.mean(), (mag2 * mag2).mean()
+def _cn0_from_moments(cn0: float, m2: float, m4: float) -> float:
+    """The C/N0 estimate moved halfway to that of one window of 1 ms prompts, given the means
+    of their powers and of the powers' squares; unchanged for a window without noise."""
     s = sqrt(max(2.0 * m2 * m2 - m4, 0.0))
     n = m2 - s
     if n > 0.0:
@@ -228,7 +287,7 @@ def pilot_seed(ref: TrackResult, spec: SignalSpec, prn: int, k0: int) -> PilotSe
     if ref.sec_sync is None or not ref.sec_sync < k0 <= len(ref.t):
         raise ValueError(f"epoch {k0} is not after the secondary code's sync ({ref.sec_sync})")
     sec = spec.secondary(prn)
-    n_dll, n_coh = round(T_DLL / CA_PERIOD), round(T_PILOT_COH / CA_PERIOD)
+    n_dll, n_coh = N_DLL, N_COH
     epoch_chips = spec.code_length // spec.epochs
     pll = CarrierLoop()
     coh_acc, coh_pow, coh_n = 0j, 0.0, 0
@@ -237,7 +296,7 @@ def pilot_seed(ref: TrackResult, spec: SignalSpec, prn: int, k0: int) -> PilotSe
         c = ref.corr[k].astype(np.complex128)
         prompt = complex(c[0])
         epoch = k + 1
-        if epoch * CA_PERIOD <= T_FLL_PULLIN:
+        if epoch <= tracking.PILOT_PULL_IN[-1][0]:
             pass  # the FLL's pull-in leaves the loop's state alone
         elif k <= ref.sec_sync:
             pll.update(prompt, epoch % n_dll == 0)
@@ -337,17 +396,23 @@ class PilotTracker:
         self._skip = skip_first
         self._last_epoch: int | None = None
         self._sec = spec.secondary(prn)
+        self._n_sec = len(self._sec)
         self._sec_origin = seed.sec_origin
         self._sec_polarity = seed.sec_polarity
         self._pll = replace(seed.carrier)  # the seed stays as it is
-        self._coh_acc, self._coh_pow, self._coh_n = seed.coh_acc, seed.coh_pow, seed.coh_n
+        # the coherent sum in progress: its two parts, its prompts' power, their count. A
+        # sum the seed began is in pyrx's real sums; every later one is of integers
+        self._coh_i = self._coh_q = 0
+        if seed.coh_n:
+            self._coh_i, self._coh_q = seed.coh_acc.real, seed.coh_acc.imag
+        self._coh_pow, self._coh_n = seed.coh_pow, seed.coh_n
         self._sum_e, self._sum_l = seed.sum_e, seed.sum_l
-        self._prompt_mag2: list[float] = []
-        self._sum_d = self._sum_ps = 0.0  # I^2 - Q^2 and I^2 + Q^2 of the window's coherent sums
+        # over the C/N0 window: the prompt's power and its square, the dumps counted, and
+        # I^2 - Q^2 and I^2 + Q^2 of the coherent sums
+        self._m2 = self._m4 = 0.0
+        self._n_window = 0
+        self._sum_d = self._sum_ps = 0.0
         self._bad_windows = 0
-        self._n_dll = round(T_DLL / CA_PERIOD)
-        self._n_coh = round(T_PILOT_COH / CA_PERIOD)
-        self._n_cn0 = round(T_CN0 / CA_PERIOD)
         self._epoch_chips = spec.code_length // spec.epochs
 
     @property
@@ -374,39 +439,49 @@ class PilotTracker:
             return self.steps()
         k = self.epoch
         self.epoch = epoch = k + 1
-        prompt = complex(dump.ip, dump.qp)
+        ip, qp = _sum(dump.ip), _sum(dump.qp)
+        power = sum_power(ip, qp)
         self.data_prompts.append(complex(dump.ipd, dump.qpd))
 
-        # carrier: pyrx's own calls on the same expressions, so the increments match bit for bit
-        self._pll.fade_window(prompt, epoch % self._n_dll == 0)
-        chip = self._sec[(k - self._sec_origin) % len(self._sec)] * self._sec_polarity
-        self._coh_acc += prompt * chip
-        self._coh_pow += abs(prompt) ** 2
+        # carrier: pyrx's own functions on the same expressions, so the increments match
+        fade_window(self._pll, power, epoch % N_DLL == 0)
+        chip = int(self._sec[(k - self._sec_origin) % self._n_sec]) * self._sec_polarity
+        self._coh_i += chip * ip
+        self._coh_q += chip * qp
+        self._coh_pow += power
         self._coh_n += 1
-        if self._coh_n == self._n_coh:
-            self.doppler += self._pll.update_coherent(self._coh_acc, self._coh_pow, T_PILOT_COH)[0]
+        if self._coh_n == N_COH:
+            total = sum_power(self._coh_i, self._coh_q)
+            self.doppler += coherent_update(
+                self._pll, float(self._coh_i), float(self._coh_q), total, self._coh_pow, T_PILOT_COH
+            )[0]
             self.coasting = self._pll.coasting
-            self._sum_d += self._coh_acc.real**2 - self._coh_acc.imag**2
-            self._sum_ps += abs(self._coh_acc) ** 2
-            self._coh_acc, self._coh_pow, self._coh_n = 0j, 0.0, 0
+            self._sum_d += float(self._coh_i * self._coh_i - self._coh_q * self._coh_q)
+            self._sum_ps += total
+            self._coh_i = self._coh_q = 0
+            self._coh_pow, self._coh_n = 0.0, 0
 
-        self._sum_e += abs(complex(dump.ie, dump.qe))
-        self._sum_l += abs(complex(dump.il, dump.ql))
-        if epoch % self._n_dll == 0:
+        self._sum_e += sqrt(sum_power(_sum(dump.ie), _sum(dump.qe)))
+        self._sum_l += sqrt(sum_power(_sum(dump.il), _sum(dump.ql)))
+        if epoch % N_DLL == 0:
             advance = dll_update(self._sum_e, self._sum_l, self._epoch_chips, self.spec.dll_slope)[1]
             self.rate_offset = advance * self.spec.chip_rate / T_DLL
             self._sum_e = self._sum_l = 0.0
 
-        self._prompt_mag2.append(abs(prompt) ** 2)
-        if epoch % self._n_cn0 == 0:
-            if len(self._prompt_mag2) == self._n_cn0:
-                self.cn0 = _cn0_from_moments(self.cn0, self._prompt_mag2)
-                self.phase_lock = self._sum_d / self._sum_ps if self._sum_ps > 0.0 else nan
-                bad = self.cn0 < CN0_LOST or self.phase_lock < PLI_LOCKED
+        self._m2 += power
+        self._m4 += power * power
+        self._n_window += 1
+        if epoch % N_CN0 == 0:
+            if self._n_window == N_CN0:  # a window the tracker did not see whole is not judged
+                self.cn0 = _cn0_from_moments(self.cn0, self._m2 / N_CN0, self._m4 / N_CN0)
+                value, valid = lock_value(self._sum_d, self._sum_ps)
+                self.phase_lock = value if valid else nan
+                bad = window_bad(self.cn0, True, value, valid)
                 self._bad_windows = self._bad_windows + 1 if bad else 0
                 if self._bad_windows >= LOST_WINDOWS:
                     self.locked = False
-            self._prompt_mag2.clear()
+            self._m2 = self._m4 = 0.0
+            self._n_window = 0
             self._sum_d = self._sum_ps = 0.0
         return self.steps()
 
