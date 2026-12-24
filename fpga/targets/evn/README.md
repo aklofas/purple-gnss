@@ -171,6 +171,16 @@ whatever the MCU's own pin floats to. Those reads were of the frame without a CR
 frame now ends in a closing byte that lanes at rest cannot produce
 ([Reads](../../README.md#reads)).
 
+The event input is one more wire among the lanes, and their edges reach it. The firmware's
+service program makes a rising edge on it every 100 ms. On four lanes with the data pins at
+medium speed the core stamped 371 to 490 edges a second at 8 and 25 MHz and 260 to 279 at
+21.3 MHz, and 519 to 553 at 25 MHz with the pins one setting faster (`OSPEEDR` 10); on one
+lane, and on four lanes with the pins at their slowest (`OSPEEDR` 00), it stamped ten. At
+the slowest setting the playback still passed on one lane and four at 21.3 and 25 MHz and
+on four lanes at 16 MHz, and failed on four lanes at 32 MHz sampled late. So a master
+that uses the event stamps on four lanes sets its data pins to their slowest and stays at
+25 MHz or below, as the firmware's service rows do.
+
 One configuration pin was checked as an ordinary pin: with a bitstream from this toolchain,
 ball D14 (MSPI DQ2, pin 11 of the parallel configuration header J20) was seen toggling as an
 output, 0 V to 3.3 V. That shows nothing for the others. The four pins that JTAG shares with
@@ -353,4 +363,9 @@ GPS L5 signal of the recording on input 1; every dump's sums were the model's. A
 E5a signal has not: it ran on a board only with the builds before the checked frame, and
 in simulation it runs on the core's register bus (the case named above), not through the
 SPI slave. The record, with the rates, lanes and builds, is in
-[Master timing and settings](../../README.md#master-timing-and-settings).
+[Master timing and settings](../../README.md#master-timing-and-settings). The dump
+interrupt and the event input have run with the firmware's service program, ten channels
+on the pins' samples served for ten minutes with every dump the model's
+([measured times](../../../firmware/README.md#measured-times)); in a minute of it the
+timer captured 477,653 rises of `DUMP_IRQ` for 613,340 dumps, the line not moving for a
+dump that lands while it is high.

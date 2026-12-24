@@ -9,13 +9,13 @@
 This project is early and pre-release, and every interface will change. Three
 parts exist today: the reference receiver in Python, the FPGA's tracking
 core, which has run on an evaluation board, and the first layer of the
-firmware. The receiver's own hardware is in design:
+firmware, which has run beside it. The receiver's own hardware is in design:
 
 | Part                                   | Status                                                                                                                                                                   | Start here                         |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------- |
 | **`pyrx`**, offline receiver in Python | Working: recorded GPS L1 C/A and L5 and Galileo E1 and E5a samples to RINEX, and RINEX to a standalone or RTK fix; GPS L5, Galileo E5a and Galileo E1 pilots tracked; checked against Pocket SDR and RTKLIB | [`pyrx/README.md`](pyrx/README.md) |
 | **`fpga`**, tracking channel RTL       | In simulation: a core of tracking channels on two sample inputs, each channel for GPS L1 C/A or for a GPS L5 or Galileo E5a pilot with its data component, bit-exact against its Python model, with a register bus and SPI slave; on the Lattice LIFCL-40-EVN board a ten-channel build returned the model's sums from recorded GPS L1 and L5 samples played back over the SPI link | [`fpga/README.md`](fpga/README.md) |
-| **`firmware`**, link driver in C       | In simulation and on the host: the driver for the link to the FPGA core and the service of its dumps, for an STM32H7 beside the evaluation board | [`firmware/README.md`](firmware/README.md) |
+| **`firmware`**, link driver in C       | In simulation and on a board: the driver for the link to the FPGA core and the service of its dumps; on an STM32H7 board wired to the evaluation board it served ten channels at a dump a millisecond each, every dump the model's | [`firmware/README.md`](firmware/README.md) |
 | **Hardware**                           | In design                                                                                                                                                                |                                    |
 
 ## Quick start

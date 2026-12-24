@@ -7,10 +7,11 @@ tracking loop and no position here yet. The service program commits steps from a
 schedule where a loop would commit its own, so every dump the core must return is known
 from the model, and a run is judged dump for dump.
 
-Everything here runs on a host and against the simulated core. On the boards, the runs that
-[`fpga/README.md`](../fpga/README.md#master-timing-and-settings) records were made with
-earlier versions of the identity, playback and damaged-frame programs; the programs as they
-are in this tree, the service program among them, have not run on a board.
+Everything here runs on a host and against the simulated core, and the five programs have
+run on the two boards: the identity, playback and damaged-frame programs on the rows that
+[`fpga/README.md`](../fpga/README.md#master-timing-and-settings) records, with either
+mover, and the service program on the rows of [Measured times](#measured-times), where ten
+slots returned the model's dumps for ten minutes with every commit shown in time.
 
 ```
 firmware/
@@ -43,7 +44,10 @@ wait for its end with a bound, and read a free-running timer. On top of them:
   next dump could have landed. The rule can mark a commit that was in time; it never shows
   one that was not. Its evidence is a read of `DUMP_PENDING` or the captured instant at
   which `DUMP_IRQ` rose, and the ratio of the timer to the sample clock, measured from the
-  core's event stamps (`clock_ratio.h`).
+  core's event stamps (`clock_ratio.h`). A program that knows the two clocks' rated ratio
+  gives it, and a measurement is then taken only when it is within an eighth of the rated
+  ratio and the measurement before it agrees with it to one part in 8192, so that an edge
+  the program did not make cannot set the ratio.
 
 The programs (`targets/nucleo-h723zg/`), each printing to the ST-LINK's serial console at
 115200 baud:
@@ -102,7 +106,7 @@ make CMSIS_CORE=<dir> CMSIS_DEVICE=<dir> FREERTOS_KERNEL=<dir>
 | `CLOCK`          | `hsi`      | `hsi`: the 64 MHz the microcontroller boots with; `pll`: a 520 MHz core, the OCTOSPI on a 200 MHz clock of its own |
 | `PRESCALER`      | 14         | SCK is the OCTOSPI's clock over `PRESCALER` + 1: 4.27 MHz by default, 25 MHz with `CLOCK=pll PRESCALER=7` |
 | `SSHIFT`         | 0          | 1: read data is sampled half a clock late                                               |
-| `IOSPEED`        | 1          | the data pins' `OSPEEDR` setting, 1 medium                                              |
+| `IOSPEED`        | 1          | the data pins' `OSPEEDR` setting, 1 medium; the service rows take 0, the slowest        |
 | `HEADER_ALT`     | 0          | 1: the header's count and check byte go out as two alternate bytes                      |
 | `MOVER`          | `blocking` | `blocking` or `dma`                                                                     |
 | `PILOT`          | `l5`       | the pilot signal of `playback_l5`, `l5` or `e5a`                                        |
@@ -145,9 +149,9 @@ What the tests cover:
 What the co-simulation does not cover: nothing of the board runs in it. The clock tree, the
 OCTOSPI with either mover, the timer capture, the console and the FreeRTOS shell are compiled
 and linked for the target and checked by tests that read the sources and the linked
-symbols, and are first executed on the board. Simulated time is exact and the program takes
-none of it between frames, so how long a pass takes on the processor is not measured there
-either.
+symbols, and are executed only on the boards ([The board test](#the-board-test)). Simulated
+time is exact and the program takes none of it between frames, so how long a pass takes on
+the processor is not measured there either.
 
 ## The board test
 
@@ -164,8 +168,8 @@ tools/load.sh n10        # checks the image's hash against its report, loads it,
 
 Ten wires between the EVN's header JP5 and the Nucleo's CN10; the
 [EVN's wiring section](../fpga/targets/evn/README.md#wiring-to-the-nucleo) has the balls,
-the rules (two ground wires, the data pins at medium speed, no supply wire) and what they
-come from.
+the rules (two ground wires, the data pins at medium speed for the link rows and at their
+slowest for the service, no supply wire) and what they come from.
 
 | JP5 pin | Signal      | CN10 pin | STM32 pin | Used as                                          |
 | ------- | ----------- | -------- | --------- | ------------------------------------------------ |
@@ -223,37 +227,126 @@ the verdict, and exits 0, 1 or 2:
 
 A mark is the program's own: the dump after which a commit was not shown to be in time, or
 the last one before a dump was lost. The service needs the ten-channel image and the edges
-on the event input (without them it programs no slot). The rows, as a file for `matrix.sh`:
+on the event input (without them it programs no slot), and two settings beside them:
+
+- **`CLOCK=pll`.** At the 64 MHz the microcontroller boots with, the service of one dump
+  takes about 0.3 ms, and ten slots at the default period cannot be served: the program
+  prints its `OPTIONS` and `SERVICE` lines and nothing more, and the row has no verdict.
+- **`IOSPEED=0` on four lanes.** With the data pins at medium speed or faster their edges
+  couple into the event wire: the core stamped 260 to 553 edges a second where the program
+  makes ten, and the clock ratio measured from them was twice the true one. The rated
+  ratio the program gives refuses such a measurement; the rows keep the edges away.
+
+The rows, as a file for `matrix.sh`:
 
 ```
 # Z: a code period four times the default, as the reference; then the default period
-Z KERNEL=1 QUAD=1 CLOCK=pll PRESCALER=7 PERIOD_SAMPLES=150000
-# A: the bare loop; B: under the kernel; C: with the DMA mover; each on one lane and four,
-# at 21.3 MHz from the boot clock and at 25 MHz from the PLL
-A1 KERNEL=0 QUAD=0 PRESCALER=2
-A2 KERNEL=0 QUAD=1 PRESCALER=2
-A3 KERNEL=0 QUAD=0 CLOCK=pll PRESCALER=7
-A4 KERNEL=0 QUAD=1 CLOCK=pll PRESCALER=7
-B4 KERNEL=1 QUAD=1 CLOCK=pll PRESCALER=7
-C4 KERNEL=1 QUAD=1 CLOCK=pll PRESCALER=7 MOVER=dma
+Z KERNEL=1 QUAD=1 CLOCK=pll PRESCALER=7 SSHIFT=1 IOSPEED=0 PERIOD_SAMPLES=150000
+# A: the bare loop; B: under the kernel; C: with the DMA mover; each on one lane and four
+A3 KERNEL=0 QUAD=0 CLOCK=pll PRESCALER=7 SSHIFT=1 IOSPEED=0
+A4 KERNEL=0 QUAD=1 CLOCK=pll PRESCALER=7 SSHIFT=1 IOSPEED=0
+B4 KERNEL=1 QUAD=1 CLOCK=pll PRESCALER=7 SSHIFT=1 IOSPEED=0
+C4 KERNEL=1 QUAD=1 CLOCK=pll PRESCALER=7 SSHIFT=1 IOSPEED=0 MOVER=dma
 # D: with the measurement sets; E: and with bulk writes; F: shorter periods; G: ten minutes
-D KERNEL=1 QUAD=1 CLOCK=pll PRESCALER=7 SET_READ=1
-E KERNEL=1 QUAD=1 CLOCK=pll PRESCALER=7 SET_READ=1 BULK=1
-F1 KERNEL=1 QUAD=1 CLOCK=pll PRESCALER=7 SET_READ=1 PERIOD_SAMPLES=30000
-G KERNEL=1 QUAD=1 CLOCK=pll PRESCALER=7 SET_READ=1 SECONDS=600
+D KERNEL=1 QUAD=1 CLOCK=pll PRESCALER=7 SSHIFT=1 IOSPEED=0 MOVER=dma SET_READ=1
+E KERNEL=1 QUAD=1 CLOCK=pll PRESCALER=7 SSHIFT=1 IOSPEED=0 MOVER=dma SET_READ=1 BULK=1
+F1 KERNEL=1 QUAD=1 CLOCK=pll PRESCALER=7 SSHIFT=1 IOSPEED=0 MOVER=dma SET_READ=1 PERIOD_SAMPLES=30000
+G KERNEL=1 QUAD=1 CLOCK=pll PRESCALER=7 SSHIFT=1 IOSPEED=0 MOVER=dma SET_READ=1 SECONDS=600
 ```
 
 ```
 BENCH=tools/service_row.sh tools/matrix.sh n10-service < rows.txt
 ```
 
-Rows B and C take the four link settings of row A; row F goes on to shorter periods until
-a run no longer holds (the generator refuses a period under 11,000 samples); rows D to G
-take the mover that did better in B and C.
+Rows B and C take the link settings of row A (B3 and C3 are the rows on one lane); row F
+goes on to shorter periods until a run no longer holds (the generator refuses a period
+under 11,000 samples); rows D to G take the DMA mover, which did better in B and C.
 
 ### Measured times
 
-Measured values are added with the board run.
+The service rows as they ran on the two boards. The EVN held the ten-channel image, and its
+fabric clock ran at 38.3 MHz, so the default period of 37,500 samples was 0.98 ms and a
+slot returned 1,022 dumps a second. Every row had `CLOCK=pll` (the core at 520 MHz with
+both caches on, the timer at 260 MHz), SCK at 25 MHz with read data sampled half a clock
+late, the data pins at their slowest, ten slots and the stand-in for a loop's arithmetic,
+and ran for 60 s, row G for 600.
+
+| Row | Shell  | Mover    | Lanes | Period, samples | Beside the dumps            | Verdict       | Dumps     | Latency, us: median, 99 %, longest | Link's share |
+| --- | ------ | -------- | ----- | --------------- | --------------------------- | ------------- | --------- | ---------------------------------- | ------------ |
+| Z   | kernel | blocking | 4     | 150,000         |                             | holds         | 153,365   | 27, 78, 1,023                      | 9.4 %        |
+| A3  | bare   | blocking | 1     | 37,500          |                             | holds         | 613,374   | 47, 215, 259                       | 44.7 %       |
+| A4  | bare   | blocking | 4     | 37,500          |                             | holds         | 613,319   | 31, 86, 160                        | 28.4 %       |
+| B3  | kernel | blocking | 1     | 37,500          |                             | holds         | 613,488   | 43, 215, 378                       | 48.3 %       |
+| B4  | kernel | blocking | 4     | 37,500          |                             | holds         | 613,491   | 27, 90, 438                        | 32.2 %       |
+| C3  | kernel | DMA      | 1     | 37,500          |                             | holds         | 613,614   | 47, 223, 406                       | 23.7 %       |
+| C4  | kernel | DMA      | 4     | 37,500          |                             | holds         | 613,535   | 31, 121, 385                       | 25.1 %       |
+| D   | kernel | DMA      | 4     | 37,500          | measurement sets            | holds         | 613,340   | 31, 121, 402                       | 25.2 %       |
+| E   | kernel | DMA      | 4     | 37,500          | sets and bulk writes        | holds         | 613,308   | 31, 223, 381                       | 27.3 %       |
+| D0  | kernel | DMA      | 4     | 37,500          | sets, no stand-in           | holds         | 613,178   | 31, 129, 413                       | 24.6 %       |
+| F1  | kernel | DMA      | 4     | 30,000          | sets                        | holds         | 766,653   | 31, 156, 377                       | 30.5 %       |
+| F2  | kernel | DMA      | 4     | 25,000          | sets                        | holds         | 919,828   | 31, 156, 309                       | 35.5 %       |
+| F3  | kernel | DMA      | 4     | 20,000          | sets                        | holds         | 1,149,619 | 59, 156, 201                       | 42.3 %       |
+| F4  | kernel | DMA      | 4     | 16,000          | sets                        | holds         | 1,437,221 | 63, 156, 227                       | 49.9 %       |
+| F5  | kernel | DMA      | 4     | 13,000          | sets                        | holds         | 1,768,314 | 78, 180, 252                       | 57.0 %       |
+| F6  | kernel | DMA      | 4     | 11,000          | sets                        | does not hold | 2,090,083 | 86, 180, 335                       | 61.4 %       |
+| G   | kernel | DMA      | 4     | 37,500          | sets, ten minutes           | holds         | 6,131,365 | 31, 121, 403                       | 25.2 %       |
+
+A row holds when every dump of every slot is the model's, none was lost, every commit was
+shown in time, no read failed its check and the link's counters stayed zero. The latency
+runs from a dump's evidence to the end of the frame that commits its step pair: from the
+captured rise of `DUMP_IRQ` under the kernel, where the link task wakes on it, and from a
+read of `DUMP_PENDING` in the bare loop, which reads without a pause and takes no capture.
+Its median and 99th percentile come from a histogram with bins of 3.9 us. The link's share
+is the part of a second the link's owner was at work, the run's mean.
+
+- **Ten slots at a dump a millisecond hold** (rows A to E and G), on one lane and on four,
+  in a bare loop and under the kernel, with either mover, with a measurement set read at
+  each strobe (row D) and with a playback memory written beside it in frames of 64 words
+  (row E: 56,121 request frames in the minute). Row G is row D for ten minutes: 6.1
+  million dumps, each the model's.
+- **The reserve.** The service holds down to a period of 13,000 samples, 2.9 times the
+  default dump rate, on 57 % of the processor. At 11,000 samples it does not: 13 commits
+  on five slots were not shown in time and three services began past their deadline; no
+  dump was lost and none was wrong, and each of the five slots returned the model's dumps
+  up to its mark. In no row of this run did the service return a dump that was wrong
+  without a mark before it.
+- **One dump's service**, read out of the running program of row G: the burst, the
+  acknowledgment and the step pair, three frames, took 25 us at longest, and the longest
+  frame of a request 31 us. The stand-in's arithmetic is 0.6 % of the processor (row D
+  against D0). The two CRCs are computed in software, a table lookup a byte; their time is
+  in every figure here and was not measured apart, and the processor's CRC unit is not
+  used.
+- **The mover.** On four lanes under the kernel the DMA mover leaves the link task with
+  25.1 % of the processor where the blocking mover takes 32.2 %, and on one lane 23.7 %
+  against 48.3 %, with the same record of commits; its latency is a little longer (a
+  median of 31 us against 27 us). The service rows from D on use it. `MOVER` still
+  defaults to `blocking`, the mover without an interrupt in its path, which the link rows
+  were first passed with; they pass with either.
+- **What the DMA mover showed** on the way (probe builds, the peripheral's registers read
+  over the debug port): a channel enabled while the OCTOSPI is still in write mode moves
+  bytes out of an empty FIFO before the read begins, so the read mode is set first; the
+  handler's interrupt enable shares a register with the main code's enable of the
+  request, so that update is made with interrupts masked; a read's last bytes below the
+  FIFO threshold are moved; the peripheral's transfer-complete flag is set at the wire's
+  end with bytes still in the FIFO, so a frame ends at the channel's end and then that
+  flag; and after a write that timed out the next frames were clean. A read that times
+  out was not produced, and no frame in any row reached the slave with a clock edge too
+  many; whether the FIFO ever stalled in those rows is not shown.
+- **The boot clock cannot serve ten slots.** At 64 MHz, in a bare loop at a period of
+  150,000 samples (2,563 dumps a second over the ten slots), the link's share was 77 % on
+  one lane and 74 % on four, about 0.3 ms of the processor for each dump, and commits were
+  marked in the first seconds. At the default period the slots' programming does not
+  finish: every deadline is past, and a request never has room.
+- **The link's limits** are the values `LINK_CONFIG_DEFAULT` had before the run; nothing
+  measured asks for another. A read frame is sent at most 4 times: in the rows above no
+  read failed its check, among more than 17 million dump bursts. A frame may take 1 ms and
+  20 us a word: the longest frame the programs send, 256 words on one lane at 4.27 MHz,
+  is 1.93 ms on the wire against 6.12 ms, and no frame timed out. A session ends after 8
+  read frames in a row without an answer, and opening one waits 2 s: no read went
+  unanswered. A torn dump and a measurement set whose sequence moved are read again up to
+  3 times: neither occurred in a row that holds. The link counters are checked every
+  millisecond, or at once when a slot has 4 commits not yet covered: no check found a
+  count.
 
 ## Third-party sources
 
