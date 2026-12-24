@@ -51,3 +51,28 @@ def gap(dumps, at, lost):
     pairs: what a loop is given when the service missed them."""
     kept = dumps[:at] + dumps[at + lost :]
     return [(d, lost if n == at else 0) for n, d in enumerate(kept)]
+
+
+def wrong_alignment(k, code, true_origin, wrong_origin, unequal, size=1000):
+    """The in-phase prompt of the dump of index `k` (its epoch less one) of a signal whose
+    secondary code runs from `true_origin`: at a tenth of `size` during the spans of
+    `unequal` (pairs of indexes, the second excluded) where its chip differs from that of
+    the code from `wrong_origin`. A search that tests the wrong alignment on such prompts
+    takes it; once the prompts are of one size its sums cancel."""
+    chip = int(code[(k - true_origin) % len(code)])
+    weak = chip != int(code[(k - wrong_origin) % len(code)]) and any(a <= k < b for a, b in unequal)
+    return chip * (size // 10 if weak else size)
+
+
+def noise(n, size, seed, first=1):
+    """`n` dumps counted from `first` whose six sums are uniform in -size..size, from a
+    linear congruential sequence written out here: the same on every machine."""
+    state = seed
+
+    def draw():
+        nonlocal state
+        state = (state * 1103515245 + 12345) % 2**31
+        return (state >> 8) % (2 * size + 1) - size
+
+    return [Dump(count, draw(), draw(), draw(), draw(), draw(), draw(), 0) for count in range(first, first + n)]
+

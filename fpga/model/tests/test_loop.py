@@ -501,6 +501,29 @@ def test_comparison_with_pyrx_needs_a_window_for_every_dump():
     assert compare_with_pyrx(missing, ref, FS, t_from=0.012)[0] == 0.0  # after the gap
 
 
+def test_comparison_with_pyrx_tells_a_shifted_run_and_keeps_small_residuals():
+    # every window with a Doppler of its own: a run one whole window off still has a window
+    # for every dump, and its figure says so (each Doppler against its neighbor's)
+    t = np.arange(50) * CA_PERIOD
+    ref = SimpleNamespace(t=t, code_offset=np.zeros(50), doppler=np.arange(50.0))
+    per_window = round(CA_PERIOD * FS)
+    history = [Epoch(k * per_window, k - 1.0, 0.0) for k in range(1, 49)]
+    dopp_rms, code_max_chips = compare_with_pyrx(history, ref, FS, 0.0)
+    assert dopp_rms == 0.0 and code_max_chips < 1e-9
+    shifted = [Epoch(e.sample + per_window, e.doppler, 0.0) for e in history]
+    dopp_rms, code_max_chips = compare_with_pyrx(shifted, ref, FS, 0.0)
+    assert dopp_rms == 1.0 and code_max_chips < 1e-9
+    # half a window off, a dump's code starts half a period from the reference's
+    half = [Epoch(e.sample + per_window // 2 - 1, e.doppler, 0.0) for e in history]
+    assert compare_with_pyrx(half, ref, FS, 0.0)[1] > 511.0
+    # a reference start a little before or a little after the dump's: the difference is the
+    # little, on either side of the period's wrap, and never a period
+    for residual in (1e-9, -1e-9):
+        ref = SimpleNamespace(t=t, code_offset=np.full(50, residual), doppler=np.arange(50.0))
+        code_max_chips = compare_with_pyrx(history, ref, FS, 0.0)[1]
+        assert code_max_chips == pytest.approx(1e-9 * CA_CHIP_RATE, rel=1e-3)
+
+
 def test_comparison_with_pyrx_takes_a_stream_s_records():
     # the records of a stream hold what an Epoch holds: the sample count, the Doppler and
     # the code phase as its two fields

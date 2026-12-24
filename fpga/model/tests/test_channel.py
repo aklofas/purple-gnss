@@ -15,7 +15,7 @@ from fpgamodel.channel import (
     synthetic_codes,
     synthetic_pilot_codes,
 )
-from fpgamodel.quantize import code_bits
+from fpgamodel.quantize import code_bits, to_iq_sign, to_sign_mag
 
 FS, F_IF = 24e6, 6.0e6
 # at exactly fs/4 with no Doppler the carrier is sampled at four phases only and the
@@ -777,3 +777,99 @@ def test_the_opposite_step_gives_the_conjugate_sums_from_the_complemented_phase(
         assert apart(signal, dumps(-carrier & MASK32, ~phase & MASK32)) == 0
     negated = apart(dumps(carrier, 0), dumps(-carrier & MASK32, 0))
     assert negated > 200 if doppler == 0.0 else 0 < negated <= 6
+
+
+def test_steps_written_a_sample_after_the_wrap_wait_a_period_and_the_last_written_count():
+    # a code of four chips: a period is 16 samples at the code step 2^32, 8 at 2^33 and 32
+    # at 2^31. Three unequal pairs of step words: the first written one sample before the
+    # first period's last, the second one sample after the second period's last and
+    # replaced by the third before that period ends
+    first, second, third = (0x1000_0000, 1 << 33), (0x2000_0000, 1 << 31), (0x3000_0000, 1 << 32)
+    ch = Channel(np.array([0]), code_len=4)
+    ch.set_steps(0x0100_0000, 1 << 32)
+    ch.enabled = True
+    zeros = np.zeros(64, dtype=np.uint8)
+    dumps, phases = [], []
+
+    def run(n):
+        for _ in range(n):
+            dumps.extend(ch.run(zeros[:1]))
+            phases.append(ch.carr_acc)
+
+    run(15)
+    ch.set_steps(*first)  # in time for the dump at sample 16: in force from there
+    run(1 + 8 + 1)
+    ch.set_steps(*second)  # one sample after the dump at sample 24: waits for the next
+    run(3)
+    ch.set_steps(*third)  # and never comes into force
+    run(20)
+    assert [d.sample for d in dumps] == [16, 24, 32, 48]
+    # the carrier phase after each sample, from the steps in force piece by piece
+    phase, expected = 0, []
+    for samples, step in ((16, 0x0100_0000), (16, first[0]), (16, third[0])):
+        for _ in range(samples):
+            phase = (phase + step) & MASK32
+            expected.append(phase)
+    assert phases == expected and phases[33] == 0x7000_0000
+
+
+BOARD_FS = 38.4e6
+TONE_PERIOD = 4096  # samples of the four-chip code at the code step 2^24
+TONE_OFFSET = 10 * BOARD_FS / TONE_PERIOD  # ten whole turns in a period
+
+
+def _tone_prompt(codes, freq, iq=False) -> float:
+    """The size of the first prompt sum of a channel at the carrier `freq` on `codes`."""
+    ch = Channel(np.array([0]), code_len=4)
+    ch.sample_iq = iq
+    ch.set_steps(nco_step(freq, BOARD_FS), 1 << 24)
+    ch.enabled = True
+    d = ch.run(codes)[0]
+    assert d.sample == TONE_PERIOD
+    return abs(complex(d.ip, d.qp))
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+@pytest.mark.parametrize("f_if", [5.25e6, -6.75e6])
+@pytest.mark.parametrize("threshold", [None, 0.5])
+def test_a_real_tone_through_the_quantizer_is_found_at_its_own_offset(f_if, sign, threshold):
+    # the board's two real formats, the second with the spectrum inverted: a tone at the
+    # intermediate frequency plus an offset of either sign, through the 2-bit quantizer
+    k = np.arange(TONE_PERIOD)
+    tone = f_if + sign * TONE_OFFSET
+    codes = to_sign_mag(np.cos(2 * np.pi * tone * k / BOARD_FS + 0.3), threshold)
+    found = _tone_prompt(codes, tone)
+    assert found > 13_000
+    # the offset of the other sign finds nothing; the tone's own negative is the same real
+    # signal and finds the same
+    assert _tone_prompt(codes, f_if - sign * TONE_OFFSET) < 0.005 * found
+    assert abs(_tone_prompt(codes, -tone) - found) < 0.001 * found
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_a_complex_tone_through_the_quantizer_is_found_at_its_own_sign(sign):
+    # one bit a part: the sign of the frequency is in the samples, and exchanging the two
+    # parts turns it
+    k = np.arange(TONE_PERIOD)
+    x = np.exp(2j * np.pi * sign * TONE_OFFSET * k / BOARD_FS + 0.3j)
+    codes = to_iq_sign(x)
+    found = _tone_prompt(codes, sign * TONE_OFFSET, iq=True)
+    assert found > 11_000 and _tone_prompt(codes, -sign * TONE_OFFSET, iq=True) < 0.001 * found
+    exchanged = to_iq_sign(x.imag + 1j * x.real)
+    assert _tone_prompt(exchanged, sign * TONE_OFFSET, iq=True) < 0.001 * found
+    assert _tone_prompt(exchanged, -sign * TONE_OFFSET, iq=True) > 11_000
+
+
+def test_a_step_in_amplitude_under_a_threshold_of_the_whole_array_and_a_fixed_one():
+    # a real tone four times larger in its second period. The threshold of the whole array
+    # (its standard deviation, 2.06) is above every sample of the first period: all of them
+    # are of size 1 there. A threshold fixed at the first period's deviation gives that
+    # period its two sizes, as an array of the first period alone would
+    k = np.arange(2 * TONE_PERIOD)
+    tone = 5.25e6 + TONE_OFFSET
+    x = np.cos(2 * np.pi * tone * k / BOARD_FS + 0.3) * np.where(k < TONE_PERIOD, 1.0, 4.0)
+    whole, fixed = to_sign_mag(x), to_sign_mag(x, float(np.std(x[:TONE_PERIOD])))
+    assert set(whole[:TONE_PERIOD].tolist()) == {0, 2} and set(fixed[:TONE_PERIOD].tolist()) == {0, 1, 2, 3}
+    assert fixed[:TONE_PERIOD].tolist() == to_sign_mag(x[:TONE_PERIOD]).tolist()
+    small, large = _tone_prompt(whole, tone), _tone_prompt(fixed, tone)
+    assert 5_500 < small < 5_700 and 13_000 < large < 13_700
