@@ -5,8 +5,10 @@ from math import atan2, cos, pi, sin, sqrt
 
 import numpy as np
 import pytest
+from loop_reference import ComplexLoop, bits, state
 from support import assert_tracks_equal
 
+from pyrx import tracking
 from pyrx.acquisition import acquire_signal
 from pyrx.codes import CA_PERIOD
 from pyrx.observables import NEAR_WRAP
@@ -569,3 +571,105 @@ def test_a_slip_the_loop_follows_seldom_passes_a_sum_near_the_wrap():
     slips = _fades(45.0, (0.0, 0.3, 0.3, 2.0))
     quiet = [near for coasted, near in slips if not coasted]
     assert len(quiet) >= 10 and sum(quiet) <= 0.5 * len(quiet), (len(quiet), sum(quiet))
+
+
+def test_the_coherent_function_is_the_loop_s_arithmetic():
+    # sums as the tracker forms them after a sync, a numpy complex of twenty prompts with
+    # their chips removed and the prompts' summed power; some add up, some are noise, some
+    # are nothing. The function of real inputs and the class that calls it against the
+    # arithmetic written out on complex sums, in every bit
+    rng = np.random.default_rng(3)
+    reference, wrapped, direct = ComplexLoop(), CarrierLoop(), CarrierLoop()
+    for loop in (reference, wrapped, direct):
+        for _ in range(5):
+            loop.update(complex(1.0, 0.3), False)
+    seen = set()
+    for k in range(4000):
+        kind = k % 7
+        size = 10.0 ** rng.uniform(-1.0, 3.0)
+        phases = rng.uniform(0.0, 1.0, N_COH) if kind in (2, 3) else rng.normal(0.1, 0.03, N_COH)
+        chips = np.where(np.arange(N_COH) % 3, 1, -1)
+        prompts = size * np.exp(2j * np.pi * phases) * chips * (0.0 if kind == 5 else 1.0)
+        total, power = np.complex128(0), 0.0
+        for i, prompt in enumerate(complex(v) for v in prompts.astype(np.complex64)):
+            closes = (i + 1) % N_DLL == 0
+            reference.fade_window(prompt, closes)
+            wrapped.fade_window(prompt, closes)
+            tracking.fade_window(direct, abs(prompt) ** 2, closes)
+            total += prompt * chips[i]
+            power += abs(prompt) ** 2
+        assert type(total) is np.complex128  # numpy's abs, not the C library's hypot
+        was_coasting = reference.coasting
+        want = reference.update_coherent(total, power, T_PILOT_COH)
+        assert bits(*wrapped.update_coherent(total, power, T_PILOT_COH)) == bits(*want), k
+        got = tracking.coherent_update(
+            direct, total.real, total.imag, abs(total) ** 2, power, T_PILOT_COH
+        )
+        assert bits(*got) == bits(*want), k
+        assert state(wrapped) == state(reference) == state(direct), k
+        seen.add((was_coasting, reference.coasting, reference.fading))
+    # taken after taken and after a coast, coasted, each with the hold up and down
+    assert seen == {(a, b, c) for a in (False, True) for b in (False, True) for c in (False, True)}
+
+
+@pytest.mark.parametrize("name", ["L5", "E5A"])
+@pytest.mark.parametrize("polarity", [1, -1])
+def test_a_symbol_is_the_sum_of_its_terms(name, polarity):
+    # the tracker forms a track's symbols at its end, in single precision; a receiver that
+    # runs on dumps adds one term an epoch. The same sums, to single precision
+    spec, prn = SPECS[name]
+    rng = np.random.default_rng(4)
+    n, sync, origin = 437, 57, 38
+    chips = spec.data_secondary(prn)
+    # known symbols on the data axis under the chips, the symbols starting where the
+    # secondary code does, and noise on both axes
+    k = np.arange(n)
+    sent = rng.choice([1, -1], n // spec.symbol_epochs + 2)[(k - origin) // spec.symbol_epochs]
+    data = 300.0 * spec.data_axis * sent * chips[(k - origin) % len(chips)] * polarity
+    data = (data + 100.0 * (rng.normal(size=n) + 1j * rng.normal(size=n))).astype(np.complex64)
+    symbols, first = tracking._symbols(spec, prn, data, sync, origin, polarity)
+    assert len(symbols) == (n - first) // spec.symbol_epochs > 15
+    assert np.sign(symbols).tolist() == sent[first :: spec.symbol_epochs][: len(symbols)].tolist()
+    for i, symbol in enumerate(symbols):
+        terms = [
+            tracking.symbol_term(
+                spec,
+                float(data[k].real),
+                float(data[k].imag),
+                int(chips[(k - origin) % len(chips)]) * polarity,
+            )
+            for k in range(first + i * spec.symbol_epochs, first + (i + 1) * spec.symbol_epochs)
+        ]
+        assert symbol == pytest.approx(sum(terms), rel=1e-5)
+
+
+def test_secondary_sync_takes_what_track_took():
+    sync = tracking.secondary_sync
+    # the code's correlation with the last in-phase prompts, their mean size, cos 2 phi of the
+    # last hundred prompts as a sum and their power, and whether every prompt had an
+    # in-phase part: the polarity, or 0 for no sync
+    assert sync(1.0, 1.0, 90.0, 100.0, True) == 1 and sync(-1.0, 1.0, 90.0, 100.0, True) == -1
+    assert sync(0.8, 1.0, 50.0, 100.0, True) == 1  # both thresholds are met at equality
+    assert sync(0.7, 1.0, 90.0, 100.0, True) == 0  # three chips of twenty against the code
+    assert sync(1.0, 1.0, 49.0, 100.0, True) == 0  # not phase-locked
+    assert sync(1.0, 1.0, 90.0, 100.0, False) == 0  # a prompt without an in-phase part
+
+    # on a track: no sync at any search before the one the tracker took, and its polarity there
+    x = _signal(L5, 6, 2.0, 45.0, seed=1, sec_index=7)
+    r = _track(x, L5, 6, seed=(700 / FS, 0.0, 45.0))
+    sec = L5.secondary(6)
+    took = []
+    for epoch in range(tracking.SEC_SEARCH_FROM, r.sec_sync + 2):
+        last = r.corr[epoch - len(sec) : epoch, 0].real.astype(np.float64)
+        recent = r.corr[epoch - 100 : epoch, 0].astype(np.complex128)
+        took.append(
+            sync(
+                float(np.dot(last, sec)) / len(sec),
+                float(np.mean(np.abs(last))),
+                float(np.sum(recent.real**2 - recent.imag**2)),
+                float(np.sum(np.abs(recent) ** 2)),
+                bool(np.all(last != 0)),
+            )
+        )
+    assert took[-1] == r.sec_polarity != 0 and not any(took[:-1])
+    assert len(took) > 1  # at least one search before it found nothing

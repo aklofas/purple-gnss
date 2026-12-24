@@ -1,9 +1,12 @@
-from math import atan, pi
+import cmath
+from math import atan, isnan, pi
 
 import numpy as np
 import pytest
+from loop_reference import ComplexLoop, bits, state
 from support import assert_tracks_equal, synth_l1ca_faded, synth_l1ca_ramp
 
+from pyrx import tracking
 from pyrx.acquisition import acquire_l1ca
 from pyrx.codes import CA_CHIP_RATE, CA_PERIOD
 from pyrx.samples import ArraySamples, SampleFile
@@ -14,10 +17,13 @@ from pyrx.tracking import (
     FADE_HOLD,
     FADE_REF_GAIN,
     FLL_STAGES,
+    PILOT_FLL_STAGES,
     PLI_LOCKED,
     T_CN0,
     T_DLL,
     T_FLL_PULLIN,
+    T_SEC_SYNC,
+    CarrierLoop,
     track_channels,
     track_l1ca,
 )
@@ -517,3 +523,148 @@ def test_a_float32_sample_rate_tracks_as_the_same_rate_in_double():
     b = track_l1ca(ArraySamples(x, np.float32(FS)), *args, t_start=first / FS)
     assert a.locked and len(a.t) > 1400
     assert_tracks_equal(a, b)
+
+
+def _prompts(rng, n):
+    """Prompts as a correlator gives them, with what a loop has to take: sizes over six
+    decades, so that the hold comes and goes, and exact zeros of either part."""
+    z = 10.0 ** rng.uniform(-2.0, 4.0, n) * np.exp(2j * np.pi * rng.uniform(0.0, 1.0, n))
+    z[rng.random(n) < 0.02] = 0
+    z.real[rng.random(n) < 0.03] = 0
+    z.imag[rng.random(n) < 0.03] = 0
+    return [complex(v) for v in z.astype(np.complex64)]
+
+
+def test_the_costas_functions_are_the_loop_s_arithmetic():
+    # the functions take a prompt as its two parts and its power; the class forms those from
+    # a complex prompt and calls them. Both are held to the arithmetic written out on complex
+    # prompts, in every bit of the loop's state and of what an update returns
+    rng = np.random.default_rng(1)
+    reference, wrapped, direct = ComplexLoop(), CarrierLoop(), CarrierLoop()
+    seen = set()
+    for k, prompt in enumerate(_prompts(rng, 5000)):
+        closes = (k + 1) % 10 == 0
+        power = abs(prompt) ** 2
+        if k % 3 == 0:  # the power window alone, as on a pilot's epochs after its sync
+            want = reference.fade_window(prompt, closes)
+            assert wrapped.fade_window(prompt, closes) is want is None
+            assert tracking.fade_window(direct, power, closes) is None
+        else:
+            want = reference.update(prompt, closes)
+            assert bits(*wrapped.update(prompt, closes)) == bits(*want), k
+            got = tracking.costas_update(direct, prompt.real, prompt.imag, power, closes)
+            assert bits(*got) == bits(*want), k
+            seen.add((reference.fading, prompt.real == 0.0))
+        assert state(wrapped) == state(reference) == state(direct), k
+    assert seen == {(False, False), (False, True), (True, False), (True, True)}
+    assert reference.phase_acc != 0.0 and reference.fade_ref > 0.0
+
+
+def test_fll_update_is_the_pull_in_s_arithmetic():
+    # against the pull-in as the tracker had it inline: the dot and the cross product of two
+    # consecutive sums, the Doppler moved back by four bandwidths times their angle, and
+    # nothing moved where the two are at a right angle
+    rng = np.random.default_rng(2)
+    sums = _prompts(rng, 4001)
+    fd_inline = fd = 3.0
+    updates = 0
+    for acc, prev in zip(sums[1:], sums[:-1], strict=True):
+        b = (5.0, 2.0)[updates % 2]
+        dot = acc.real * prev.real + acc.imag * prev.imag
+        cross = acc.real * prev.imag - acc.imag * prev.real
+        error_inline = np.nan
+        if dot != 0.0:
+            angle = atan(cross / dot)
+            error_inline = angle / (2.0 * pi)
+            fd_inline -= b / 0.25 * angle / (2.0 * pi)
+            updates += 1
+        increment, error = tracking.fll_update(acc.real, acc.imag, prev.real, prev.imag, b)
+        fd += increment
+        assert bits(fd, error) == bits(fd_inline, error_inline)
+        assert dot != 0.0 or bits(increment) == bits(0.0)
+    assert 3000 < updates < 4000  # both sides of the zero dot were met
+
+
+def _updates(stages):
+    """The epochs of a pull-in that move the Doppler, each with (bandwidth, epochs a sum):
+    prompts that turn a hundredth of a cycle an epoch are put through the schedule, so the
+    discriminator reads minus a hundredth of a cycle for each epoch of a sum."""
+    pull_in = tracking.PullIn(stages)
+    out = {}
+    for epoch in range(1, stages[-1][0] + 1):
+        z = cmath.exp(2j * pi * 0.01 * epoch)
+        increment, error = pull_in.step(epoch, z.real, z.imag)
+        if not isnan(error):
+            out[epoch] = (round(-increment / error / 4.0, 9), round(-error / 0.01, 9))
+        else:
+            assert bits(increment) == bits(0.0)
+    return out
+
+
+def test_the_three_schedules_are_stated_once():
+    # (last epoch, bandwidth, epochs a sum, whether the differences start afresh)
+    assert tracking.L1_PULL_IN == ((300, 5.0, 2, True), (1000, 2.0, 5, True))
+    assert tracking.PILOT_PULL_IN == ((500, 5.0, 1, True), (1000, 2.0, 1, True))
+    assert tracking.MODEL_L1_PULL_IN == ((499, 5.0, 1, False), (1000, 2.0, 1, False))
+    assert tracking.SEC_SEARCH_FROM == 1500
+
+    # this receiver's L1: sums of 2 to epoch 300, the first of them without a predecessor;
+    # sums of 5 from 301, started afresh, so 305 completes the first and 310 moves first
+    l1 = _updates(tracking.L1_PULL_IN)
+    assert sorted(l1) == [*range(4, 301, 2), *range(310, 1001, 5)]
+    assert {l1[e] for e in range(4, 301, 2)} == {(5.0, 2.0)}
+    assert {l1[e] for e in range(310, 1001, 5)} == {(2.0, 5.0)}
+
+    # a pilot before its sync: single epochs, 500 the last at 5 Hz, 501 moving nothing
+    pilot = _updates(tracking.PILOT_PULL_IN)
+    assert sorted(pilot) == [*range(2, 501), *range(502, 1001)]
+    assert {pilot[e] for e in range(2, 501)} == {(5.0, 1.0)}
+    assert {pilot[e] for e in range(502, 1001)} == {(2.0, 1.0)}
+
+    # the hardware channel's L1 loop: single epochs, 2 Hz from epoch 500 on, and 500 takes
+    # its difference against 499
+    model = _updates(tracking.MODEL_L1_PULL_IN)
+    assert sorted(model) == [*range(2, 1001)]
+    assert {model[e] for e in range(2, 500)} == {(5.0, 1.0)}
+    assert {model[e] for e in range(500, 1001)} == {(2.0, 1.0)}
+
+
+def test_a_restarted_pull_in_begins_its_sums_and_differences_again():
+    pull_in = tracking.PullIn(tracking.L1_PULL_IN)
+    moved = []
+    for epoch in range(1, 16):
+        if epoch == 8:  # inside the sum of epochs 7 and 8
+            pull_in.restart()
+        z = cmath.exp(2j * pi * 0.01 * epoch)
+        moved.append(pull_in.step(epoch, z.real, z.imag)[0] != 0.0)
+    # 4 and 6 move; the restart drops epoch 7 and the sums before it: 8 and 9 make the
+    # first new sum, 10 and 11 the second, which is the first with a predecessor
+    assert [e for e, m in enumerate(moved, 1) if m] == [4, 6, 11, 13, 15]
+
+
+def test_the_integer_schedules_equal_the_seconds():
+    t = CA_PERIOD
+    tables = ((tracking.L1_PULL_IN, FLL_STAGES), (tracking.PILOT_PULL_IN, PILOT_FLL_STAGES))
+    for table, seconds in tables:
+        ends = np.cumsum([round(s / t) for s, _, _ in seconds]).tolist()
+        assert [last for last, *_ in table] == ends
+        assert [(b, n) for _, b, n, _ in table] == [(b, n) for _, b, n in seconds]
+    for epoch in range(1, 5001):
+        in_pull_in = epoch * t <= T_FLL_PULLIN
+        assert (epoch <= tracking.L1_PULL_IN[-1][0]) == in_pull_in
+        assert (epoch <= tracking.PILOT_PULL_IN[-1][0]) == in_pull_in
+        assert (epoch <= tracking.MODEL_L1_PULL_IN[-1][0]) == in_pull_in
+        assert (epoch <= tracking.MODEL_L1_PULL_IN[0][0]) == (epoch * t < T_FLL_PULLIN / 2)
+        assert (epoch >= tracking.SEC_SEARCH_FROM) == (epoch * t >= T_SEC_SYNC)
+
+
+def test_a_window_s_lock_value_and_the_loss_rule():
+    assert tracking.lock_value(30.0, 40.0) == (0.75, True)
+    assert tracking.lock_value(0.0, 0.0) == (0.0, False)  # no power: no value
+    bad = tracking.window_bad
+    assert bad(CN0_LOST - 0.01, False, 1.0, True) and not bad(CN0_LOST, False, 0.0, True)
+    assert bad(40.0, True, PLI_LOCKED - 0.01, True) and not bad(40.0, True, PLI_LOCKED, True)
+    assert not bad(40.0, False, -1.0, True)  # the first window is the pull-in's
+    assert not bad(40.0, True, 0.0, False)  # a window without power is not bad on phase
+    assert bad(CN0_LOST - 0.01, True, 0.0, False)
+
