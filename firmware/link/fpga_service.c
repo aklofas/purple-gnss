@@ -721,6 +721,12 @@ static int serve(uint32_t k)
     return LINK_OK;
 }
 
+void link_service_stop(void)
+{
+    (void)over();
+    cfg_ = 0;
+}
+
 int link_service_pass(void)
 {
     const link_ticks began = link_transport_->now();

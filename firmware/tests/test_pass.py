@@ -609,6 +609,30 @@ def test_a_new_session_does_not_carry_a_request_on():
     assert svc.finished == [] and svc2.finished == [] and old.done == 64
 
 
+def test_stopping_the_service_reports_the_requests_it_holds():
+    # a write in doubt, and a read of four frames with one sent
+    for held in ("in doubt", "under way"):
+        core, svc = serving()
+        if held == "in doubt":
+            r = svc.write(R.PB_ADDR0, [0])
+            assert run(core, svc) == ["P", f"W{R.PB_ADDR0:04X}x1", "P"]
+        else:
+            r = svc.read(R.BUILD_ID, 200)
+            core.faults = {len(core.frames) + 2 + i: Step("bad_crc", [0]) for i in range(4)}
+            run(core, svc, BAD_CRC)
+        assert svc.finished == []
+        svc.lib.link_service_stop()
+        assert svc.finished == [(r, SESSION_OVER)]
+        # once, and the pass does nothing more until it is set up again
+        svc.lib.link_service_stop()
+        core.land(2)
+        assert run(core, svc, SESSION_OVER) == []
+        assert svc.finished == [(r, SESSION_OVER)]
+        svc2 = Service(svc.link, 1 << 2, check_period=CHECK)
+        assert run(core, svc2) == ["P", *service(2), "P"]
+        assert svc2.finished == []
+
+
 def test_the_pass_needs_the_session_it_was_set_up_for():
     core, svc = serving()
     core.land(2)

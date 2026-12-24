@@ -66,7 +66,7 @@ int service_traffic_waiting(void);
    tasks sets a source, asks here from a task of its own and hands the request to the
    link's owner, whose pass takes it through `take` (the next one handed over, or NULL)
    and calls `done` when it is finished. A request handed over when a run ends is sent in
-   the next. */
+   the next; one the pass holds then is finished by the shell's link_service_stop. */
 struct link_request *service_traffic_next(void);
 void service_traffic_from(struct link_request *(*take)(void), void (*done)(void));
 

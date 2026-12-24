@@ -56,6 +56,7 @@ int main(void)
                 }
                 console_drain();
             }
+            link_service_stop();
         }
         console_defer(0);       /* what is left goes out before the pause */
         board_delay_ms(1000);
