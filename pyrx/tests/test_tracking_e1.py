@@ -239,3 +239,42 @@ def test_an_outage_does_not_trip_the_guard():
     x[a:] -= clean[a:]
     r = _track(x)
     assert not r.side_peak and not r.locked and 3.5 < r.lost_at < 5.6
+
+
+@pytest.mark.parametrize(("sync_epoch", "kept"), [(2000, True), (2004, False)])
+def test_the_side_peak_cut_drops_the_sync(monkeypatch, sync_epoch, kept):
+    # correlator sums by script: prompts that carry the secondary code from 100 epochs before
+    # `sync_epoch`, so the code is found at that epoch, and from epoch 3001 a tap half a chip
+    # away that reads twice the prompt. The window to epoch 4000 shows the side peak and the
+    # track is cut to its first 2000 epochs: a sync at epoch 2000 is in the part that is
+    # left, one at 2004 is cut away with everything that came from it
+    from pyrx import tracking
+
+    sec = E1.secondary(PRN)
+    correlate, calls = tracking.correlate, [0]
+
+    def scripted(*args):
+        c = correlate(*args)
+        calls[0] += 1
+        epoch = calls[0]
+        chip = sec[(epoch - 1 - sync_epoch) % len(sec)] if epoch > sync_epoch - len(sec) else 1
+        c[:] = (chip, 0.5, 0.5, 0.01, -0.5 * chip, -0.5 * chip, chip)
+        if epoch > 3000:
+            c[4] = -2.0 * chip
+        return c
+
+    monkeypatch.setattr(tracking, "correlate", scripted)
+    fs = 6e6
+    x = np.zeros(int(fs * 4.2), dtype=np.complex64)
+    r = track(ArraySamples(x, fs), 0.0, E1, PRN, 0.0, 0.0, 45.0)
+    assert r.side_peak and not r.locked and r.lost_at == pytest.approx(2.0, abs=1e-9)
+    assert len(r.t) == 2000
+    for name in ("corr", "code_offset", "doppler", "carrier_phase", "phase", "cn0", "phase_lock"):
+        assert len(getattr(r, name)) == 2000, name
+    assert len(r.carrier_error) == len(r.code_error) == len(r.data_prompt) == len(r.held) == 2000
+    if kept:
+        assert (r.sec_sync, r.sec_origin, r.sec_polarity) == (1999, 1900, 1)
+        assert r.symbol_epoch == 2000 and r.symbols.shape == (0,)
+    else:
+        assert (r.sec_sync, r.sec_origin, r.sec_polarity) == (None, 0, 0)
+        assert r.symbols is None and r.symbol_epoch is None
