@@ -872,6 +872,16 @@ fastest setting, on one ground wire, some 256-word write frames on four lanes at
 21.3 MHz reached the slave with one clock edge too many and were counted in `LINK_STATUS2`
 ([Wiring to the Nucleo](targets/evn/README.md#wiring-to-the-nucleo)).
 
+The programs of the [firmware tree](../firmware/README.md) ran the identity, playback and
+damaged-frame rows again on the one-channel and the ten-channel build, with the processor's
+own loop moving the bytes and with a DMA channel, and the playback rows at 25 MHz from the
+microcontroller's PLL as well: one lane and four, sampled on time and half a clock late,
+both movers, with the L1 recording and with the two bands, 16 rows of 16. With the data
+pins at their slowest setting the L1 playback passed on one lane and four at 21.3 MHz and
+at 25 MHz and on four lanes at 16 MHz, and failed every pass on four lanes at 32 MHz
+sampled late. The dump service on ten channels, with its times, is in the firmware's
+[measured times](../firmware/README.md#measured-times).
+
 Earlier builds ran the same sequence, and what they showed is no evidence for this frame:
 they had register map 0x0400, with one kind of channel per build, and the frame before
 this one, without a count or a CRC. Their L1 C/A builds returned the model's dumps on one
@@ -1047,6 +1057,28 @@ these are requirements, not properties of the core:
   periods or 1,144. The closed-loop bench is not a schedule to copy: it reads
   `DUMP_PENDING` around every dump and the latch word by word, which for ten channels
   would be 14,736 periods on one lane, 1.2 ms at its 12.1 MHz.
+- **The round, measured.** The firmware's service on a NUCLEO-H723ZG
+  ([measured times](../firmware/README.md#measured-times)), the processor at 520 MHz and
+  four lanes at 25 MHz: the burst, the acknowledgment and the step write of one dump took
+  25 us at longest, a step pair was committed 31 us after its dump raised `DUMP_IRQ`
+  (the median; 0.4 ms at longest), and ten channels at 1,022 dumps a second each, with a
+  measurement set a strobe, took a quarter of the processor: for ten minutes every dump
+  was the model's and every commit was shown to be in time. The same service held at a
+  period of 13,000 samples, a third of that one, and not at 11,000. At the processor's
+  64 MHz boot clock one dump's service took about 0.3 ms, and ten channels were not served.
+- **A commit shown to be in time.** A firmware that must know whether a commit took effect
+  at the next dump needs an instant before which the dump had not landed, in its own
+  clock: a read of `DUMP_PENDING` that began with the channel's bit clear, or the rise of
+  `DUMP_IRQ` taken by a timer capture, which is why that line goes to a capture input. The
+  line rises three fabric clocks after the period's last sample (the dump lands after
+  two, the pending bit is set on the next), and a step word is written a few fabric
+  clocks after its last SCK edge ([Writes](#writes)); the firmware's rule allows a commit
+  the code period less thirteen samples, four timer ticks and 50 parts per million after
+  that instant, with the two clocks' ratio measured from the event stamps
+  ([Event stamp](#event-stamp)). Without the capture the same rule holds from the reads
+  alone and shows a commit only when a read came less than a period before it: with a
+  read every millisecond and a period of 150,000 samples, 3.9 ms, every commit was shown
+  that way before the line was wired.
 - **A pilot's secondary code.** `PilotTracker` takes the code's origin and polarity from
   the pyrx track it continues; a firmware finds them as `pyrx.tracking.track` does. From
   `T_SEC_SYNC` (1.5 s) into the channel, at each end of a code period, the in-phase prompts
