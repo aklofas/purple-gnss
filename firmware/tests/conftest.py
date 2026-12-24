@@ -17,6 +17,14 @@ from tb.conftest import env_switch, skip_or_fail  # noqa: F401
 from tb.support import PILOT_RECORDING, RECORDING
 
 BUILD = FIRMWARE / "build"
+# what a loop in C is held to: the edge vectors, committed with the model's tests, and the
+# streams of record, kept beside the recordings and listed with their digests
+VECTORS = REPO / "fpga" / "model" / "tests" / "vectors"
+RECORD = "loops/record"
+RECORD_STREAMS = [
+    Path(line.split()[1]).stem
+    for line in (REPO / "fpga" / "model" / "tests" / "streams_of_record.sha256").read_text().splitlines()
+]
 
 
 def make(*args: str) -> subprocess.CompletedProcess:
@@ -44,6 +52,15 @@ def needs_captures() -> None:
     for recording in (RECORDING, PILOT_RECORDING):
         if not (captures and (Path(captures) / recording).is_file()):
             skip_or_fail(f"PYRX_CAPTURES does not name the directory holding {recording}")
+
+
+def record_stream(name: str) -> Path:
+    """The file of a stream of record; the test is skipped, or fails under the gate, without it."""
+    captures = os.environ.get("PYRX_CAPTURES")
+    path = Path(captures or "") / RECORD / f"{name}.stream"
+    if not (captures and path.is_file()):
+        skip_or_fail(f"PYRX_CAPTURES does not name the directory holding {RECORD}/{name}.stream")
+    return path
 
 
 def pytest_collection_modifyitems(items) -> None:

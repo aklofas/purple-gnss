@@ -174,6 +174,19 @@ $(BUILD)/liblink_san.so: $(HOST_LIB_SOURCES) $(wildcard link/*.h)
 host-lib: $(BUILD)/liblink.so
 host-lib-sanitize: $(BUILD)/liblink_san.so
 
+# The tracking loops' core as a shared library for the host tests, which hold it to the
+# model's loops field for field: built with the flags of the link's host library.
+CORE_SOURCES = $(wildcard core/*.c)
+CORE_HOST_SOURCES = $(CORE_SOURCES) tests/host/replay_host.c
+$(BUILD)/libcore.so: $(CORE_HOST_SOURCES) $(wildcard core/*.h)
+	$(HOST_CC) $(HOST_CFLAGS) -Icore -o $@ $(CORE_HOST_SOURCES) -lm
+core-lib: $(BUILD)/libcore.so
+
+# The header of the signals' constants and secondary codes is committed; this writes it
+# again from pyrx's signal specifications.
+secondary:
+	$(PYTHON) tools/gen_loop_codes.py
+
 # Flash over the on-board ST-LINK.
 flash-id: $(BUILD)/id.elf
 flash-playback: $(BUILD)/playback.elf
@@ -195,5 +208,5 @@ clean:
 
 -include $(wildcard $(BUILD)/obj/*.d)
 
-.PHONY: all paths third-party-check data regs host-lib host-lib-sanitize clean \
+.PHONY: all paths third-party-check data regs host-lib host-lib-sanitize core-lib secondary clean \
         flash-id flash-playback flash-playback-l5 flash-corrupt flash-service reset
