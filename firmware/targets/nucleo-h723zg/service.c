@@ -397,8 +397,10 @@ static void stamp_done(int status)
        it one an edge, so that the first ratio comes with the third: two measurements that
        agree */
     stamp_due_ = board_now() + (phase_ == RUN ? second_ticks_ : edge_ticks_);
-    if (status == LINK_OK && link_ratio_words(&stamp_, stamp_words_, edge_ticks_)) {
-        service_ratio(stamp_.q32);
+    if (status == LINK_OK) {
+        /* the ratio taken, the one in use, or none once that is too old */
+        (void)link_ratio_words(&stamp_, stamp_words_, edge_ticks_);
+        service_ratio(stamp_.valid ? stamp_.q32 : 0u);
     }
     if (phase_ != MEASURE) {
         return;
@@ -580,7 +582,9 @@ int service_setup(const struct link_session *s, int (*irq_level)(void), int (*ir
     cfg_ = (struct link_service_cfg){
         .slots = N == 32 ? 0xFFFFFFFFu : (1u << (N & 31)) - 1u,
         .handler = {.dump = on_dump, .verdict = on_verdict},
-        .margin_samples = 12, .margin_ticks = 4, .margin_ppm = 50,
+        /* the ratio in use is a second old, or up to four: between two seconds its
+           measurements differ by up to 400 parts per million on this board */
+        .margin_samples = 12, .margin_ticks = 4, .margin_ppm = 2000,
         .check_period = ticks(SERVICE_CHECK_US),
         .pass_max = ticks(SERVICE_PASS_US),
         .request_words_max = 64,
