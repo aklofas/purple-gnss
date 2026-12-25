@@ -69,40 +69,65 @@ static bool words(const struct loop *l, uint32_t *carr, uint64_t *code)
     return true;
 }
 
+/* A result, field by field. The programs link the C library's small memcpy, which moves a
+   byte at a time: a copy of the structure through it costs more than a dump's arithmetic. */
+static void copy_result(struct loop_result *to, const struct loop_result *from)
+{
+    to->epoch = from->epoch;
+    to->code_step = from->code_step;
+    to->sync_origin = from->sync_origin;
+    to->doppler = from->doppler;
+    to->rate_offset = from->rate_offset;
+    to->phase_error = from->phase_error;
+    to->cn0 = from->cn0;
+    to->phase_lock = from->phase_lock;
+    to->symbol = from->symbol;
+    to->carr_step = from->carr_step;
+    to->gap = from->gap;
+    to->no_power = from->no_power;
+    to->events = from->events;
+    to->ended = from->ended;
+    to->sync_polarity = from->sync_polarity;
+    to->phase_valid = from->phase_valid;
+    to->fading = from->fading;
+    to->coasting = from->coasting;
+    to->lock_valid = from->lock_valid;
+}
+
 /* The result of the update under way: the words of the Doppler and the rate offset as
    they now stand. A code word off the channel's high part ends the track, and so does a
-   rate no word says; the words then stay the last ones. */
+   rate no word says; the words then stay the last ones. Every field is set. */
 static void give(struct loop *l, uint64_t epoch, uint16_t events, bool valid, double error,
                  uint32_t gap, double symbol, struct loop_result *r) /* error: 0.0 unless valid */
 {
-    uint32_t carr = l->result.carr_step;
-    uint64_t code = l->result.code_step;
+    struct loop_result *last = &l->result;
+    uint32_t carr = last->carr_step;
+    uint64_t code = last->code_step;
 
     if (!words(l, &carr, &code) || code >> 32 != l->code_hi) {
         if (!l->ended)
             l->ended = LOOP_ENDED_CODE_HIGH;
     }
-    memset(r, 0, sizeof *r);
-    r->epoch = epoch;
-    r->carr_step = carr;
-    r->code_step = code;
-    r->doppler = l->doppler;
-    r->rate_offset = l->rate_offset;
-    r->ended = l->ended;
-    r->events = events;
-    r->sync_origin = l->sec_origin;
-    r->sync_polarity = l->sec_polarity;
-    r->gap = gap;
-    r->phase_error = error;
-    r->phase_valid = valid;
-    r->fading = l->fading;
-    r->coasting = l->coasting;
-    r->cn0 = l->cn0;
-    r->phase_lock = l->lock;
-    r->lock_valid = l->lock_valid;
-    r->no_power = l->no_power;
-    r->symbol = symbol;
-    l->result = *r;
+    last->epoch = epoch;
+    last->carr_step = carr;
+    last->code_step = code;
+    last->doppler = l->doppler;
+    last->rate_offset = l->rate_offset;
+    last->ended = l->ended;
+    last->events = events;
+    last->sync_origin = l->sec_origin;
+    last->sync_polarity = l->sec_polarity;
+    last->gap = gap;
+    last->phase_error = error;
+    last->phase_valid = valid;
+    last->fading = l->fading;
+    last->coasting = l->coasting;
+    last->cn0 = l->cn0;
+    last->phase_lock = l->lock;
+    last->lock_valid = l->lock_valid;
+    last->no_power = l->no_power;
+    last->symbol = symbol;
+    copy_result(r, last);
 }
 
 /* Take one epoch's prompt power into the hold's power window; `closes` marks the epoch
@@ -390,7 +415,7 @@ void loop_update(struct loop *l, const int32_t sums[8], uint32_t lost, struct lo
     uint64_t k, epoch;
 
     if (l->ended) {
-        *r = l->result;
+        copy_result(r, &l->result);
         r->events = 0;
         return;
     }
