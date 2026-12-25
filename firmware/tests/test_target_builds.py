@@ -5,7 +5,15 @@ import json
 import subprocess
 
 import pytest
-from conftest import BUILD, FIRMWARE, make, needs_captures, needs_cross, needs_submodules
+from conftest import (
+    BUILD,
+    FIRMWARE,
+    make,
+    needs_captures,
+    needs_cross,
+    needs_record,
+    needs_submodules,
+)
 
 PROGRAMS = ("id", "playback", "playback_l5", "corrupt")
 
@@ -102,6 +110,47 @@ def test_the_pass_is_the_one_function_in_both_shells():
         assert "service_pass()" in text
         for name in ("link_service_pass", "link_pending", "link_take_dump", "link_commit", "link_check_writes"):
             assert name not in text, f"{shell}: {name}"
+
+
+def flash(elf) -> int:
+    """The bytes of flash a program takes: its code and constants, and its data's first values."""
+    run = subprocess.run(["arm-none-eabi-size", str(elf)], capture_output=True, text=True, check=True)
+    text, data = run.stdout.splitlines()[1].split()[:2]
+    return int(text) + int(data)
+
+
+@pytest.mark.parametrize("kernel", [0, 1])
+def test_the_service_builds_with_the_loops(kernel, capsys):
+    needs_cross()
+    needs_submodules()
+    needs_record()
+    elf, row = BUILD / "service.elf", (f"KERNEL={kernel}", "QUAD=1", "CLOCK=pll")
+    run = make("build/service.elf", *row)
+    assert run.returncode == 0, run.stdout + run.stderr
+    # the default build has no loop in it
+    assert not symbols(elf) & {"loop_update", "loop_init", "loops_dump", "excerpts"}
+    without = flash(elf)
+    run = make("build/service.elf", *row, "LOOPS=1")
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert " LOOPS=1 " in (BUILD / "options").read_text()
+    names = symbols(elf)
+    assert {"loop_update", "loop_init", "loop_late_commit", "loops_dump", "loops_verdict", "loops_second"} <= names
+    assert ("vTaskStartScheduler" in names) == bool(kernel)
+    with_loops = flash(elf)
+    with capsys.disabled():
+        print(f"\nservice with the loops, KERNEL={kernel}: {with_loops} bytes of flash, "
+              f"{with_loops - without} more than without")  # fmt: skip
+    # three excerpts of 6,900 dumps at 24 bytes, and the loops' code
+    assert 3 * 6900 * 24 < with_loops - without < 3 * 6900 * 24 + 40_000
+    # a shorter excerpt is a build of its own
+    run = make("build/service.elf", *row, "LOOPS=1", "EXCERPT_DUMPS=100")
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert 3 * 100 * 24 < flash(elf) - without < 3 * 100 * 24 + 40_000
+
+
+def test_loops_that_are_not_on_or_off_are_refused():
+    run = make("build/service.elf", "LOOPS=2")
+    assert run.returncode != 0 and "LOOPS is 0 or 1" in run.stderr
 
 
 def test_a_kernel_that_is_not_one_of_the_two_is_refused():

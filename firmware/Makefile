@@ -48,7 +48,9 @@ endif
 # The service program: KERNEL 0 is one loop without a kernel, KERNEL 1 three tasks under
 # FreeRTOS; PERIOD_SAMPLES is the code period of its slots in samples; a run lasts SECONDS;
 # SET_READ=1 reads a measurement set at each strobe and BULK=1 writes a playback memory
-# beside the service; STANDIN=0 leaves out the stand-in for a loop's arithmetic.
+# beside the service; STANDIN=0 leaves out the stand-in for a loop's arithmetic. LOOPS=1
+# runs the core's tracking loops in the stand-in's place, every slot's on an excerpt of
+# EXCERPT_DUMPS dumps of a stream of record, kept in flash.
 KERNEL ?= 0
 ifeq ($(filter 0 1,$(KERNEL)),)
 $(error KERNEL is 0 or 1, not '$(KERNEL)')
@@ -58,6 +60,11 @@ SECONDS ?= 60
 SET_READ ?= 0
 BULK ?= 0
 STANDIN ?= 1
+LOOPS ?= 0
+ifeq ($(filter 0 1,$(LOOPS)),)
+$(error LOOPS is 0 or 1, not '$(LOOPS)')
+endif
+EXCERPT_DUMPS ?= 6900
 
 CC = arm-none-eabi-gcc
 SIZE = arm-none-eabi-size
@@ -74,7 +81,7 @@ CFLAGS = $(ARCH) -O2 -g -std=c11 -Wall -Wextra -Werror -ffp-contract=off \
          -DBOARD_CLOCK_PLL=$(if $(filter pll,$(CLOCK)),1,0) \
          -DOSPI_MOVER_DMA=$(if $(filter dma,$(MOVER)),1,0)
 SERVICE_CFLAGS = -DSERVICE_SECONDS=$(SECONDS) -DSERVICE_SET_READ=$(SET_READ) \
-                 -DSERVICE_BULK=$(BULK) -DSERVICE_STANDIN=$(STANDIN)
+                 -DSERVICE_BULK=$(BULK) -DSERVICE_STANDIN=$(STANDIN) -DSERVICE_LOOPS=$(LOOPS)
 KERNEL_CFLAGS = -I$(FREERTOS_KERNEL)/include -I$(FREERTOS_KERNEL)/portable/GCC/$(KERNEL_PORT)
 # Without the compiler's start files: their _start would pull in exit and the C library's
 # streams. A linker warning fails the build.
@@ -102,9 +109,10 @@ stamp = $(shell mkdir -p $(BUILD)/obj; echo "$(2)" | cmp -s - $(BUILD)/$(1) || e
 $(call stamp,options,$(CMSIS_CORE) $(CMSIS_DEVICE) $(FREERTOS_KERNEL) \
     QUAD=$(QUAD) PRESCALER=$(PRESCALER) SSHIFT=$(SSHIFT) IOSPEED=$(IOSPEED) \
     HEADER_ALT=$(HEADER_ALT) PILOT=$(PILOT) CLOCK=$(CLOCK) MOVER=$(MOVER) KERNEL=$(KERNEL) SECONDS=$(SECONDS) \
-    SET_READ=$(SET_READ) BULK=$(BULK) STANDIN=$(STANDIN) .)
+    SET_READ=$(SET_READ) BULK=$(BULK) STANDIN=$(STANDIN) LOOPS=$(LOOPS) .)
 $(call stamp,captures,$(PYRX_CAPTURES))
 $(call stamp,slots,$(PERIOD_SAMPLES))
+$(call stamp,excerpt,$(EXCERPT_DUMPS))
 
 # objects(sources): the object files of a list of sources, one directory for all.
 objects = $(addprefix $(BUILD)/obj/,$(addsuffix .o,$(basename $(notdir $(1)))))
@@ -118,24 +126,31 @@ BOARD_SOURCES = $(TARGET)/board.c $(TARGET)/ospi.c $(TARGET)/timebase.c $(TARGET
                 $(wildcard link/*.c)
 SERVICE_SHELL_0 = $(TARGET)/service_bare.c
 SERVICE_SHELL_1 = $(TARGET)/service_rtos.c $(KERNEL_SOURCES)
-service_sources = $(TARGET)/service.c $(SERVICE_SHELL_$(1)) $(BOARD_SOURCES) $(DEVICE_SOURCES)
+# With the loops: the glue, and the core's objects, which are built further down with flags
+# of their own and are the ones the replay program links.
+SERVICE_LOOPS_1 = $(TARGET)/service_loops.c
+CORE_SOURCES = $(wildcard core/*.c)
+CORE_OBJECTS = $(CORE_SOURCES:core/%.c=$(BUILD)/core/%.o)
+SERVICE_CORE_1 = $(CORE_OBJECTS)
+service_sources = $(TARGET)/service.c $(SERVICE_LOOPS_$(LOOPS)) $(SERVICE_SHELL_$(1)) $(BOARD_SOURCES) $(DEVICE_SOURCES)
 $(foreach source,$(DEVICE_SOURCES) $(BOARD_SOURCES),$(eval $(call compile,$(source),)))
 $(foreach program,id playback corrupt,$(eval $(call compile,$(TARGET)/$(program).c,)))
 $(eval $(call compile,$(TARGET)/playback_l5.c,'-DPILOT_DATA_H="data_$(PILOT).h"'))
 $(foreach source,$(TARGET)/service.c $(TARGET)/service_bare.c,$(eval $(call compile,$(source),$$(SERVICE_CFLAGS))))
+$(eval $(call compile,$(TARGET)/service_loops.c,-Icore))
 $(eval $(call compile,$(TARGET)/service_rtos.c,$$(SERVICE_CFLAGS) $$(KERNEL_CFLAGS)))
 $(foreach source,$(KERNEL_SOURCES),$(eval $(call compile,$(source),$$(KERNEL_CFLAGS))))
 
-# link(program, sources): the rule for one program.
+# link(program, sources, objects built elsewhere): the rule for one program.
 define link
-$(BUILD)/$(1).elf: $(call objects,$(2)) $(TARGET)/h723zg.ld
-	$$(CC) $(call objects,$(2)) $$(LDFLAGS) -Wl,-Map=$(BUILD)/$(1).map -lm -o $$@
+$(BUILD)/$(1).elf: $(call objects,$(2)) $(3) $(TARGET)/h723zg.ld
+	$$(CC) $(call objects,$(2)) $(3) $$(LDFLAGS) -Wl,-Map=$(BUILD)/$(1).map -lm -o $$@
 	$$(SIZE) $$@
 endef
 $(foreach program,$(PROGRAMS),$(eval $(call link,$(program),$(TARGET)/$(program).c $(BOARD_SOURCES) $(DEVICE_SOURCES))))
-$(eval $(call link,service,$(call service_sources,$(KERNEL))))
+$(eval $(call link,service,$(call service_sources,$(KERNEL)),$(SERVICE_CORE_$(LOOPS))))
 # the service under the kernel, whatever KERNEL says: every third-party tree is in it
-$(eval $(call link,third_party_check,$(call service_sources,1)))
+$(eval $(call link,third_party_check,$(call service_sources,1),$(SERVICE_CORE_$(LOOPS))))
 
 # The playback programs are built with the samples they play and the words they load: a
 # header is made again when its generator, the model or the recordings' directory changes.
@@ -155,6 +170,12 @@ data: $(BUILD)/data.h $(BUILD)/data_$(PILOT).h
 $(BUILD)/service_data.h: tools/gen_service.py tools/schedule.py tools/paths.py $(BUILD)/slots
 	$(PYTHON) tools/gen_service.py $(PERIOD_SAMPLES)
 $(call objects,$(TARGET)/service.c): $(BUILD)/service_data.h
+
+# With the loops it is also built with the excerpts they run on: the first dumps of three
+# streams of record, read from the recordings' directory.
+$(BUILD)/excerpt.h: tools/gen_excerpt.py tools/paths.py $(MODEL) $(BUILD)/captures $(BUILD)/excerpt
+	$(PYTHON) tools/gen_excerpt.py $(EXCERPT_DUMPS)
+$(call objects,$(TARGET)/service_loops.c): $(BUILD)/excerpt.h
 
 # The register header is committed; this writes it again from the model's map.
 regs:
@@ -177,7 +198,6 @@ host-lib-sanitize: $(BUILD)/liblink_san.so
 # The tracking loops' core as a shared library for the host tests, which hold it to the
 # model's loops field for field: built with the flags of the link's host library, which
 # do not optimize, once more with -O2 added, and under the sanitizers.
-CORE_SOURCES = $(wildcard core/*.c)
 CORE_HOST_SOURCES = $(CORE_SOURCES) tests/host/replay_host.c
 $(BUILD)/libcore.so $(BUILD)/libcore_o2.so $(BUILD)/libcore_san.so: $(CORE_HOST_SOURCES) $(wildcard core/*.h)
 	$(HOST_CC) $(HOST_CFLAGS) $(CORE_FLAGS) -Icore -o $@ $(CORE_HOST_SOURCES) -lm
@@ -191,7 +211,6 @@ core-lib-sanitize: $(BUILD)/libcore_san.so
 # runs the loops links the same files.
 CORE_CFLAGS = $(ARCH) -O2 -g -std=c11 -Wall -Wextra -Werror -ffp-contract=off \
               -ffunction-sections -fdata-sections -MMD -MP -Icore
-CORE_OBJECTS = $(CORE_SOURCES:core/%.c=$(BUILD)/core/%.o)
 $(BUILD)/core/%.o: core/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CORE_CFLAGS) -c $< -o $@

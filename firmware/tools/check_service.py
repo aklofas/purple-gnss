@@ -1,7 +1,7 @@
 """Judge a console log of the service program against the model.
 
     check_service.py LOG --options QUAD PRESCALER SSHIFT IOSPEED HEADER_ALT CLOCK MOVER KERNEL
-                     [--seconds N] [--set 0|1] [--bulk 0|1] [--standin 0|1]
+                     [--seconds N] [--set 0|1] [--bulk 0|1] [--standin 0|1] [--loops 0|1]
                      [--build-id HEX] [--channels N] [--slots FILE] [--cache DIR]
 
 The program commits a step pair after every dump that is a function of the slot and the
@@ -13,7 +13,13 @@ not shown to be in time, or the last one before a dump was lost.
 
 A run HOLDS when every slot's CRC equals the model's in every second and nothing went wrong:
 no mark, no lost dump, no second without a dump of a slot, no overload, the link counters
-and the failed reads at zero, no failed request. A slot that was marked is compared through its mark and left out from there
+and the failed reads at zero, no failed request. A program built with the tracking loops
+prints an X line a second (the time in the loops' updates and in the longest one, the
+updates, and since the setup the updates whose words were compared, those that differed,
+the excerpts started over, the most windows without power; what the loops were told) and a
+W line for a slot's first update whose words were not its excerpt's: such a run holds only
+when no word differed, and its X lines must count every dump handed out, each compared
+while no dump was lost. A slot that was marked is compared through its mark and left out from there
 on, and the run DOES NOT HOLD. A CRC or a latch that differs from the model's with no mark
 before it on that slot is an UNMARKED MISMATCH. A log that is not one whole run of the row
 asked for, line for line, gets NO VERDICT. Exit status 0 holds, 1 does not hold, 2 an
@@ -50,7 +56,8 @@ OPTIONS = ("QUAD", "PRESCALER", "SSHIFT", "IOSPEED", "HEADER_ALT", "CLOCK", "MOV
 # a line's fields after its first: a name the program prints, or None for a word
 W = None
 FORMS = {
-    "SERVICE": ("period", W, "seconds", W, "set", W, "bulk", W, "standin", W, "slots", W, "build", W, "channels", W),
+    "SERVICE": ("period", W, "seconds", W, "set", W, "bulk", W, "standin", W, "loops", W)
+    + ("slots", W, "build", W, "channels", W),
     "C": (W,) * 5,  # slot, CH_START_SAMPLE low and high, code length, input
     "S": (W,) * 6,  # second, slot, count, CRC, dumps lost, marks
     "K": (W,) * 3,  # slot, count, CRC
@@ -58,6 +65,8 @@ FORMS = {
     "L": (W,) * 10,  # second, LINK_STATUS, LINK_STATUS2, failed reads, repeats, torn, seen, ...
     "M": (W,) * 9,  # second, MEAS_SEQ, slot, the four latch words, MEAS_SAMPLE low and high
     "Q": (W,) * 4,  # second, requests done, failed, ended by a moved counter
+    "X": (W,) * 9,  # second, ticks, longest, updates, compared, differences, restarts, no power, told
+    "W": (W,) * 7,  # slot, count, the excerpt's dump, the loop's two words, the excerpt's
     "END": (W,),
 }
 WORD = re.compile(r"0x[0-9A-F]{8}")
@@ -78,6 +87,7 @@ class Row:
     standin: int | None = None
     build_id: int | None = None
     channels: int | None = None
+    loops: int | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -223,17 +233,18 @@ def _judge(text, period, slots, row, cache, jobs) -> tuple[list[str], list[str]]
     kind, service = fields(lines[1]) if len(lines) > 1 else ("", [])
     if kind != "SERVICE":
         raise NoVerdict("no SERVICE line after the OPTIONS line")
-    seconds, set_read, n_slots = service[1], service[2], service[5]
-    asked = (period, row.seconds, row.set_read, row.bulk, row.standin, len(slots), row.build_id, row.channels)
+    seconds, set_read, loops, n_slots = service[1], service[2], service[5], service[6]
+    asked = (period, row.seconds, row.set_read, row.bulk, row.standin, row.loops, len(slots), row.build_id,
+             row.channels)  # fmt: skip
     if any(want is not None and got != want for got, want in zip(service, asked, strict=True)):
         raise NoVerdict(f"the SERVICE line is not the row's or the slots': {lines[1]}")
 
-    start, s, k_lines, t, l, q, m_lines = {}, {}, {}, {}, {}, {}, []
+    start, s, k_lines, t, l, q, x, w_lines, m_lines = {}, {}, {}, {}, {}, {}, {}, {}, []
     for line in lines[2:-1]:
         kind, v = fields(line)
         if kind in ("SERVICE", "END"):
             raise NoVerdict(f"a line out of place: {line}")
-        if kind in "CKM" and v[2 if kind == "M" else 0] >= n_slots:
+        if kind in "CKMW" and v[2 if kind == "M" else 0] >= n_slots:
             raise NoVerdict(f"a slot the program does not serve: {line}")
         if kind == "C":
             once(start, v[0], v[2] << 32 | v[1], line)
@@ -245,15 +256,19 @@ def _judge(text, period, slots, row, cache, jobs) -> tuple[list[str], list[str]]
             once(k_lines, v[0], (v[1], v[2]), line)
         elif kind == "M":
             m_lines.append(v)
+        elif kind == "W":
+            once(w_lines, v[0], v[1:], line)
         else:
-            once({"T": t, "L": l, "Q": q}[kind], v[0], v[1:], line)
+            once({"T": t, "L": l, "Q": q, "X": x}[kind], v[0], v[1:], line)
     if fields(lines[-1])[1] != [seconds]:
         raise NoVerdict(f"the run of {seconds} seconds ends with {lines[-1]}")
     secs = range(1, seconds + 1)
     whole = (set(start) == set(range(n_slots)) and set(s) == {(sec, k) for sec in secs for k in range(n_slots)}
-             and all(set(x) == set(secs) for x in (t, l, q)))  # fmt: skip
-    if not whole:
+             and all(set(table) == set(secs) for table in (t, l, q)))  # fmt: skip
+    if not whole or set(x) != (set(secs) if loops else set()):
         raise NoVerdict("a line is missing, or one of a second the run does not have")
+    if w_lines and not loops:
+        raise NoVerdict("a line of the loops in a run without them")
     if m_lines and not set_read:
         raise NoVerdict("a measurement set in a run without the set read")
 
@@ -317,7 +332,36 @@ def _judge(text, period, slots, row, cache, jobs) -> tuple[list[str], list[str]]
             reasons.append(f"second {first}: " + what.format(table[first][i]))
     if set_read and not m_lines:
         reasons.append("no measurement set was read")
+    if loops:
+        reasons += _loops(x, w_lines, secs, sum(s[seconds, k][0] for k in range(n_slots)),
+                          sum(s[seconds, k][2] for k in range(n_slots)))  # fmt: skip
     return mismatches, reasons
+
+
+def _loops(x: dict, w_lines: dict, secs, dumps: int, lost: int) -> list[str]:
+    """What the loops' lines add to the reasons; NoVerdict for lines that are not one run's.
+    A second's line is the ticks in the updates and in the longest one, the updates, and the
+    counts since the setup: updates compared, differences, restarts, windows without power."""
+    for a, b in itertools.pairwise([x[sec] for sec in secs]):
+        if any(later < earlier for earlier, later in zip(a[3:7], b[3:7], strict=True)):
+            raise NoVerdict("the loops: a count that went back")
+    if any(x[sec][1] > x[sec][0] for sec in secs):
+        raise NoVerdict("the loops: one update longer than all of its second")
+    compared, differences = x[secs[-1]][3], x[secs[-1]][4]
+    # every dump handed out is one update, and without a lost dump every update is compared
+    if sum(x[sec][2] for sec in secs) != dumps - lost or compared > dumps - lost or (not lost and compared != dumps):
+        raise NoVerdict("the loops' updates are not the dumps handed out, each compared")
+    if differences > compared or bool(differences) != bool(w_lines):
+        raise NoVerdict("the loops: a word difference without its line, or a line without a difference")
+    reasons = [
+        f"slot {k}: at dump {v[0]} the loop's words 0x{v[2]:08X} 0x{v[3]:08X} are not the excerpt's "
+        f"0x{v[4]:08X} 0x{v[5]:08X} (its dump {v[1]})"
+        for k, v in sorted(w_lines.items())
+    ]
+    first = next((sec for sec in secs if x[sec][4]), None)
+    if first is not None:
+        reasons.append(f"second {first}: {x[first][4]} words of the loops are not the excerpts'")
+    return reasons
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -329,13 +373,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--set", type=int, choices=(0, 1), dest="set_read", help="with the set read")
     p.add_argument("--bulk", type=int, choices=(0, 1), help="with bulk traffic")
     p.add_argument("--standin", type=int, choices=(0, 1), help="with the loop's stand-in")
+    p.add_argument("--loops", type=int, choices=(0, 1), help="with the tracking loops")
     p.add_argument("--build-id", type=lambda x: int(x, 16), metavar="HEX", help="BUILD_ID of the image")
     p.add_argument("--channels", type=int, metavar="N", help="N_CHANNELS of the image")
     p.add_argument("--slots", type=Path, default=BUILD / "service_slots.json", help="the slots the program was built with")
     p.add_argument("--cache", type=Path, default=BUILD / "service_cache", help="where the model's streams are kept")
     args = p.parse_args(argv)
     period, slots = read_slots(args.slots)
-    row = Row(tuple(args.options), args.seconds, args.set_read, args.bulk, args.standin, args.build_id, args.channels)
+    row = Row(tuple(args.options), args.seconds, args.set_read, args.bulk, args.standin, args.build_id,
+              args.channels, args.loops)  # fmt: skip
     verdict = judge(args.log.read_text(errors="replace"), period, slots, row, cache=args.cache)
     print("\n".join([*verdict.reasons, verdict.line()]))
     return verdict.status

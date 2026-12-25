@@ -8,7 +8,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from conftest import BUILD, FIRMWARE, make, needs_cross
+from conftest import BUILD, FIRMWARE, make, needs_cross, needs_record, needs_submodules
 
 FUSED = re.compile(r"\bvfn?m[as](\.f(32|64))?\b")
 ARCH = ["-mcpu=cortex-m7", "-mthumb", "-mfpu=fpv5-d16", "-mfloat-abi=hard"]
@@ -91,3 +91,19 @@ def test_the_replay_links_the_objects_the_board_links():
     run = make("core-objects", "QUAD=1", "CLOCK=pll", "KERNEL=1")
     assert run.returncode == 0, run.stdout + run.stderr
     assert before == {o: (BUILD / "core" / o).stat().st_mtime_ns for o in before}
+
+
+def test_the_service_with_the_loops_links_the_objects_the_replay_ran():
+    needs_submodules()
+    needs_record()
+    objects = {str(o) for o in _core_objects()}
+    before = {o: Path(o).stat().st_mtime_ns for o in objects}
+    for kernel in (0, 1):
+        run = make("build/service.elf", "LOOPS=1", f"KERNEL={kernel}", "QUAD=1", "CLOCK=pll")
+        assert run.returncode == 0, run.stdout + run.stderr
+        linked = _linked("service")
+        assert any(o.endswith("/obj/service_loops.o") for o in linked)
+        sources = {c.stem for c in (FIRMWARE / "core").glob("*.c")}
+        assert {o for o in linked if Path(o).parent.name == "core" or Path(o).stem in sources} == objects
+    # the very files: the service's options built none of them again
+    assert before == {o: Path(o).stat().st_mtime_ns for o in objects}

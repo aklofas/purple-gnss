@@ -1,27 +1,36 @@
 """The service pass under test: the library's structures, a far end whose slots hold dumps,
-and what a program gives the pass (a handler, the line's hooks, a queue of requests)."""
+and what a program gives the pass (a handler, the line's hooks, a queue of requests). And
+the service program itself on the host without a link, for the tests of what it does with
+a dump: `Program`."""
 
+import ctypes
+import subprocess
+import sys
 from ctypes import (
     CFUNCTYPE,
     POINTER,
     Structure,
     addressof,
     byref,
+    c_char_p,
     c_int,
     c_uint16,
     c_uint32,
     c_uint64,
     c_void_p,
 )  # fmt: skip
+from pathlib import Path
 
 from fpgamodel import regmap as R
 from linklib import (
+    FIRMWARE,
     OK,
     Dump,
     Frame,
     Link,
     Meas,
     Registers,
+    Session,
     SetJob,
     SlotJob,
     Step,
@@ -285,3 +294,92 @@ def allowed(period: int, ratio: float = 2.0, margin=(12, 4, 50)) -> int:
     ticks -= margin[1]
     return ticks - -(-ticks * margin[2] // 10**6)
 
+
+
+TARGET = FIRMWARE / "targets" / "nucleo-h723zg"
+SECOND = 1_000_000  # ticks of the host's clock in a second of the program
+SECONDS = 6  # of a run of the program on the host
+
+
+class Program:
+    """The service program on the host without a link (`service_host.c` stands in for the
+    board and for the link): its slots and, with the loops, its excerpts are generated into
+    `directory` and the program is built there as a library. The setup's requests are
+    answered at once; the test then hands the program dumps and verdicts as the pass
+    would, lets a second end and reads what the program printed.
+
+    The slots are two with a short code and one with a long code, so that with the loops
+    slot 0 runs the L1 C/A excerpt, slot 1 the L5 one and slot 2 the E5a one. `damage`
+    changes the generated excerpts' text before the build. The clock moves `step` ticks
+    each time the program reads it."""
+
+    SLOTS = ("--short", "2", "--long", "1", "--short-len", "64", "--long-len", "128")
+
+    def __init__(self, directory: Path, *, loops: int = 1, excerpt_dumps: int = 40, seconds: int = SECONDS,
+                 period: int = 2000, damage=None, step: int = 3):  # fmt: skip
+        sys.path.insert(0, str(FIRMWARE / "tools"))
+        import gen_excerpt
+
+        import gen_service
+
+        self.directory = directory
+        library = directory / "libservice.so"
+        if not library.exists():
+            directory.mkdir(parents=True, exist_ok=True)
+            gen_service.BUILD = directory
+            gen_service.main([str(period), *self.SLOTS])
+            sources = [TARGET / "service.c", FIRMWARE / "tests" / "host" / "service_host.c",
+                       FIRMWARE / "link" / "clock_ratio.c"]  # fmt: skip
+            if loops:
+                gen_excerpt.BUILD = directory
+                gen_excerpt.main([str(excerpt_dumps)])
+                if damage:
+                    header = directory / "excerpt.h"
+                    header.write_text(damage(header.read_text()))
+                sources += [TARGET / "service_loops.c", FIRMWARE / "core" / "loop.c"]
+            subprocess.run(
+                ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-ffp-contract=off", "-fPIC", "-shared",
+                 f"-DSERVICE_LOOPS={loops}", f"-DSERVICE_SECONDS={seconds}",
+                 f"-I{TARGET}", f"-I{FIRMWARE / 'link'}", f"-I{FIRMWARE / 'core'}", f"-I{directory}",
+                 "-o", str(library), *map(str, sources), "-lm"],
+                check=True,
+            )  # fmt: skip
+        self.lib = lib = ctypes.CDLL(str(library))
+        for name, mirror in (("link_service_cfg", ServiceCfg), ("link_session", Session)):
+            assert c_uint32.in_dll(lib, f"service_host_sizeof_{name}").value == ctypes.sizeof(mirror), name
+        lib.service_setup.argtypes, lib.service_setup.restype = [c_void_p, c_void_p, c_void_p, c_uint32], c_int
+        lib.service_host_cfg.restype = POINTER(ServiceCfg)
+        lib.service_host_console.restype = c_char_p
+        lib.service_host_clock.argtypes = lib.service_host_advance.argtypes = [c_uint32]
+        lib.service_second.restype = c_int
+        lib.service_host_clock(step)
+        lib.service_host_console()
+        # an image with room for the slots; the setup of a library loaded before starts afresh
+        session = Session(number=1, n_channels=10, n_sums=8, n_inputs=2, code_len_max=10230, build_id=0x1234)
+        assert lib.service_setup(byref(session), None, None, 0) == 0
+        self.cfg = cfg = lib.service_host_cfg().contents
+        while request := cfg.next_request(cfg.request_ctx):
+            cfg.request_done(cfg.request_ctx, request, OK)
+        self.first = self.console()
+
+    def console(self) -> list[str]:
+        """The lines the program printed since the last call."""
+        return self.lib.service_host_console().decode().splitlines()
+
+    def dump(self, k: int, count: int, lost: int = 0, sums=None) -> tuple[int, int, int]:
+        """Hand the program slot k's dump `count` as the pass does, with the dumps lost
+        before it: the step pair and the period in samples it gives back."""
+        carr, code, period = c_uint32(), c_uint32(), c_uint32()
+        d = Dump(count, (ctypes.c_int32 * 8)(*(sums or Core.sums(k, count))))
+        self.cfg.handler.dump(self.cfg.handler.ctx, k, byref(d), lost, byref(carr), byref(code), byref(period))
+        return carr.value, code.value, period.value
+
+    def verdict(self, k: int, count: int, in_time: bool, latency: int = 10) -> None:
+        self.cfg.handler.verdict(self.cfg.handler.ctx, k, count, int(in_time), latency)
+
+    def second(self) -> list[str]:
+        """Let a second of the program end: the lines it prints for it."""
+        self.lib.service_host_advance(SECOND)
+        assert self.lib.service_second() == 1
+        self.lib.service_print()
+        return self.console()

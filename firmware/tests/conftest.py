@@ -60,6 +60,13 @@ def needs_captures() -> None:
             skip_or_fail(f"PYRX_CAPTURES does not name the directory holding {recording}")
 
 
+def needs_record() -> None:
+    """The streams of record, which the excerpts of the service program are cut from."""
+    captures = os.environ.get("PYRX_CAPTURES")
+    if not (captures and (Path(captures) / RECORD).is_dir()):
+        skip_or_fail(f"PYRX_CAPTURES does not name the directory holding {RECORD}")
+
+
 def record_stream(name: str) -> Path:
     """The file of a stream of record; the test is skipped, or fails under the gate, without it."""
     captures = os.environ.get("PYRX_CAPTURES")

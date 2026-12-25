@@ -14,7 +14,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
-from conftest import BUILD, FIRMWARE, make, needs_captures
+from conftest import BUILD, FIRMWARE, make, needs_captures, needs_record
 
 from tb.conftest import RTL_SOURCES, SMALL, build, run_cocotb
 
@@ -22,6 +22,8 @@ COSIM = FIRMWARE / "tests" / "cosim"
 TARGET = FIRMWARE / "targets" / "nucleo-h723zg"
 OUT = BUILD / "cosim"
 sys.path[:0] = [str(FIRMWARE / "tools"), str(COSIM)]  # the simulator's Python gets this path
+
+import gen_excerpt
 
 import check
 import check_l5
@@ -120,6 +122,7 @@ def test_a_pass_against_the_simulated_core(program, lanes, judge, expected, para
 # ---- the service program ----
 
 SERVICE_LINE = "OPTIONS nucleo-evn-service host simulation KERNEL 0x00000000"
+EXCERPT_DUMPS = 16
 PERIOD4, PERIOD1 = 4000, 8000  # samples of a code period on four lanes and on one
 # the co-simulation's short codes: two slots of 64 chips on input 0, two of 128 on input 1
 SHORT = ("--short", "2", "--long", "2", "--short-len", "64", "--long-len", "128")
@@ -153,6 +156,10 @@ SERVICE = {
     # a code period a quarter of the one four slots can be served at: two slots' dumps
     # take all the time there is, and the third is never programmed
     "service-overloaded": (4, PERIOD4 // 4, SHORT, {"SERVICE_SETUP_US": 600, "SERVICE_PASS_US": 100}, 4, {}),
+    # a tracking loop of the core on every slot, one of each signal, each on an excerpt of
+    # EXCERPT_DUMPS dumps that ends and starts over twice inside the run
+    "service-loops": (4, PERIOD4, ("--short", "2", "--long", "1", "--short-len", "64", "--long-len", "128"),
+                      {"SERVICE_LOOPS": 1, "EXCERPT_DUMPS": EXCERPT_DUMPS}, 4, {}),
 }
 SECONDS, DUMPS_A_SECOND = 4, 10
 LINK_MOVED = 8  # a link counter moved while a job ran
@@ -174,13 +181,20 @@ def service(name: str) -> SimpleNamespace:
                "SERVICE_RATIO_Q32": "0xA00000000ull", "SERVICE_IRQ": 0,
                "SERVICE_SAMPLE_HZ": "100000000u", "SERVICE_SETUP_US": 100000} | options  # fmt: skip
     options = {k: v for k, v in options.items() if v is not None}
+    loops, sources = options.get("SERVICE_LOOPS", 0), []
+    if loops:
+        needs_record()
+        gen_excerpt.BUILD = out
+        gen_excerpt.main([str(options.pop("EXCERPT_DUMPS"))])
+        sources = [TARGET / "service_loops.c", FIRMWARE / "core" / "loop.c"]
     exe = out / "service"
     subprocess.run(
         ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-ffp-contract=off", "-g",
          "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
          *(f"-D{k}={v}" for k, v in options.items()),
-         f"-I{TARGET}", f"-I{FIRMWARE / 'link'}", f"-I{out}", "-o", str(exe),
+         f"-I{TARGET}", f"-I{FIRMWARE / 'link'}", f"-I{FIRMWARE / 'core'}", f"-I{out}", "-o", str(exe),
          str(TARGET / "service.c"), str(TARGET / "service_bare.c"), str(COSIM / "board_cosim.c"),
+         *map(str, sources),
          *(str(source) for source in sorted((FIRMWARE / "link").glob("*.c"))), "-lm"],
         check=True,
     )  # fmt: skip
@@ -193,7 +207,7 @@ def service(name: str) -> SimpleNamespace:
     period, slots = check_service.read_slots(out / "service_slots.json")
     text = console.read_text()
     row = check_service.Row(SERVICE_LINE, SECONDS, options.get("SERVICE_SET_READ", 0),
-                            options.get("SERVICE_BULK", 0), 1, 0, channels)  # fmt: skip
+                            options.get("SERVICE_BULK", 0), int(not loops), 0, channels, loops)  # fmt: skip
     lines = {}
     for line in text.splitlines():
         if line.split()[0] in check_service.FORMS:
@@ -237,6 +251,26 @@ def test_the_service_holds_dump_for_dump(name):
     starts = [v[2] << 32 | v[1] for v in run.lines["C"]]
     assert starts == sorted(starts) and len(set(starts)) == 4 and starts[0] > 0
     assert [(v[3], v[4]) for v in run.lines["C"]] == [(64, 0), (64, 0), (128, 1), (128, 1)]
+
+
+def test_the_loops_run_in_the_service_against_the_simulated_core():
+    run = service("service-loops")
+    # the step words committed are the schedule's with the loops too: the dumps are the model's
+    assert run.verdict.line() == "HOLDS", run.text
+    assert " standin 0x00000000 loops 0x00000001 slots 0x00000003 " in run.text
+    last = {v[1]: v[2] for v in run.lines["S"] if v[0] == SECONDS}
+    assert sorted(last) == [0, 1, 2] and all(n >= SECONDS * DUMPS_A_SECOND for n in last.values()), last
+    assert [(v[3], v[4]) for v in run.lines["C"]] == [(64, 0), (64, 0), (128, 1)]
+    # a line of the loops every second: each dump handed out went to its slot's loop, and
+    # every update's words were the excerpt's
+    x = run.lines["X"]
+    assert [v[0] for v in x] == list(range(1, SECONDS + 1)) and "W" not in run.lines
+    checked, differences, restarts, no_power, events = x[-1][4:]
+    assert sum(v[3] for v in x) == checked == sum(last.values()) and differences == 0
+    assert all(v[3] >= 3 * (DUMPS_A_SECOND - 1) for v in x)
+    # each excerpt ended and started over, twice for every slot
+    assert restarts == sum(n // EXCERPT_DUMPS for n in last.values()) and min(last.values()) >= 2 * EXCERPT_DUMPS
+    assert (no_power, events) == (0, 0)
 
 
 def test_without_edges_on_the_event_input_no_slot_is_programmed():
