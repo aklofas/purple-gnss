@@ -950,9 +950,8 @@ consecutive 1 s windows bad by C/N0 or, after the pull-in window, by the phase-l
 (the same sums of the prompt I/Q); it is the firmware's rule. A channel started mid-period, as `fpgamodel.compare.start_phase` places it
 from an acquisition, dumps a partial period first; the tracker's `skip_first` drops that dump,
 and the firmware should do the same. pyrx's fade slip flag on an L1 phase reads the loop's
-integrator hold epoch by epoch (`TrackResult.held`); `Tracker.fading` is that state at the
-current dump, and `track_model` does not keep it in its history, so a receiver that wants
-the flag records it per dump.
+integrator hold epoch by epoch (`TrackResult.held`); every update's result carries that
+state for its dump (`fading`, [below](#what-an-update-returns)).
 
 On the first 3 s of `L1_20211226_082401_24MHz_I.bin` (PRN 26, 48.7 dB-Hz), against
 `pyrx.tracking.track_l1ca` from the same acquisition seed, pairing each dump with the pyrx
@@ -980,18 +979,19 @@ agree to the digit.
 E5a), on a channel that dumps every 1 ms code period. From the secondary code's sync on, per
 dump, in pyrx's order: the prompt goes into the hold's power window; the prompt with the epoch's secondary
 chip removed adds to a coherent sum of 20 ms, on which pyrx's carrier loop runs
-(`CarrierLoop.update_coherent`, which coasts on a sum that carries no signal: one whose
+(`pyrx.tracking.coherent_update`, which coasts on a sum that carries no signal: one whose
 coherence is below `pyrx.tracking.COAST_COHERENCE`, 0.20); the early and
 late magnitudes move the code rate every 10 ms through pyrx's DLL discriminator. The calls
 are pyrx's own. C/N0, the loss rule and the three differences above (the DLL as a rate offset,
 the step words one period late, C/N0 from the prompt's moments) are the L1 tracker's, and the
 phase-lock indicator is formed from the coherent sums as pyrx forms it for a pilot. The data
-component is not tracked: `PilotTracker.data_prompts` collects each dump's `IPD` + j·`QPD`,
-from which the symbols are summed as pyrx sums them from its data prompt. The signs are
+component steers no loop. From the sync on the loop sums each dump's `IPD` + j·`QPD` into
+the data symbols as pyrx sums them from its data prompt (`pyrx.tracking.symbol_term`), and
+the update that completes a symbol gives its sum. The signs are
 `pyrx.signalspec`'s: with the pilot's prompt, its secondary chip removed, turned to real and
 positive, a symbol 0 lies on `data_axis` of the data prompt (+j for GPS L5, −j for Galileo
-E5a), each dump is first multiplied by its chip of `data_secondary`, and a symbol is the sum
-of `symbol_epochs` dumps (10 and 20).
+E5a), each dump is first multiplied by its chip of `data_secondary` and by the sync's
+polarity, and a symbol is the sum of `symbol_epochs` dumps (10 and 20).
 
 The tracker starts from an acquisition's Doppler and C/N0, as a receiver's does, on its
 channel's dumps from the first: it pulls the carrier in on pyrx's pilot schedule, runs the
@@ -1021,26 +1021,155 @@ model and requires every dump's eight sums and the final Doppler to be equal. Ea
 chip from prompt on the top two bits of the chip fraction: at 0.426 chips per sample the code
 still agrees with pyrx's to 0.002 chips, so no finer spacing was added.
 
-Not in the model: the pull-in, the secondary code's search, what pyrx's observations make of
-an outage the loop coasted through (the loop itself coasts on a sum without signal, as above,
-and `PilotTracker.coasting` says when), and symbol decoding; those are the firmware's.
+Not in the model: what pyrx's observations make of an outage the loop coasted through (the
+loop itself coasts on a sum without signal, as above, and every result's `coasting` says
+when), and symbol decoding; those are the firmware's.
+
+### What an update returns
+
+An update takes one dump with the count of dumps lost before it and returns a
+`fpgamodel.loop.StepResult`. A reader of the results needs no state of the loop beside
+them, and no real in them is ever nan (a value that is not valid is 0.0 beside a flag that
+says so), so two loops are compared result for result, byte for byte
+(`fpga/model/tests/test_step_result.py`). An update of a loop that has ended changes
+nothing and gives the last result again without its events.
+
+| Field | What it holds |
+|---|---|
+| `epoch` | the loop's count of the dump, from 1; 0 for a partial first dump it skipped |
+| `carr_step`, `code_step` | the words for the channel, 32 and 34 bits |
+| `doppler`, `rate_offset` | what the words were made from: the Doppler in Hz and the chips per second the DLL adds to the Doppler-scaled chip rate |
+| `ended` | 0 while the track goes on; else why it ended: 1 the lock was lost, 2 more dumps were lost than a loop rides through, 3 the code word's high part is no longer the one the channel was started with |
+| `events` | bits, of this dump alone: 1 a lock window closed, 2 a 20 ms sum was completed, 4 the loop coasted on it, 8 the secondary code was found, 16 its sync was dropped, 32 dumps were lost before this one, 64 the step words of the dump before reached the channel late, 128 a data symbol ended |
+| `sync_origin`, `sync_polarity` | the secondary code's, set with event 8 and kept |
+| `gap` | the dumps lost, with event 32 |
+| `symbol` | the data symbol's sum, with event 128 |
+| `phase_error`, `phase_valid` | the phase error this update took, in cycles, and whether it took one: it does not during the pull-in, on a prompt without an in-phase part, between a pilot's 20 ms sums, or on a sum the loop coasted on |
+| `fading`, `coasting` | levels: the integrator is held; the last 20 ms sum was not taken |
+| `cn0`, `phase_lock`, `lock_valid`, `no_power` | of the last lock window closed (before the first, the C/N0 the loop was started with and no lock value); `no_power` counts the windows in a row without a lock value |
+
+- **Dumps that never came.** Up to `GAP_LIMIT`, 100 in a row, a loop rides through: its
+  epoch count moves on by the number lost, so that every schedule and a pilot's secondary
+  chip stay on the signal's time, and the step words stay. What was in progress and cannot
+  be completed is dropped and starts again on its own grid: the pull-in's previous prompt,
+  the 10 ms window of the hold and of the DLL (the window a gap ends in is void: it is not
+  judged and moves nothing at its close), a pilot's 20 ms sum and its data symbol, and the
+  ring the secondary code is searched in, which then needs its full length of prompts in a
+  row again. A lock window closes at the first dump at or after its scheduled close. More
+  lost dumps end the track. On the parked recordings with dumps withheld from the loop
+  (`fpga/model/tests/test_gaps.py`; GPS L1 PRN 29, GPS L5 PRN 18, Galileo E5a PRN 11): a
+  second after a gap of 1, 20 or 100 dumps at 2.5 s the carrier phase was within 0.0011
+  cycle of the run without the gap (the test's bound is 0.01), and with dumps withheld
+  during the pull-in, where the search begins or around the sync the track was locked at
+  4.2 s, a pilot's sync on the true alignment: where it stands without the gap, or whole
+  periods of the secondary code later.
+- **A late commit.** Step words that reached the channel after its next period had begun
+  change nothing in a loop's arithmetic. Told of it (`late_commit`), the loop says so in
+  its next result, once.
+- **A window without power.** A lock window in which no prompt had power has no lock
+  value and is not bad on phase, and the C/N0 estimate stays where it stood. A loop whose
+  input goes dead with its C/N0 above the loss limit therefore does not end by itself:
+  `no_power` counts such windows in a row, and the channel's owner reads it.
+- **A sync on trial.** A pilot's secondary sync whose first `SYNC_CONFIRM_SUMS` (10)
+  completed sums all coast is dropped with the last of them, as in pyrx: such a sync was
+  taken on a wrong alignment, where the sums cancel. The loop is then the one before a
+  sync again, and the search runs on from the next dump. The data symbols given since
+  that sync are void, and the result's event tells a reader so
+  (`fpga/model/tests/test_sync_drop.py`). One sum taken among the ten keeps the sync.
+  How often a wrong sync is taken, dropped and kept was counted on modeled prompts of a
+  phase-locked pilot in noise ([pyrx's pilot tracker](../pyrx/README.md#pilot-signals)
+  has the counts): at 28 dB-Hz on GPS L5 the rule drops 431 of 452 wrong syncs, and none
+  was taken from 32 dB-Hz up or on Galileo E5a.
+- **The code word's high part.** The channel takes only the low 32 bits of the code word
+  while it runs, and a tracked chip rate does not cross a multiple of a quarter of the
+  sample rate: a loop whose word would need another high part ends its track.
+
+### The arithmetic
+
+The step words are the loops' output, and a loop written in another language must give the
+same words and the same decisions dump for dump. `fpgamodel.loop` states what that takes,
+and the model's loops keep to it (`fpga/model/tests/test_contract.py`): every real is
+binary64 and every operation is rounded once, in the order written, with nothing fused and
+nothing reassociated; the powers of the integer sums are exact, formed in 64-bit integers
+where binary64 would round them; a magnitude is `sqrt` of the exact power, and a sum over
+a window is a running sum in the order of the dumps (no `hypot`, no `pow`, no sum in
+pairs: each rounds differently); the schedules are tests of the epoch count. `sqrt` is
+rounded correctly by every library, while `atan`, `atan2` and `log10` may differ in the
+last place between two libraries, so a loop on another library is held to the words and
+the decisions, not to the doubles.
+
+Three sets of files hold a loop to that. The first two are what a loop in another
+language is compared with, [the core in C](../firmware/README.md#the-tracking-loops-core)
+among them:
+
+- **The streams of record**: the dump stream of the model's loop on every track of two
+  recordings, from the acquisition (`fpga/model/tests/record_streams.py`): 37 streams, what
+  the channel gave at each of 1,422,452 dumps and the loop's result after it, field for
+  field (`fpgamodel.stream` has the layout). They are kept beside the recordings, under
+  `loops/record/` of the captures directory, with their digests in
+  `fpga/model/tests/streams_of_record.sha256`; a loop fed a stream's sums gives the
+  stream's results in every field (`test_streams_of_record.py`).
+- **The edge vectors**: 37 small streams in `fpga/model/tests/vectors/` whose dumps are
+  made by hand (`make_vectors.py`), for what a recording does not reach: the schedules'
+  boundaries, undefined angles, lost dumps, a sync on a wrong alignment, sums at the limit
+  of coherence and of the channel, a dead input, noise alone. The events each must show
+  were worked out by hand before the vectors were filled (`test_vectors.py`).
+- **The limit cases** (`limit_cases.py`, `test_limit_cases.py`): dump sequences that stand
+  on a limit of a decision or one count off it, by integers, each with what the loop must
+  make of it: a 10 ms window at half the mean power and one count under, a lock value of
+  exactly a quarter, a search at exactly half coherence, a 20 ms sum a few counts under
+  the coherence a loop takes.
+
+### Against pyrx on the recordings
+
+The recordings are two sets (`pyrx/tests/freeze_set.py`): `parked`, the two band
+recordings of 2021-12-26, whole, in which nothing fades, and `drive`, a minute of a
+car-roof drive that passes an obstruction, where the loops hold, coast and lose. pyrx's
+track of every satellite the acquisition finds is kept as a reference file
+(`pyrx/tests/freeze.py`; 42 tracks under `loops/frozen/` of the captures directory, their
+digests in `pyrx/tests/golden/track_baselines.sha256`), and the model's streams of record
+are measured against them (`fpga/model/tests/test_against_pyrx.py`, which reads the files
+and tracks nothing).
+
+On the parked set a budget holds for every satellite at 35 dB-Hz and above, the code within
+1 m on L1 C/A and 0.5 m on L5 and E5a and the Doppler within 5 cm/s RMS, L1 from 2 s into
+the track and a pilot from its secondary sync, to the end of the recording (30 s):
+
+| Tracks | Doppler, RMS difference | Code-period start, largest difference | Worst track |
+|---|---|---|---|
+| 7 GPS L1 C/A | 0.053 to 0.146 Hz (1.01 to 2.77 cm/s) | 0.0006 to 0.0015 chips (0.17 to 0.45 m) | PRN 29 at 40.0 dB-Hz |
+| 5 GPS L5 and 7 Galileo E5a pilots | 0.032 to 0.138 Hz (0.80 to 3.50 cm/s) | 0.0013 to 0.0090 chips (0.04 to 0.26 m) | E5a PRN 11 at 35.7 dB-Hz |
+
+Each track also has a pin of its own, 1.5 times what it measured and never above the
+budget. The decisions: all 23 pilots of the two sets find the secondary code at pyrx's
+epoch on pyrx's alignment, and none of those syncs is dropped; on the parked pilots no
+data symbol that pyrx reads clear of zero has another sign (1,431 to 2,872 symbols a
+track), and on the drive four of the symbols of two E5a tracks do, in the fades. On the
+drive there is no budget: in a fade two loops hold at different dumps, and the difference
+is an error of neither (L1 0.21 to 2.12 Hz and 0.0015 to 0.0034 chips, the pilots 0.03 to
+0.43 Hz and 0.0027 to 0.0080 chips). Four of its tracks end in the window in which pyrx's
+end; a fifth, GPS L1 PRN 22, ends at 12 s where pyrx goes on, on the model's own C/N0
+estimate (23.5 and 16.8 dB-Hz in two windows without phase lock, where pyrx's noise tap
+reads 36.2 dB-Hz in the second), and is listed in the test as the one difference.
 
 ### What the loops ask of the firmware
 
 The figures above were measured with a master that does what the benches do. For a firmware
 these are requirements, not properties of the core:
 
-- **Every dump, in order.** The loops run on the count of dumps: the FLL differences
-  consecutive prompts, the DLL, the C/N0 windows and a pilot's 20 ms sums are schedules on
-  it, and it chooses a pilot's secondary chip. `Tracker.update` and `PilotTracker.update`
-  raise on a dump whose count is not the previous one plus one, and the benches end there.
-  A firmware that finds a step of more than one in `DUMP_CNT` has lost dumps
-  ([Dump service](#dump-service)): it moves every schedule on by the dumps lost or starts
-  the loop again, and nothing measured here says how a loop comes through a gap.
+- **Every dump, or the count of those lost.** The loops run on the count of dumps: the
+  FLL differences consecutive prompts, the DLL, the C/N0 windows and a pilot's 20 ms sums
+  are schedules on it, and it chooses a pilot's secondary chip. A firmware that finds a
+  step of more than one in `DUMP_CNT` has lost dumps ([Dump service](#dump-service)) and
+  gives the loop their number with the next dump: the loop moves every schedule on by it
+  and rides through up to 100 in a row ([above](#what-an-update-returns)).
+  `Tracker.update` and `PilotTracker.update` raise on a dump whose count is not the
+  previous one plus one plus the number lost, and the benches end there.
 - **Feedback within a period.** The step words computed from dump k are committed before
   the code period after it ends, so that they take effect at dump k + 1: every figure above
   was measured with that delay. A commit that lands later waits for the end of the next
-  period, and the loop then runs with a delay that was not measured. One round of service,
+  period, and the loop then runs with a delay that was not measured; told of it, the loop
+  reports the late commit in its next result and changes nothing. One round of service,
   with the loop arithmetic of every channel in it, therefore fits in a dump period, 1 ms.
 - **The round's length on the link.** For ten channels with a dump each: a read of
   `DUMP_PENDING` before and after, and per channel the ten-word burst, the one-word
@@ -1074,8 +1203,8 @@ these are requirements, not properties of the core:
   alone and shows a commit only when a read came less than a period before it: with a
   read every millisecond and a period of 150,000 samples, 3.9 ms, every commit was shown
   that way before the line was wired.
-- **A pilot's secondary code.** `PilotTracker` takes the code's origin and polarity from
-  the pyrx track it continues; a firmware finds them as `pyrx.tracking.track` does. From
+- **A pilot's secondary code.** The loop finds the code's origin and polarity in its
+  prompts as `pyrx.tracking.track` does, and gives them with the result of the sync. From
   `T_SEC_SYNC` (1.5 s) into the channel, at each end of a code period, the in-phase prompts
   of the last periods, one per chip of the secondary code, are correlated with the code.
   The sync is the first epoch k at which the correlation is `SEC_SYNC_RATIO` (0.8) of the
@@ -1087,12 +1216,12 @@ these are requirements, not properties of the core:
   20 ms sums count from there, not from multiples of 20. The data prompts take the same
   polarity, and so does the carrier phase of an observation, which is half a cycle on when
   it is −1.
-- **A pilot's phase error.** `CarrierLoop.update_coherent` returns, beside the Doppler
-  increment, the phase of each 20 ms sum against the NCO, and `PilotTracker` drops it.
-  pyrx's observations need it: after a sum whose phase is `pyrx.observables.NEAR_WRAP`
-  (0.35 cycle) or more in size, near the discriminator's wrap at half a cycle, the
-  satellite's phases are flagged as a possible slip. A firmware that writes observations
-  keeps the phase of every sum its loop took, beside `coasting` for the ones it did not.
+- **A pilot's phase error.** pyrx's observations need the phase of each 20 ms sum against
+  the NCO: after a sum whose phase is `pyrx.observables.NEAR_WRAP` (0.35 cycle) or more in
+  size, near the discriminator's wrap at half a cycle, the satellite's phases are flagged
+  as a possible slip. The result of the update that took a sum carries it (`phase_error`
+  with `phase_valid`), beside `coasting` for the sums the loop did not take, and a
+  firmware that writes observations keeps both.
 
 ### At 38.4 MHz
 
