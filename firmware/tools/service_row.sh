@@ -6,7 +6,8 @@
 # ROW names the row and its files under LOGDIR (default build/rows): ROW.console, the
 # record, and ROW.log, what make and the checker printed. The variables are make's, each
 # with make's default when left out: QUAD PRESCALER SSHIFT IOSPEED HEADER_ALT CLOCK MOVER
-# KERNEL PERIOD_SAMPLES SECONDS SET_READ BULK STANDIN.
+# KERNEL PERIOD_SAMPLES SECONDS SET_READ BULK STANDIN LOOPS. With LOOPS=1 the tracking loops
+# run in the stand-in's place: the row is built and judged with STANDIN=0.
 # From the environment: PYTHON, an interpreter with fpgamodel and pyserial (default
 # python3); PORT, the console's serial port (default: the one ST-LINK on the host). The
 # image asked for is the one load.sh loaded last (build/loaded-image), or CHANNELS and
@@ -21,11 +22,11 @@ PYTHON=${PYTHON:-python3}
 [ $# -ge 1 ] || { echo "usage: service_row.sh ROW [VAR=value ...]"; exit 2; }
 ROW=$1; shift
 QUAD=0; PRESCALER=14; SSHIFT=0; IOSPEED=1; HEADER_ALT=0; CLOCK=hsi; MOVER=blocking; KERNEL=0
-PERIOD_SAMPLES=37500; SEC=60; SET_READ=0; BULK=0; STANDIN=1
+PERIOD_SAMPLES=37500; SEC=60; SET_READ=0; BULK=0; STANDIN=; LOOPS=0
 for arg in "$@"; do
     case $arg in
         SECONDS=*) SEC=${arg#*=} ;;     # the shell keeps a SECONDS of its own
-        QUAD=*|PRESCALER=*|SSHIFT=*|IOSPEED=*|HEADER_ALT=*|CLOCK=*|MOVER=*|KERNEL=*|PERIOD_SAMPLES=*|SET_READ=*|BULK=*|STANDIN=*)
+        QUAD=*|PRESCALER=*|SSHIFT=*|IOSPEED=*|HEADER_ALT=*|CLOCK=*|MOVER=*|KERNEL=*|PERIOD_SAMPLES=*|SET_READ=*|BULK=*|STANDIN=*|LOOPS=*)
             declare "$arg" ;;
         *) echo "$ROW: '$arg' is not a variable of the service program"; exit 2 ;;
     esac
@@ -33,10 +34,16 @@ done
 case $CLOCK in hsi) C=0 ;; pll) C=1 ;; *) echo "$ROW: CLOCK is hsi or pll: got '$CLOCK'"; exit 2 ;; esac
 case $MOVER in blocking) M=0 ;; dma) M=1 ;; *) echo "$ROW: MOVER is blocking or dma: got '$MOVER'"; exit 2 ;; esac
 [ "$SEC" -ge 1 ] 2> /dev/null || { echo "$ROW: SECONDS is the run's length, at least 1: got '$SEC'"; exit 2; }
+case $LOOPS in
+    0) STANDIN=${STANDIN:-1} ;;
+    1) [ "${STANDIN:-0}" = 0 ] || { echo "$ROW: with LOOPS=1 the loops run in the stand-in's place: STANDIN is 0"; exit 2; }
+       STANDIN=0 ;;
+    *) echo "$ROW: LOOPS is 0 or 1: got '$LOOPS'"; exit 2 ;;
+esac
 CHANNELS=${CHANNELS:-$(sed -n 's/^CHANNELS=//p' build/loaded-image 2> /dev/null)}
 BUILD_ID=${BUILD_ID:-$(sed -n 's/^BUILD_ID=//p' build/loaded-image 2> /dev/null)}
 [ -n "$CHANNELS" ] && [ -n "$BUILD_ID" ] || { echo "$ROW: no image on record: run load.sh IMAGE first, or give CHANNELS and BUILD_ID"; exit 2; }
-VARS="QUAD=$QUAD PRESCALER=$PRESCALER SSHIFT=$SSHIFT IOSPEED=$IOSPEED HEADER_ALT=$HEADER_ALT CLOCK=$CLOCK MOVER=$MOVER KERNEL=$KERNEL PERIOD_SAMPLES=$PERIOD_SAMPLES SECONDS=$SEC SET_READ=$SET_READ BULK=$BULK STANDIN=$STANDIN"
+VARS="QUAD=$QUAD PRESCALER=$PRESCALER SSHIFT=$SSHIFT IOSPEED=$IOSPEED HEADER_ALT=$HEADER_ALT CLOCK=$CLOCK MOVER=$MOVER KERNEL=$KERNEL PERIOD_SAMPLES=$PERIOD_SAMPLES SECONDS=$SEC SET_READ=$SET_READ BULK=$BULK STANDIN=$STANDIN LOOPS=$LOOPS"
 D=${LOGDIR:-build/rows}
 mkdir -p "$D" || exit 2
 LOG=$D/$ROW.log; CON=$D/$ROW.console
@@ -55,7 +62,7 @@ sleep 1
 make reset >> "$LOG" 2>&1 || { wait $reader; no_verdict "the board could not be started again"; }
 wait $reader || no_verdict "the console could not be read"
 out=$("$PYTHON" tools/check_service.py "$CON" --options "$QUAD" "$PRESCALER" "$SSHIFT" "$IOSPEED" "$HEADER_ALT" "$C" "$M" "$KERNEL" \
-    --seconds "$SEC" --set "$SET_READ" --bulk "$BULK" --standin "$STANDIN" --build-id "$BUILD_ID" --channels "$CHANNELS" 2>> "$LOG")
+    --seconds "$SEC" --set "$SET_READ" --bulk "$BULK" --standin "$STANDIN" --loops "$LOOPS" --build-id "$BUILD_ID" --channels "$CHANNELS" 2>> "$LOG")
 status=$?
 echo "$out" >> "$LOG"
 verdict=$(echo "$out" | tail -n 1)

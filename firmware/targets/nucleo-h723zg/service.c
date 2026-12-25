@@ -4,7 +4,8 @@
  * is a function of the slot and the dump's count alone (service.h), so a run can be
  * replayed through the model dump for dump. The console carries, per slot and second, the
  * count and a CRC-32 over every dump handed out, and what went wrong: dumps lost, commits
- * not shown in time (tools/check_service.py reads it).
+ * not shown in time (tools/check_service.py reads it). Built with SERVICE_LOOPS every slot
+ * also runs a tracking loop of the core on a recorded excerpt (service_loops.h).
  *
  * This file calls no kernel and no device function: the shell around it owns the loop.
  */
@@ -15,9 +16,11 @@
 #include "fpga_regs.h"
 #include "service.h"
 #include "service_data.h"
+#include "service_loops.h"
 
 /* The run: its seconds, with a measurement set read at each strobe, with a playback memory
-   written beside the service, with the stand-in for a loop's arithmetic. */
+   written beside the service, with the stand-in for a loop's arithmetic, or with the
+   core's loops in the stand-in's place. */
 #ifndef SERVICE_SECONDS
 #define SERVICE_SECONDS 60
 #endif
@@ -29,6 +32,13 @@
 #endif
 #ifndef SERVICE_STANDIN
 #define SERVICE_STANDIN 1
+#endif
+#ifndef SERVICE_LOOPS
+#define SERVICE_LOOPS 0
+#endif
+#if SERVICE_LOOPS
+#undef SERVICE_STANDIN
+#define SERVICE_STANDIN 0
 #endif
 /* A second of the run, the time between two checks of the link counters and between two
    set reads, in microseconds, and the strobe's period in samples (5 Hz at 37.5 MHz, read
@@ -98,6 +108,9 @@ struct report {
     link_ticks link, busy;
     struct link_service_counts counts;
     uint64_t ratio;
+#if SERVICE_LOOPS
+    struct loops_report loops;
+#endif
 };
 
 /* where the run is, and what the request under way asked for */
@@ -221,6 +234,9 @@ static void on_dump(void *ctx, int k, const struct link_dump *d, uint32_t lost,
         now_.standin += board_now() - t;
     }
 #endif
+#if SERVICE_LOOPS
+    loops_dump(k, d, lost);
+#endif
 }
 
 static void on_verdict(void *ctx, int k, uint32_t count, int in_time, link_ticks latency)
@@ -238,6 +254,9 @@ static void on_verdict(void *ctx, int k, uint32_t count, int in_time, link_ticks
         now_.lat_max = latency;
     }
     s->verdicts = count;
+#if SERVICE_LOOPS
+    loops_verdict(k, in_time);
+#endif
     if (!in_time) {
         /* a pair that lands late shows from the second dump after its own */
         uint32_t crc = 0;
@@ -564,6 +583,9 @@ int service_setup(const struct link_session *s, int (*irq_level)(void), int (*ir
         bulk_[i] = service_mix(i, 0x51CEu);
     }
 #endif
+#if SERVICE_LOOPS
+    loops_setup();
+#endif
     second_ticks_ = ticks(SERVICE_SECOND_US);
     set_ticks_ = ticks(SERVICE_SET_US);
     bin_ticks_ = board_transport.ticks_per_ms / BINS;
@@ -573,6 +595,7 @@ int service_setup(const struct link_session *s, int (*irq_level)(void), int (*ir
     field(" set ", SERVICE_SET_READ);
     field(" bulk ", SERVICE_BULK);
     field(" standin ", SERVICE_STANDIN);
+    field(" loops ", SERVICE_LOOPS);
     field(" slots ", N);
     field(" build ", s->build_id);
     field(" channels ", s->n_channels);
@@ -685,6 +708,9 @@ int service_second(void)
         r->slot[k].start[1] = s->start[1];
     }
     r->f = now_;
+#if SERVICE_LOOPS
+    loops_second(&r->loops);
+#endif
     r->link = r->busy = now_.work;
     memset(&now_, 0, sizeof now_);
     now_.lat_min = UINT32_MAX;
@@ -774,6 +800,29 @@ void service_print(void)
         line("L", l, 10);
         line("Q", q, 4);
     }
+#if SERVICE_LOOPS
+    {
+        const struct loops_report *x = &r->loops;
+        const uint32_t v[9] = {r->sec, x->ticks, x->longest, x->updates, x->checked, x->differences,
+                               x->restarts, x->no_power, x->events};
+
+        /* a slot's first update whose words were not its excerpt's: the slot, its dump's
+           count, the excerpt's dump, the loop's two words and the excerpt's */
+        for (uint32_t k = 0; k < (uint32_t)N; k++) {
+            if (x->differing & (1u << k)) {
+                const struct loops_difference *d = &x->first[k];
+                const uint32_t w[7] = {k, d->count, d->dump, d->carr_step, d->code_step,
+                                       d->excerpt_carr, d->excerpt_code};
+                line("W", w, 7);
+            }
+        }
+        /* the second's time in the loops' updates and its longest update, in ticks, and
+           its updates; since the setup the updates compared, the differences, the
+           excerpts started over, the most windows without power; what the loops were told
+           in the second */
+        line("X", v, 9);
+    }
+#endif
     if (r->last) {
         line("END", &r->sec, 1);
         done_ = 1;

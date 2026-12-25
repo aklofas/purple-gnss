@@ -1,0 +1,241 @@
+"""The tracking loops in the service program, on the host without a link: the program is
+handed its dumps and verdicts as the pass hands them, and what it gives back and prints is
+read. Each slot runs a loop of the core on an excerpt of a stream of record, dump for dump,
+and compares the loop's step words with the excerpt's; the step words the program commits
+stay its schedule's."""
+
+import re
+import sys
+
+import pytest
+from conftest import FIRMWARE, needs_record
+
+sys.path.insert(0, str(FIRMWARE / "tools"))
+
+import check_service
+import schedule
+from fpgamodel.loop import EV_GAP, EV_LATE
+from servicelib import SECONDS, Program
+
+EXCERPT = 40  # dumps of an excerpt here: each ends inside a test
+STEP = 3
+X = ("sec", "ticks", "longest", "updates", "checked", "differences", "restarts", "no_power", "events")
+
+
+@pytest.fixture(scope="session")
+def builds(tmp_path_factory):
+    return tmp_path_factory.mktemp("service")
+
+
+@pytest.fixture
+def program(builds):
+    """A program built once for each name, with the name's options, and set up afresh for
+    each test."""
+    needs_record()
+    return lambda name="loops", **options: Program(builds / name, step=STEP, **options)
+
+
+def _lines(lines: list[str]) -> dict[str, list[list[int]]]:
+    """The lines of a second by their first field, each one the program's by the checker."""
+    out = {}
+    for line in lines:
+        kind, values = check_service.fields(line)
+        out.setdefault(kind, []).append(values)
+    return out
+
+
+def _x(lines: list[str]) -> dict[str, int]:
+    (values,) = _lines(lines)["X"]
+    return dict(zip(X, values, strict=True))
+
+
+def _run(p, counts, slots=(0, 1, 2)):
+    for count in counts:
+        for k in slots:
+            p.dump(k, count)
+
+
+def _slots(p):
+    return check_service.read_slots(p.directory / "service_slots.json")[1]
+
+
+@pytest.mark.parametrize("loops", [0, 1])
+def test_the_words_returned_are_the_schedule_s(loops, program):
+    p = program("loops" if loops else "default", loops=loops)
+    for count in range(1, 2 * EXCERPT + 10):
+        for s in _slots(p):
+            carr, code, period = p.dump(s.k, count)
+            assert (carr, code) == schedule.step_pair(s.k, count, s.carr0, s.code0 & schedule.M32), (s.k, count)
+            assert period == schedule.period_samples(s.code_len, (s.code0 & ~schedule.M32) | code)
+
+
+def test_the_loop_s_words_are_checked_against_the_excerpt(program):
+    p = program()
+    assert "standin 0x00000000 loops 0x00000001 slots 0x00000003" in p.first[0]
+    _run(p, range(1, EXCERPT))
+    lines = p.second()
+    # every update's words compared, none differs; the time is the clock's, one step an update
+    n = 3 * (EXCERPT - 1)
+    assert _x(lines) == {"sec": 1, "ticks": STEP * n, "longest": STEP, "updates": n, "checked": n,
+                         "differences": 0, "restarts": 0, "no_power": 0, "events": 0}  # fmt: skip
+    assert "W" not in _lines(lines)
+    # a second without a dump
+    assert _x(p.second()) == {"sec": 2, "ticks": 0, "longest": 0, "updates": 0, "checked": n,
+                              "differences": 0, "restarts": 0, "no_power": 0, "events": 0}  # fmt: skip
+
+
+def _damaged(excerpt: int, index: int, field: int):
+    """A change of the generated excerpts: one bit of a word of one dump (field 0 the
+    carrier word, 1 the code word's low part)."""
+
+    def damage(text: str) -> str:
+        head, body = text.split(f"excerpt_{excerpt}[EXCERPT_DUMPS] = {{\n", 1)
+        rows = body.split("\n")
+        words = re.findall(r"0x[0-9A-F]{8}u", rows[index])
+        assert len(words) == 2, rows[index]
+        rows[index] = rows[index].replace(words[field], f"0x{int(words[field][:-1], 16) ^ 0x100:08X}u")
+        return head + f"excerpt_{excerpt}[EXCERPT_DUMPS] = {{\n" + "\n".join(rows)
+
+    return damage
+
+
+@pytest.mark.parametrize("field", [0, 1])
+def test_a_word_that_is_not_the_excerpt_s_is_counted_and_printed(field, program):
+    p = program(f"damaged-{field}", damage=_damaged(1, 17, field))
+    good = program()
+    _run(p, range(1, EXCERPT))
+    _run(good, range(1, 18))
+    lines = p.second()
+    x, (w,) = _x(lines), _lines(lines)["W"]
+    assert (x["differences"], x["checked"], x["restarts"]) == (1, 3 * (EXCERPT - 1), 0)
+    # the slot, its dump's count, the excerpt's dump, the loop's two words and the excerpt's
+    assert w[:3] == [1, 18, 17] and w[3 + field] == w[5 + field] ^ 0x100 and w[4 - field] == w[6 - field]
+    # the loop's words are those of the program built on the whole excerpt
+    carr, code = re.findall(r"0x[0-9A-F]{8}u", _excerpt_rows(good, 1)[17])
+    assert w[3:5] == [int(carr[:-1], 16), int(code[:-1], 16)]
+    # the excerpt comes round again: the difference is counted again, and printed once
+    _run(p, range(EXCERPT, 2 * EXCERPT))
+    lines = p.second()
+    assert _x(lines)["differences"] == 2 and "W" not in _lines(lines)
+    # a run of the program begins afresh: the difference is counted from none and printed again
+    p = program(f"damaged-{field}")
+    _run(p, range(1, EXCERPT))
+    lines = p.second()
+    assert _x(lines)["differences"] == 1 and _lines(lines)["W"] == [w]
+
+
+def test_the_high_part_of_the_code_word_is_compared(program):
+    hi = ".code_step_hi = 0x00000001u, .dumps = excerpt_1"
+    p = program("damaged-hi", damage=lambda text: text.replace(hi, hi.replace("1u", "0u")))
+    _run(p, range(1, 8))
+    lines = p.second()
+    x, (w,) = _x(lines), _lines(lines)["W"]
+    # the L5 excerpt's loop gives a code word above 32 bits at every dump; the low words agree
+    assert (x["differences"], x["checked"]) == (7, 21) and w[:3] == [1, 1, 0] and w[3:5] == w[5:7]
+
+
+def _excerpt_rows(p, excerpt: int) -> list[str]:
+    text = (p.directory / "excerpt.h").read_text()
+    return text.split(f"excerpt_{excerpt}[EXCERPT_DUMPS] = {{\n", 1)[1].split("\n")
+
+
+def test_the_excerpt_starts_over(program):
+    p = program()
+    # the loop is set up anew at the excerpt's end: the words of the second and third time
+    # round are the excerpt's again, which a loop that ran on would not give
+    _run(p, range(1, 2 * EXCERPT + 6))
+    x = _x(p.second())
+    n = 3 * (2 * EXCERPT + 5)
+    assert (x["restarts"], x["updates"], x["checked"], x["differences"]) == (6, n, n, 0)
+    _run(p, range(2 * EXCERPT + 6, 3 * EXCERPT + 1), slots=(2,))
+    assert _x(p.second())["restarts"] == 7
+
+
+def test_a_lost_dump_goes_to_the_loop_and_stops_the_check_until_the_restart(program):
+    p = program()
+    _run(p, range(1, 11), slots=(1,))
+    p.dump(1, 13, lost=2)
+    x = _x(p.second())
+    # the loop was told (it says so in its result), and its words are not compared
+    assert (x["events"], x["updates"], x["checked"], x["differences"]) == (EV_GAP, 11, 10, 0)
+    _run(p, range(14, 14 + EXCERPT - 11), slots=(1,))  # to the excerpt's end
+    x = _x(p.second())
+    assert (x["events"], x["checked"], x["differences"], x["restarts"]) == (0, 10, 0, 1)
+    _run(p, range(14 + EXCERPT - 11, 14 + EXCERPT - 11 + 7), slots=(1,))
+    x = _x(p.second())
+    assert (x["checked"], x["differences"], x["restarts"]) == (17, 0, 1)
+    # the other slots' checks were never stopped
+    _run(p, range(1, 6), slots=(0, 2))
+    assert _x(p.second())["checked"] == 27
+
+
+def test_dumps_gone_before_a_slot_s_first_are_lost_dumps_to_its_loop(program):
+    p = program()
+    p.dump(0, 3)  # the slot's first two dumps were never read
+    _run(p, range(4, 9), slots=(0,))
+    x = _x(p.second())
+    assert (x["events"], x["updates"], x["checked"], x["differences"]) == (EV_GAP, 6, 0, 0)
+
+
+def test_the_windows_without_power_are_reported(program):
+    # a lock window is a thousand dumps: the L1 C/A excerpt with every sum zero
+    def dead(text: str) -> str:
+        head, body = text.split("excerpt_0[EXCERPT_DUMPS] = {\n", 1)
+        rows, rest = body.split("\n};\n", 1)
+        rows = re.sub(r"\{\{[-0-9, ]+\}", "{{0, 0, 0, 0, 0, 0, 0, 0}", rows)
+        return head + "excerpt_0[EXCERPT_DUMPS] = {\n" + rows + "\n};\n" + rest
+
+    p = program("dead", excerpt_dumps=1100, damage=dead)
+    _run(p, range(1, 900), slots=(0, 1))
+    assert _x(p.second())["no_power"] == 0
+    _run(p, range(900, 1099), slots=(0, 1))
+    x = _x(p.second())
+    assert (x["no_power"], x["restarts"]) == (1, 0)
+    # a window that closed is no word of the link: only a gap and a late commit are told
+    assert x["events"] == 0
+    # the largest count since the setup: it stands when the excerpt has started over
+    _run(p, range(1099, 1200), slots=(0, 1))
+    x = _x(p.second())
+    assert (x["no_power"], x["restarts"]) == (1, 2)
+
+
+def test_a_late_verdict_reaches_the_loop(program):
+    p = program()
+    _run(p, range(1, 6), slots=(2,))
+    p.verdict(2, 4, in_time=True)
+    p.dump(2, 6)
+    assert _x(p.second())["events"] == 0
+    p.verdict(2, 5, in_time=False)
+    p.dump(2, 7)
+    x = _x(p.second())
+    # the loop says in its next result that it was told; its words stay the excerpt's
+    assert (x["events"], x["checked"], x["differences"]) == (EV_LATE, 7, 0)
+    p.dump(2, 8)
+    assert _x(p.second())["events"] == 0
+
+
+def test_a_start_the_loop_refuses_is_a_difference_at_every_dump(program):
+    # the E5a excerpt with a PRN that has no secondary code: its loop cannot start
+    start = ".signal = LOOP_E5A, .prn = "
+    p = program("refused", damage=lambda text: text.replace(start, start + "99"))
+    _run(p, range(1, 8))
+    lines = p.second()
+    x, (w,) = _x(lines), _lines(lines)["W"]
+    assert (x["differences"], x["checked"], x["updates"]) == (7, 21, 21)
+    assert w[:5] == [2, 1, 0, 0, 0]
+    # and no update of it is run: the time is the other two slots'
+    assert (x["ticks"], x["longest"]) == (STEP * 14, STEP)
+
+
+def test_the_default_build_prints_no_loops_line(program):
+    p = program("default", loops=0)
+    assert "standin 0x00000001 loops 0x00000000 slots 0x00000003" in p.first[0]
+    _run(p, range(1, 30))
+    for _ in range(3):
+        lines = _lines(p.second())
+        assert set(lines) <= {"C", "S", "T", "L", "Q"} and len(lines["S"]) == 3
+    # and a build with the loops prints its line every second, the last before the END
+    p = program()
+    for sec in range(1, SECONDS + 1):
+        last = sec == SECONDS
+        assert [line.split()[0] for line in p.second()][-3 - last :] == ["L", "Q", "X", *(["END"] * last)]

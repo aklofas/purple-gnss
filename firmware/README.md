@@ -119,6 +119,8 @@ make CMSIS_CORE=<dir> CMSIS_DEVICE=<dir> FREERTOS_KERNEL=<dir>
 | `SET_READ`       | 0          | `service`: 1 reads a measurement set at each strobe                                     |
 | `BULK`           | 0          | `service`: 1 writes a playback memory beside the service                                |
 | `STANDIN`        | 1          | `service`: 0 leaves out the stand-in for a loop's arithmetic                            |
+| `LOOPS`          | 0          | `service`: 1 runs the core's tracking loops in the stand-in's place                     |
+| `EXCERPT_DUMPS`  | 6900       | `service` with `LOOPS=1`: the dumps of each excerpt the loops run on                    |
 
 What the tests cover:
 

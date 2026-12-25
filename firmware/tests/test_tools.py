@@ -1,6 +1,7 @@
 """The checkers that judge a console on the bench, on consoles written here: one that
 passes, and the ways a console must not pass."""
 
+import dataclasses
 import os
 import re
 import stat
@@ -12,6 +13,8 @@ import pytest
 from conftest import FIRMWARE
 
 sys.path.insert(0, str(FIRMWARE / "tools"))
+
+import gen_excerpt
 
 import check
 import check_l5
@@ -432,8 +435,22 @@ STREAMS = [check_service.model_stream(s, 60) for s in SSLOTS]
 
 def service_row(**changes) -> check_service.Row:
     row = {"options": SROW, "seconds": 3, "set_read": 0, "bulk": 0, "standin": 1,
-           "build_id": BUILD_ID, "channels": 10}  # fmt: skip
+           "build_id": BUILD_ID, "channels": 10, "loops": 0}  # fmt: skip
     return check_service.Row(**(row | changes))
+
+
+LOOPS = {"loops": 1, "standin": 0}  # the row of a build with the loops
+
+
+def x_line(sec: int, ticks: int = 31_000, longest: int = 2_200, updates: int = 4 * PER_SEC,
+           checked: int | None = None, differences: int = 0, restarts: int = 0, no_power: int = 0,
+           events: int = 0) -> str:  # fmt: skip
+    checked = sec * 4 * PER_SEC if checked is None else checked
+    return " ".join(["X", *map(word, (sec, ticks, longest, updates, checked, differences, restarts, no_power, events))])
+
+
+def w_line(k: int, count: int, dump: int, got: tuple[int, int], excerpt: tuple[int, int]) -> str:
+    return " ".join(["W", *map(word, (k, count, dump, *got, *excerpt))])
 
 
 def s_line(sec: int, k: int, count: int | None = None, crc: int | None = None, gaps: int = 0, marks: int = 0) -> str:
@@ -460,10 +477,10 @@ def m_line(sec: int, seq: int, k: int, sample: int, latch=None) -> str:
     return " ".join(["M", *map(word, (sec, seq, k, *latch, sample & M32, sample >> 32))])
 
 
-def service_console(seconds: int = 3, set_read: int = 0) -> list[str]:
+def service_console(seconds: int = 3, set_read: int = 0, loops: int = 0) -> list[str]:
     """The console of a run that holds: PER_SEC dumps of every slot in each second and, with
-    the set read, one set a second."""
-    shape = (SPERIOD, seconds, set_read, 0, 1, 4, BUILD_ID, 10)
+    the set read, one set a second; with the loops, their line a second."""
+    shape = (SPERIOD, seconds, set_read, 0, int(not loops), loops, 4, BUILD_ID, 10)
     lines = [
         check_service.options_line(SROW),
         "SERVICE " +        " ".join(f"{name} {word(v)}" for name, v in zip(check_service.FORMS["SERVICE"][::2], shape, strict=True)),
@@ -475,6 +492,7 @@ def service_console(seconds: int = 3, set_read: int = 0) -> list[str]:
             sample = 3000 + sec * PER_SEC * SPERIOD - 4321
             lines += [m_line(sec, sec, s.k, sample) for s in SSLOTS]
         lines += [t_line(sec), l_line(sec), q_line(sec, done=sec * set_read)]
+        lines += [x_line(sec)] * loops
     return [*lines, f"END {word(seconds)}"]
 
 
@@ -824,7 +842,7 @@ def test_service_row_exit_statuses(tmp_path, verdict, status):
     assert run.returncode == status, run.stdout + run.stderr
     # one line: the row, what was built, the checker's verdict line
     wanted = ("QUAD=1 PRESCALER=7 SSHIFT=0 IOSPEED=1 HEADER_ALT=0 CLOCK=pll MOVER=blocking KERNEL=1 "
-              "PERIOD_SAMPLES=37500 SECONDS=5 SET_READ=0 BULK=0 STANDIN=1")  # fmt: skip
+              "PERIOD_SAMPLES=37500 SECONDS=5 SET_READ=0 BULK=0 STANDIN=1 LOOPS=0")  # fmt: skip
     assert run.stdout == f"B4 {wanted}: {verdict}\n"
     made, reset, read, checked = "", "", "", ""
     for line in calls.read_text().splitlines():
@@ -837,7 +855,7 @@ def test_service_row_exit_statuses(tmp_path, verdict, status):
     console = tmp_path / "rows" / "B4.console"
     assert read == f"python tools/readcon.py 15 {console}"
     assert checked == (f"python tools/check_service.py {console} --options 1 7 0 1 0 1 0 1 --seconds 5 "
-                       "--set 0 --bulk 0 --standin 1 --build-id 1b859a70 --channels 10")  # fmt: skip
+                       "--set 0 --bulk 0 --standin 1 --loops 0 --build-id 1b859a70 --channels 10")  # fmt: skip
     # the board is started again while the record runs
     order = [line.split()[1] for line in calls.read_text().splitlines()]
     assert order.index("reset") > order.index("tools/readcon.py") < order.index("tools/check_service.py")
@@ -850,12 +868,25 @@ def test_service_row_takes_make_s_defaults_for_what_a_row_leaves_out(tmp_path):
     run = run_service_row(env, "C", "MOVER=dma")
     defaults = dict(re.findall(r"^([A-Z_]+) \?= (\S+)$", (FIRMWARE / "Makefile").read_text(), re.MULTILINE))
     names = ("QUAD", "PRESCALER", "SSHIFT", "IOSPEED", "HEADER_ALT", "CLOCK", "MOVER", "KERNEL",
-             "PERIOD_SAMPLES", "SECONDS", "SET_READ", "BULK", "STANDIN")  # fmt: skip
+             "PERIOD_SAMPLES", "SECONDS", "SET_READ", "BULK", "STANDIN", "LOOPS")  # fmt: skip
     wanted = " ".join(f"{name}={'dma' if name == 'MOVER' else defaults[name]}" for name in names)
     assert run.stdout == f"C {wanted}: HOLDS\n" and run.returncode == 0
     text = calls.read_text()
     assert "python tools/readcon.py 70 " in text
-    assert "--options 0 14 0 1 0 0 1 0 --seconds 60 --set 0 --bulk 0 --standin 1 " in text
+    assert "--options 0 14 0 1 0 0 1 0 --seconds 60 --set 0 --bulk 0 --standin 1 --loops 0 " in text
+
+
+def test_service_row_with_the_loops_builds_and_judges_without_the_stand_in(tmp_path):
+    # the loops run in the stand-in's place: the row says so in its line, to make and to the checker
+    calls, env = stubs(tmp_path, "HOLDS", 0)
+    run = run_service_row(env, "D", "LOOPS=1", "SECONDS=5")
+    assert run.returncode == 0 and run.stdout.endswith(" SECONDS=5 SET_READ=0 BULK=0 STANDIN=0 LOOPS=1: HOLDS\n")
+    text = calls.read_text()
+    assert " BULK=0 STANDIN=0 LOOPS=1\n" in text and " --standin 0 --loops 1 --build-id " in text
+    # asked for both, the row is refused before anything is built
+    calls.unlink()
+    run = run_service_row(env, "D", "LOOPS=1", "STANDIN=1")
+    assert run.returncode == 2 and "STANDIN" in run.stdout and not calls.exists()
 
 
 def test_service_row_gives_no_verdict_without_a_verified_flash(tmp_path):
@@ -872,7 +903,8 @@ def test_service_row_gives_no_verdict_when_the_checker_fails(tmp_path):
     assert run.returncode == 2 and "NO VERDICT (the checker gave no verdict" in run.stdout
 
 
-@pytest.mark.parametrize("args", [("A1", "FOO=1"), ("A1", "CLOCK=hse"), ("A1", "MOVER=irq"), ("A1", "SECONDS=x"), ()])
+@pytest.mark.parametrize("args", [("A1", "FOO=1"), ("A1", "CLOCK=hse"), ("A1", "MOVER=irq"), ("A1", "SECONDS=x"),
+                                  ("A1", "LOOPS=2"), ("A1", "EXCERPT_DUMPS=100"), ()])  # fmt: skip
 def test_service_row_refuses_what_it_does_not_know(tmp_path, args):
     calls, env = stubs(tmp_path, "HOLDS", 0)
     run = run_service_row(env, *args)
@@ -896,3 +928,225 @@ def test_the_matrix_takes_service_rows(tmp_path):
     assert "row A1 KERNEL=0 QUAD=1 in build/label-of-a-test" in out
     assert "row B1 KERNEL=1 QUAD=1 CLOCK=pll PRESCALER=7 SET_READ=1 BULK=1 SECONDS=600 in" in out
     assert "the kernel's rows" not in out
+
+
+# ---- the service program with the loops ----
+
+
+def test_the_checker_takes_the_loops_lines_only_from_a_loops_build():
+    plain, loops = service_console(), service_console(loops=1)
+    assert judge_service(loops, **LOOPS).line() == "HOLDS"
+    # the row says what was built
+    assert judge_service(loops).no_verdict and judge_service(plain, **LOOPS).no_verdict
+    assert judge_service(loops, loops=1).no_verdict
+    difference = w_line(1, 14, 13, (0x11, 0x22), (0x11, 0x23))
+    for lines, row in (
+        ([*plain[:-1], x_line(3), plain[-1]], {}),  # a line of the loops in a build without them
+        ([*plain[:-1], difference, plain[-1]], {}),
+        (replaced(loops, x_line(2), None), LOOPS),  # a second without its line
+        (replaced(loops, x_line(2), x_line(2) + "\n" + x_line(2)), LOOPS),
+        ([*loops[:-1], x_line(4), loops[-1]], LOOPS),  # a second the run does not have
+        (replaced(loops, x_line(3), x_line(3, updates=4 * PER_SEC - 1)), LOOPS),  # not the dumps handed out
+        (replaced(loops, x_line(3), x_line(3, checked=3 * 4 * PER_SEC - 1)), LOOPS),  # a dump not compared
+        (replaced(loops, x_line(3), x_line(3, checked=4 * PER_SEC)), LOOPS),  # a count that went back
+        (replaced(loops, x_line(2), x_line(2, restarts=1)), LOOPS),  # restarts that went back
+        (replaced(loops, x_line(2), x_line(2, ticks=5, longest=6)), LOOPS),  # one update longer than all
+        # a slot the program does not serve
+        ([*replaced(loops, x_line(3), x_line(3, differences=1))[:-1], w_line(4, 14, 13, (1, 2), (1, 3)), loops[-1]],
+         LOOPS),
+        # more differences than updates compared
+        ([*replaced(loops, x_line(3), x_line(3, differences=121))[:-1], difference, loops[-1]], LOOPS),
+    ):
+        v = judge_service(lines, **row)
+        assert v.no_verdict and v.status == 2, (lines, v.reasons)
+
+
+def test_the_loops_figures_do_not_decide_a_run():
+    # the time in the loops, the restarts, the windows without power and what the loops
+    # were told are figures: the dumps and the words decide
+    loops = service_console(loops=1)
+    for sec in (1, 2, 3):
+        loops = replaced(loops, x_line(sec), x_line(sec, ticks=0, longest=0, restarts=6 * sec, no_power=2, events=0x60))
+    assert judge_service(loops, **LOOPS).line() == "HOLDS"
+
+
+def test_a_word_difference_is_never_a_holding_run():
+    good = service_console(loops=1)
+    difference = w_line(1, 14, 13, (0x11, 0x22), (0x11, 0x23))
+    lines = replaced(good, x_line(2), difference + "\n" + x_line(2, differences=1))
+    lines = replaced(lines, x_line(3), x_line(3, differences=3))
+    v = judge_service(lines, **LOOPS)
+    assert (v.holds, v.unmarked_mismatch, v.no_verdict, v.status) == (False, False, False, 1)
+    assert v.reasons == [
+        ("slot 1: at dump 14 the loop's words 0x00000011 0x00000022 are not the excerpt's "
+         "0x00000011 0x00000023 (its dump 13)"),
+        "second 2: 1 words of the loops are not the excerpts'",
+    ]
+    # a difference counted without its line, and a line without a difference counted
+    assert judge_service(replaced(lines, difference + "\n" + x_line(2, differences=1), x_line(2, differences=1)),
+                         **LOOPS).no_verdict  # fmt: skip
+    assert judge_service(replaced(good, x_line(2), difference + "\n" + x_line(2)), **LOOPS).no_verdict
+    # one line a slot
+    twice = replaced(lines, difference + "\n" + x_line(2, differences=1),
+                     "\n".join([difference, difference, x_line(2, differences=1)]))  # fmt: skip
+    assert judge_service(twice, **LOOPS).no_verdict
+    # with a dump lost the words after it are not compared: the run does not hold for the dump
+    lines = marked(good, 0, 23)
+    lines = replaced(lines, s_line(3, 0, crc=0xDEADBEEF, marks=1), s_line(3, 0, crc=0xDEADBEEF, gaps=2, marks=1))
+    lines = replaced(lines, x_line(3), x_line(3, updates=4 * PER_SEC - 2, checked=3 * 4 * PER_SEC - 9, events=0x20))
+    v = judge_service(lines, **LOOPS)
+    assert v.status == 1 and v.reasons == ["slot 0: marked at dump 23", "slot 0: 2 dumps lost"]
+    # the counts are held to one run then too: none goes back, and no more updates are
+    # compared than dumps were handed out
+    lost = x_line(3, updates=4 * PER_SEC - 2, checked=3 * 4 * PER_SEC - 9, events=0x20)
+    for bad in (x_line(3, updates=4 * PER_SEC - 2, checked=2 * 4 * PER_SEC - 1),
+                x_line(3, updates=4 * PER_SEC - 2, checked=3 * 4 * PER_SEC - 1),
+                x_line(3, updates=4 * PER_SEC - 1, checked=3 * 4 * PER_SEC - 9)):  # fmt: skip
+        assert judge_service(replaced(lines, lost, bad), **LOOPS).no_verdict, bad
+
+
+def test_the_service_checker_takes_the_loops_from_its_command_line(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(gen_service, "BUILD", tmp_path)
+    gen_service.main([str(SPERIOD), "--short", "2", "--long", "2", "--short-len", "64", "--long-len", "128"])
+    log = tmp_path / "row.log"
+    log.write_text("\n".join(service_console(loops=1)) + "\n")
+    args = [str(log), "--slots", str(tmp_path / "service_slots.json"), "--cache", str(tmp_path / "cache"),
+            "--options", *map(str, SROW), "--seconds", "3", "--build-id", f"{BUILD_ID:X}", "--channels", "10"]  # fmt: skip
+    for more, status, last in (
+        (["--loops", "1", "--standin", "0"], 0, "HOLDS"),
+        (["--loops", "1"], 0, "HOLDS"),
+        (["--loops", "0"], 2, "NO VERDICT"),
+        (["--loops", "1", "--standin", "1"], 2, "NO VERDICT"),
+    ):
+        assert check_service.main([*args, *more]) == status
+        assert capsys.readouterr().out.splitlines()[-1].startswith(last)
+
+
+def test_a_torn_loops_line_is_no_verdict():
+    good = service_console(loops=1)
+    difference = w_line(1, 14, 13, (0x11, 0x22), (0x11, 0x23))
+    with_w = replaced(replaced(good, x_line(2), difference + "\n" + x_line(2, differences=1)),
+                      x_line(3), x_line(3, differences=1))  # fmt: skip
+    assert judge_service(with_w, **LOOPS).status == 1
+    torn = [
+        replaced(good, x_line(2), x_line(2)[:-11]),
+        replaced(good, x_line(2), x_line(2)[:-3]),
+        replaced(good, x_line(2), x_line(2) + "0"),
+        replaced(good, x_line(2), x_line(2) + " " + word(0)),
+        replaced(good, x_line(2), x_line(2) + q_line(3)),
+        [line.replace(difference, difference[:-11]) for line in with_w],
+        [line.replace(difference, difference[:-2]) for line in with_w],
+        [line.replace(difference, "W" + difference[1:].replace("0x", "0y", 1)) for line in with_w],
+    ]
+    for lines in torn:
+        v = judge_service(lines, **LOOPS)
+        assert v.no_verdict, lines
+
+
+def _record(name: str):
+    from conftest import record_stream
+
+    from fpgamodel import stream
+
+    return stream.read(record_stream(name))
+
+
+def test_the_excerpt_generator_writes_the_stream_s_sums_and_words():
+    header, records = _record(gen_excerpt.STREAMS[1])
+    text = gen_excerpt.dumps(1, records, 50)
+    first, *rows, last = text.splitlines()
+    assert first == "static const struct excerpt_dump excerpt_1[EXCERPT_DUMPS] = {" and last == "};"
+    assert len(rows) == 50
+    for i in (0, 7, 49):
+        r = records[i]
+        sums = ", ".join(str(int(v)) for v in r["sums"])
+        assert rows[i] == f"    {{{{{sums}}}, 0x{int(r['carr_step']):08X}u, 0x{int(r['code_lo']):08X}u}},"
+    start = gen_excerpt.start(1, header, records, 50)
+    assert start.startswith(f"    {{.start = {{.signal = LOOP_L5, .prn = {header.prn}u, ")
+    assert start.endswith(".skip_first = true}, .code_step_hi = 0x00000001u, .dumps = excerpt_1},")
+    for name in ("fs", "f_if", "doppler0", "cn0_0"):
+        assert float.hex(getattr(header, name)) in start  # every bit of the start's doubles
+    whole = gen_excerpt.start(1, dataclasses.replace(header, skip_first=False), records, 50)
+    assert ".skip_first = false}, " in whole and whole.replace("false", "true") == start
+
+
+def test_the_excerpt_generator_refuses_a_sum_past_16_bits():
+    _, records = _record(gen_excerpt.STREAMS[0])
+    for value in (32767, -32768):
+        fits = records.copy()
+        fits["sums"][49, 3] = value
+        assert f", {value}, " in gen_excerpt.dumps(0, fits, 50)
+    for value in (32768, -32769):
+        bad = records.copy()
+        bad["sums"][49, 3] = value
+        with pytest.raises(ValueError, match="16 bits"):
+            gen_excerpt.dumps(0, bad, 50)
+        assert gen_excerpt.dumps(0, bad, 49)  # past the excerpt's end it does not matter
+
+
+@pytest.mark.parametrize(("field", "value"), [("lost", 1), ("late", 1), ("ended", 1), ("code_hi", 2)])
+def test_the_excerpt_generator_refuses_what_the_program_does_not_feed(field, value):
+    # the program gives a loop one dump after the other, none lost and none late, and keeps
+    # one high part of the code word for the excerpt
+    header, records = _record(gen_excerpt.STREAMS[2])
+    bad = records.copy()
+    bad[field][20] = value
+    with pytest.raises(ValueError):
+        gen_excerpt.dumps(2, bad, 21) if field != "code_hi" else gen_excerpt.start(2, header, bad, 21)
+    assert gen_excerpt.dumps(2, bad, 20) and gen_excerpt.start(2, header, bad, 20)
+    with pytest.raises(ValueError, match="records"):
+        gen_excerpt.dumps(2, records, len(records) + 1)
+
+
+def test_the_excerpt_generator_refuses_an_excerpt_of_no_dump(tmp_path, monkeypatch, capsys):
+    from conftest import needs_record
+
+    needs_record()
+    monkeypatch.setattr(gen_excerpt, "BUILD", tmp_path)
+    with pytest.raises(SystemExit):
+        gen_excerpt.main(["0"])
+    assert "at least one dump" in capsys.readouterr().err and not (tmp_path / "excerpt.h").exists()
+    gen_excerpt.main(["1"])
+    assert "#define EXCERPT_DUMPS 1u\n" in (tmp_path / "excerpt.h").read_text()
+
+
+def test_the_excerpts_are_the_strongest_parked_streams():
+    from conftest import RECORD_STREAMS
+
+    for k, signal in enumerate(("L1CA", "L5", "E5A")):
+        parked = [name for name in RECORD_STREAMS if name.startswith(f"parked-{signal}-")]
+        assert len(parked) >= 5
+        mean = {name: float(_record(name)[1]["cn0"].mean()) for name in parked}
+        assert gen_excerpt.STREAMS[k] == max(mean, key=mean.get), mean
+
+
+def test_the_excerpts_fit_half_a_megabyte(tmp_path, monkeypatch):
+    monkeypatch.setattr(gen_excerpt, "BUILD", tmp_path)
+    gen_excerpt.main(["6900"])
+    program = tmp_path / "sizes.c"
+    program.write_text(
+        '#include <stdio.h>\n#include "loop.h"\n#include "excerpt.h"\n'
+        "int main(void)\n{\n"
+        '    printf("%zu %zu %u\\n", sizeof excerpt_0 + sizeof excerpt_1 + sizeof excerpt_2 + sizeof excerpts,\n'
+        "           sizeof(struct excerpt_dump), (unsigned)EXCERPT_DUMPS);\n"
+        "    for (int k = 0; k < 3; k++) {\n"
+        '        printf("%d %u %d %a %a %a %a %u %d\\n", (int)excerpts[k].start.signal, (unsigned)excerpts[k].start.prn,\n'
+        "               (int)excerpts[k].start.skip_first, excerpts[k].start.fs, excerpts[k].start.f_if,\n"
+        "               excerpts[k].start.doppler, excerpts[k].start.cn0, (unsigned)excerpts[k].code_step_hi,\n"
+        "               (int)excerpts[k].dumps[6899].sums[2]);\n"
+        "    }\n    return 0;\n}\n"
+    )
+    exe = tmp_path / "sizes"
+    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", f"-I{FIRMWARE / 'core'}", f"-I{tmp_path}",
+                    "-o", str(exe), str(program)], check=True)  # fmt: skip
+    sizes, *starts = subprocess.run([str(exe)], capture_output=True, text=True, check=True).stdout.splitlines()
+    total, a_dump, n = map(int, sizes.split())
+    # 24 bytes a dump, three excerpts of 6.9 s of a signal's 1 ms dumps
+    assert (a_dump, n) == (24, 6900) and 3 * 6900 * 24 <= total <= 500_000
+    for k, line in enumerate(starts):
+        header, records = _record(gen_excerpt.STREAMS[k])
+        signal, prn, skip, fs, f_if, doppler, cn0, hi, prompt = line.split()
+        assert (int(signal), int(prn), int(skip)) == (k, header.prn, int(header.skip_first))
+        assert [float.fromhex(v) for v in (fs, f_if, doppler, cn0)] == [header.fs, header.f_if, header.doppler0,
+                                                                        header.cn0_0]  # fmt: skip
+        assert (int(hi), int(prompt)) == (int(records["code_hi"][0]), int(records["sums"][6899, 2]))
