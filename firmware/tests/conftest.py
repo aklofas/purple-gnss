@@ -40,6 +40,12 @@ def needs_cross() -> None:
         skip_or_fail("arm-none-eabi-gcc not installed")
 
 
+def needs_qemu() -> None:
+    """The core's Cortex-M7 build runs on QEMU's mps2-an500."""
+    if shutil.which("qemu-system-arm") is None:
+        skip_or_fail("qemu-system-arm not installed")
+
+
 def needs_submodules() -> None:
     for name in THIRD_PARTY:
         if not any((FIRMWARE / "third_party" / name).glob("*")):

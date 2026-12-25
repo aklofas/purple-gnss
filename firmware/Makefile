@@ -186,6 +186,30 @@ $(BUILD)/libcore_san.so: CORE_FLAGS = $(SANITIZE)
 core-lib: $(BUILD)/libcore.so $(BUILD)/libcore_o2.so
 core-lib-sanitize: $(BUILD)/libcore_san.so
 
+# The core for the Cortex-M7: objects of a directory of their own, built with the
+# processor's flags and no option of a board or of the link, so that every program that
+# runs the loops links the same files.
+CORE_CFLAGS = $(ARCH) -O2 -g -std=c11 -Wall -Wextra -Werror -ffp-contract=off \
+              -ffunction-sections -fdata-sections -MMD -MP -Icore
+CORE_OBJECTS = $(CORE_SOURCES:core/%.c=$(BUILD)/core/%.o)
+$(BUILD)/core/%.o: core/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CORE_CFLAGS) -c $< -o $@
+core-objects: $(CORE_OBJECTS)
+
+# The replay program: those objects on QEMU's mps2-an500, a Cortex-M7, where the tests run
+# the streams through them (qemu-system-arm -machine mps2-an500 -semihosting -kernel ...).
+QEMU_TARGET = targets/qemu-mps2-an500
+QEMU_OBJECTS = $(BUILD)/qemu/replay.o $(BUILD)/qemu/startup.o
+$(BUILD)/qemu/%.o: $(QEMU_TARGET)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CORE_CFLAGS) -c $< -o $@
+$(BUILD)/replay_m7.elf: $(QEMU_OBJECTS) $(CORE_OBJECTS) $(QEMU_TARGET)/an500.ld
+	$(CC) $(QEMU_OBJECTS) $(CORE_OBJECTS) $(ARCH) -T $(QEMU_TARGET)/an500.ld -nostartfiles \
+	    --specs=nano.specs -Wl,--gc-sections -Wl,--fatal-warnings \
+	    -Wl,-Map=$(BUILD)/replay_m7.map -lm -o $@
+replay-m7: $(BUILD)/replay_m7.elf
+
 # The header of the signals' constants and secondary codes is committed; this writes it
 # again from pyrx's signal specifications.
 secondary:
@@ -210,7 +234,7 @@ third-party-check: $(BUILD)/third_party_check.elf
 clean:
 	rm -rf $(BUILD)
 
--include $(wildcard $(BUILD)/obj/*.d)
+-include $(wildcard $(BUILD)/obj/*.d $(BUILD)/core/*.d $(BUILD)/qemu/*.d)
 
-.PHONY: all paths third-party-check data regs host-lib host-lib-sanitize core-lib core-lib-sanitize secondary clean \
+.PHONY: all paths third-party-check data regs host-lib host-lib-sanitize core-lib core-lib-sanitize core-objects replay-m7 secondary clean \
         flash-id flash-playback flash-playback-l5 flash-corrupt flash-service reset
