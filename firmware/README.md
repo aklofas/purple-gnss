@@ -1,22 +1,30 @@
 # Firmware
 
-The receiver's microcontroller side, in C11. What exists is its first layer: the driver for
-the link to the FPGA core and the dump service on top of it, for a NUCLEO-H723ZG wired to
-the core's [LIFCL-40-EVN build](../fpga/targets/evn/README.md). There is no acquisition, no
-tracking loop and no position here yet. The service program commits steps from a fixed
-schedule where a loop would commit its own, so every dump the core must return is known
-from the model, and a run is judged dump for dump.
+The receiver's microcontroller side, in C11. What exists is its first two layers: the
+driver for the link to the FPGA core with the dump service on top of it, for a
+NUCLEO-H723ZG wired to the core's [LIFCL-40-EVN build](../fpga/targets/evn/README.md), and
+the tracking loops of a channel, which make the step words of the next code period from
+each dump's sums. There is no acquisition and no position here yet, and the loops do not
+steer a channel yet: the service program commits steps from a fixed schedule where a loop
+would commit its own, so every dump the core must return is known from the model, and a
+run is judged dump for dump. Built with `LOOPS=1` it runs the loops beside that schedule,
+on recorded dumps kept in flash.
 
 Everything here runs on a host and against the simulated core, and the five programs have
 run on the two boards: the identity, playback and damaged-frame programs on the rows that
 [`fpga/README.md`](../fpga/README.md#master-timing-and-settings) records, with either
 mover, and the service program on the rows of [Measured times](#measured-times), where ten
-slots returned the model's dumps for ten minutes with every commit shown in time.
+slots returned the model's dumps for ten minutes with every commit shown in time. The
+loops have run on a host and, compiled for the processor, in an emulator
+([The tracking loops' core](#the-tracking-loops-core)); the service program built with
+them has not run on the boards.
 
 ```
 firmware/
   link/                    the portable link code: frames, registers, session, dump service
+  core/                    the tracking loops of one channel, portable: no link, no kernel
   targets/nucleo-h723zg/   the board (clocks, OCTOSPI, timer, console) and the programs
+  targets/qemu-mps2-an500/ the loops' replay program for an emulated Cortex-M7
   tests/                   the host tests; host/ drives the link code, cosim/ the simulated core
   tools/                   generators, console checkers and row scripts for the board test
   third_party/             CMSIS core, STM32H7 device files, FreeRTOS kernel (submodules)
@@ -69,11 +77,73 @@ requests through a queue and a third prints. Two movers put a frame's bytes on t
 processor's own loop (`MOVER=blocking`) and a channel of the MDMA, with the processor
 waiting for the frame's end (`MOVER=dma`).
 
+## The tracking loops' core
+
+`core/loop.h` is the loop of one channel. `loop_init` takes a signal (GPS L1 C/A, or GPS
+L5 or Galileo E5a tracked on its pilot), a PRN, the sample rate, the IF and an
+acquisition's Doppler and C/N0, and gives the words to start the channel with.
+`loop_update` takes the eight sums of one dump with the count of dumps lost before it and
+gives a result: the carrier and code step words for the next code period, whether the
+track goes on, the dump's events (a lock window closed, a pilot's secondary code found or
+its sync dropped, a 20 ms sum taken or coasted on, a data symbol), the phase error, the
+hold, and the last lock window's C/N0 and lock value. `loop_late_commit` tells a loop that
+its last words reached the channel late. The state is one `struct loop` a channel, 1,152
+bytes, 800 of them the last 100 prompts a pilot's secondary code is searched in. Nothing
+in the core allocates, waits or calls a kernel, and its count of epochs is 64 bits wide.
+
+It is the model's loop in C: [`fpga/README.md`](../fpga/README.md#closed-loop-tracking)
+describes the loop, [what an update returns](../fpga/README.md#what-an-update-returns)
+and [the arithmetic](../fpga/README.md#the-arithmetic) both keep to. The signals' constants and
+secondary codes are pyrx's, in a generated header that is committed (`core/loop_codes.h`
+from `tools/gen_loop_codes.py`; `test_loop_codes.py` generates it again and compares).
+Two things differ from the model, both at an edge: for a pilot the core has the secondary
+codes of GPS PRNs 1 to 32 and Galileo PRNs 1 to 36 and refuses a start on another; and
+where the model raises an error for a frequency no step word says (a carrier at or past
+the sample rate, a chip rate that is negative or reaches it), the core ends the track,
+with the reason it gives for a code word the running channel cannot take.
+
+What holds the core to the model:
+
+| Build | Held to | Test |
+| --- | --- | --- |
+| the host's, without optimization and with `-O2` (`make core-lib`) | every field of every result, the doubles bit for bit: the 37 [streams of record](../fpga/README.md#the-arithmetic) (1,422,452 dumps of two recordings), the 37 edge vectors, the limit cases, and dumps made by hand beside the model | `test_core_host.py` |
+| the host's under the address and undefined-behavior sanitizers (`make core-lib-sanitize`) | the edge vectors and a stream of record of each signal, run clean; sums far past the channel's width overflow a product, and the run stops there | `test_sanitized.py` |
+| the Cortex-M7's objects, the ones a board's program links (`make core-objects`), in a replay program on QEMU's `mps2-an500` (`make replay-m7`) | every word, decision and event of every result of all 37 streams and 37 vectors, 1,460,724 dumps; the objects hold no fused multiply-add | `test_core_m7.py`, `test_core_objects.py` |
+| the service program with `LOOPS=1`, on the host and in the co-simulation | the loops' words equal to the excerpts', dump for dump; the restarts; a lost dump and a late commit told to the loop | `test_service_loops.py`, a case of `test_cosim.py` |
+
+On the Cortex-M7 the doubles are not compared: the processor's C library is another one
+than the host's, and its `atan` differs from the host's in the last place on some
+inputs. A word that differed there would be a decision the processor takes
+differently from the model; none does.
+
+The replay program also counts the instructions of an update, with the emulator's timer
+under `-icount`: over all the streams of record 605 a dump on GPS L1 C/A, 853 on GPS L5
+and 858 on Galileo E5a, where the stand-in the service rows ran with takes 85. These are
+instructions, not time: the processor's time for an update has not been measured. Of a
+synced pilot's 853, 168 are the remainders of the 64-bit epoch count by the code lengths,
+and 160 to 190 on every signal are the conversions between 64-bit integers and doubles,
+which the processor's floating-point unit does not do.
+
+In the service program (`LOOPS=1`, `targets/nucleo-h723zg/service_loops.c`) every slot
+runs a loop of the core in the stand-in's place. The loops cannot close around the
+board's channels there, whose samples are the pins' constant levels: each slot's loop
+runs on an excerpt of a stream of record kept in flash, one dump of the excerpt for each
+dump of the slot, and its step words are compared with the excerpt's on the processor.
+The words the program commits stay its schedule's (the excerpts' belong to a recording at
+another sample rate and would set another dump period). `tools/gen_excerpt.py` writes the
+excerpts: the first `EXCERPT_DUMPS` dumps of the strongest parked GPS L1 C/A, GPS L5 and
+Galileo E5a tracks, 24 bytes a dump, and slot k runs excerpt k modulo three. At an
+excerpt's end the slot's loop is set up anew and the excerpt starts over; a lost dump is
+given to the loop as lost, and the slot's comparison rests until the excerpt starts over;
+a commit that was not shown in time is told to the loop. With the default 6,900 dumps the
+excerpts are 496,800 bytes, and the program takes 511,176 bytes of flash and 38,968 bytes
+of RAM more than without the loops.
+
 ## Building and testing on a host
 
-The tests need a C compiler, `arm-none-eabi-gcc`, the three submodules, Icarus Verilog and
-the Python environment of the [FPGA bench](../fpga/README.md#running-the-bench) (`pyrx`,
-`fpgamodel`, cocotb). From the repository root:
+The tests need a C compiler, `arm-none-eabi-gcc`, `qemu-system-arm`, the three submodules,
+Icarus Verilog and the Python environment of the [FPGA bench](../fpga/README.md#running-the-bench)
+(`pyrx`, `fpgamodel`, cocotb). From the repository root:
 
 ```
 git submodule update --init
@@ -81,10 +151,12 @@ PYRX_CAPTURES=… PYRX_REQUIRE_CAPTURES=1 .venv/bin/pytest firmware/tests
 ```
 
 `PYRX_CAPTURES` names the directory that holds the two recordings, as for the `fpga`
-tests: the playback programs are built with their samples. Without the recordings, the cross
-compiler, the submodules or a sanitizer runtime the tests that need them skip, and with
+tests: the playback programs are built with their samples. The loops' tests read the
+streams of record from its `loops/record/`, and the service program with the loops is
+built with excerpts of them. Without the recordings, the streams, the cross compiler, the
+emulator, the submodules or a sanitizer runtime the tests that need them skip, and with
 `PYRX_REQUIRE_CAPTURES=1` they fail instead, so a gate run cannot pass by skipping. The run
-takes about six minutes, five of them the co-simulation (`tests/test_cosim.py`).
+takes about seven minutes, six of them the co-simulation (`tests/test_cosim.py`).
 
 The programs are built by `make` in `firmware/`, into `firmware/build/`:
 
@@ -131,6 +203,7 @@ What the tests cover:
   `test_in_time.py`, `test_ratio.py`). `test_sanitized.py` runs them once more with the
   library built under the address and undefined-behavior sanitizers. `link/fpga_regs.h` is
   generated from the model's register map, and `test_regs_header.py` compares it.
+- **The loops' core.** The table [above](#the-tracking-loops-core).
 - **The target builds.** `test_target_builds.py` builds every program with each option;
   `test_sources.py` and `test_third_party.py` check what the sources and the build must and
   must not carry.
@@ -148,8 +221,9 @@ What the tests cover:
   marked at that dump), stop the edges on the event input (no slot is programmed), damage
   an acknowledgment, a step pair and a code load (the first two are found and sent again,
   the last ends the run), read measurement sets and write a playback memory beside the
-  service, program a slot while the others are served, and offer an image of one channel
-  (refused before any write to a slot).
+  service, program a slot while the others are served, offer an image of one channel
+  (refused before any write to a slot), and run the loops on three slots through an
+  excerpt's end.
 
 What the co-simulation does not cover: nothing of the board runs in it. The clock tree, the
 OCTOSPI with either mover, the timer capture, the console and the FreeRTOS shell are compiled
@@ -229,6 +303,15 @@ the verdict, and exits 0, 1 or 2:
 | `DOES NOT HOLD`     | 1    | something of that went wrong, and the reasons follow; a slot that was marked is compared through its mark and left out from there on |
 | `UNMARKED MISMATCH` | 2    | a slot's dumps or latches differ from the model's with no mark before: the service returned wrong data without knowing |
 | `NO VERDICT`        | 2    | the record is not one whole run of the row asked for, or the row could not be built, flashed or recorded |
+
+A row with `LOOPS=1` is built without the stand-in and judged with the loops' lines as
+well. The program's `SERVICE` line says whether the loops are in it. With them it prints
+an `X` line a second (the time in the loops' updates and in the longest one, the updates,
+and since the setup the updates whose words were compared, those that differed, the
+excerpts started over and the most windows without power a loop gave; then what the loops
+were told, lost dumps and late commits) and a `W` line for a slot's first update whose
+words were not its excerpt's. Such a row holds only when no word differed and every dump
+handed out went to a loop, each compared while no dump was lost.
 
 A mark is the program's own: the dump after which a commit was not shown to be in time, or
 the last one before a dump was lost. The service needs the ten-channel image and the edges

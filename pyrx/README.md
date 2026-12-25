@@ -1729,6 +1729,45 @@ of the signal (`signalspec.py`); for a pilot it runs in stages:
    was measured to do); the integrator hold of the 1 ms stage runs on. The phase-lock
    indicator is cos 2φ of the sums; it reads -1 if the loop ever stood half its 50 Hz
    update rate off, where the errors alternate and average to zero.
+5. A sync on trial. A sync taken on a wrong alignment of the secondary code gives sums
+   that cancel, and the loop would coast on every one of them for the rest of the track.
+   A sync whose first ten sums (`SYNC_CONFIRM_SUMS`) all coast is therefore dropped with
+   the tenth: the loop is the 1 ms Costas loop again and the code is searched from the
+   next epoch on. One sum taken among the ten keeps the sync. The ten sums stay marked as
+   epochs whose phase was not tracked, and the data symbols are formed from the sync that
+   stands. Pocket SDR's trackers test a sync for as long as the track lasts: at every
+   period of the code the mean in-phase prompt, the chip removed, is compared with a fixed
+   level, and a sync below it is dropped. Here the test is the coherence of the first ten
+   sums, a ratio that needs no level, and after it a sync stands.
+
+How often a wrong sync is taken, and what becomes of it, was counted on modeled prompts: a
+phase-locked pilot in white noise at a constant level, its secondary code at a random
+offset, 6 s of 1 ms prompts a trial, given to the firmware's loop
+([`firmware/core`](../firmware/README.md#the-tracking-loops-core)), which has this search
+and this rule. Of a million trials at each level on the 20-chip code of GPS L5:
+
+| C/N0     | Wrong syncs taken | Dropped | Kept | Not judged |
+| -------- | ----------------- | ------- | ---- | ---------- |
+| 26 dB-Hz | 649               | 580     | 38   | 31         |
+| 27       | 886               | 819     | 46   | 21         |
+| 28       | 452               | 431     | 21   | 0          |
+| 29       | 156               | 152     | 4    | 0          |
+| 30       | 52                | 51      | 1    | 0          |
+| 32, 35   | 0                 |         |      |            |
+
+A sync is not judged when the track or the trial ended inside its ten sums. The rule
+drops 2,033 of the 2,143 wrong syncs judged and keeps 110, about one in 20; no right sync
+was dropped, of 6.1 million. On the 100-chip code of Galileo E5a no wrong sync was taken in
+the seven million trials at the same levels. A wrong sync that is kept has one or two
+taken sums among its ten, and 101 of the 110 sit on a shift at which the code agrees
+with itself in 12 chips of 20, so that a fifth of the amplitude is left in a sum. The
+loss rule does not end such a track (the phase-lock indicator of its windows has a median
+of 0.35 at 28 dB-Hz), but the loop coasts on 98.9 % of its sums, against 2.5 % after a
+right sync at that level: the sign a receiver can read, and one that keeps the track's
+phases flagged. Not counted: a signal whose prompts are unequal for a while, on which a
+wrong alignment passes the search whatever the C/N0. `test_tracking_pilot.py` has such
+cases made by hand: one that the rule drops, and two with a taken sum among the ten,
+which stand.
 
 The code loop, the C/N0 estimate and the loss rule are L1's. At 24 Msps a chip is
 2.35 samples and the front end's filter rounds the correlation peak, so the
