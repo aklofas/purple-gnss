@@ -234,6 +234,8 @@ def test_a_start_the_loop_cannot_take_is_refused():
     for f_if, doppler in ((12e6, 0.0), (11.9e6, 0.2e6), (-11.9e6, -0.1e6)):
         with pytest.raises(ValueError, match="half the sample rate"):
             Tracker(FS, f_if, doppler)
+    with pytest.raises(ValueError, match=r"a carrier at 12100000\.0 Hz"):  # the sum
+        Tracker(FS, 11.9e6, 0.2e6)
         with pytest.raises(ValueError, match="half the sample rate"):
             PilotTracker(L5, 18, FS, f_if, doppler)
     assert Tracker(FS, 11.9e6, 0.0).steps()[0] == round(11.9e6 / FS * 2**32)

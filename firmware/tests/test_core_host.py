@@ -12,6 +12,7 @@ import ctypes
 import re
 from math import cos, inf, nan, pi, sin
 
+import limit_cases
 import numpy as np
 import pytest
 from conftest import FIRMWARE, RECORD_STREAMS, VECTORS, record_stream
@@ -38,6 +39,7 @@ from fpgamodel.loop import (
 
 FS, F_IF = 24e6, 6.0e6
 CA_CHIP_RATE = 1.023e6
+L1_CARRIER = 1575.42e6
 VECTOR_NAMES = sorted(p.stem for p in VECTORS.glob("*.stream"))
 BUILDS = ("libcore.so", "libcore_o2.so")
 STATE_BYTES = 1152  # sizeof(struct loop)
@@ -333,6 +335,15 @@ def test_the_host_build_equals_the_model_on_a_scripted_case(case, build):
     assert _differs(build.replay(header, records), want) is None
 
 
+@pytest.mark.parametrize("name", sorted(limit_cases.CASES))
+def test_the_host_build_equals_the_model_on_a_limit(name, build):
+    header, sums, lost, shows = limit_cases.CASES[name]()
+    records = limit_cases.told(sums, lost)
+    want = stream.replay(_model(header), records)
+    shows(want)
+    assert _differs(build.replay(header, records), want) is None
+
+
 def test_a_start_at_minus_zero_is_the_model_s(core):
     # the first update adds a zero to the Doppler: minus zero becomes zero, and the skipped
     # dump before it shows the start's
@@ -425,16 +436,24 @@ def test_a_start_the_loop_cannot_take_is_refused(core):
         (FS, nan, 0.0, 45.0), (nan, F_IF, 0.0, 45.0), (0.0, 0.0, 0.0, 45.0), (-FS, F_IF, 0.0, 45.0),
         # a chip rate the sample rate cannot step
         (CA_CHIP_RATE, 0.0, 0.0, 45.0), (0.9e6, 0.0, 0.0, 45.0),
+        # one whose word rounds to the whole turn (the sample rate is 2^-36 of it above)
+        (CA_CHIP_RATE * (1 + 2.0**-36), 0.0, 0.0, 45.0),
+        # a chip rate of -0.5 chip/s (the Doppler is past minus the carrier)
+        (FS, L1_CARRIER, -L1_CARRIER - 770.0, 45.0),
     ]  # fmt: skip
     for start in refused:
         with pytest.raises(ValueError):
             Tracker(*start)
         assert core.refuses(corelib.config("L1CA", 1, *start)), start
     taken = [(FS, 11.9e6, 0.0, 45.0), (FS, -11.9e6, 0.0, 45.0), (FS, F_IF, -5000.0, 20.0),
-             (1.0231e6, 0.0, 0.0, 45.0)]  # fmt: skip
+             (1.0231e6, 0.0, 0.0, 45.0),
+             # the largest code word, 2^34 - 1; a chip rate of 0 and one of 0.5 chip/s
+             (CA_CHIP_RATE * (1 + 2.0**-34), 0.0, 0.0, 45.0),
+             (FS, L1_CARRIER, -L1_CARRIER, 45.0), (FS, L1_CARRIER, -L1_CARRIER + 770.0, 45.0)]  # fmt: skip
     for start in taken:
         Tracker(*start)
         assert not core.refuses(corelib.config("L1CA", 1, *start)), start
+    assert Tracker(*taken[4]).steps()[1] == 2**34 - 1 and Tracker(*taken[5]).steps() == (0, 0)
     # a signal the core has no loop for
     assert core.refuses(corelib.Config(3, 1, FS, F_IF, 0.0, 45.0, False))
     assert core.refuses(corelib.Config(-1, 1, FS, F_IF, 0.0, 45.0, False))
@@ -458,6 +477,29 @@ def test_a_pilot_s_start_the_loop_cannot_take_is_refused(core):
     # the L1 loop has no code of its PRN to look up, and does not look at it
     assert not core.refuses(corelib.config("L1CA", 0, FS, F_IF, 0.0))
     assert not core.refuses(corelib.config("L1CA", 193, FS, F_IF, 0.0))
+
+
+def test_a_refused_start_is_minus_one(core):
+    # one start of each kind the loop refuses: the signal, a pilot's PRN, a number that is
+    # none, the carrier, the chip rate
+    state = ctypes.create_string_buffer(core.size)
+    for start in (
+        corelib.Config(len(corelib.SIGNALS), 1, FS, F_IF, 0.0, 45.0, False),
+        corelib.config("L5", 0, FS, 0.0, 0.0),
+        corelib.config("L1CA", 1, FS, F_IF, nan),
+        corelib.config("L1CA", 1, FS, 12e6, 0.0),
+        corelib.config("L1CA", 1, CA_CHIP_RATE, 0.0, 0.0),
+    ):
+        assert core.lib.loop_init(state, ctypes.byref(start)) == -1
+    assert core.lib.loop_init(state, ctypes.byref(corelib.config("L1CA", 1, FS, F_IF, 0.0))) == 0
+
+
+def test_a_started_loop_holds_the_words_of_its_start(core):
+    # before any dump: the words to start the channel with, and the start's Doppler and C/N0
+    loop = corelib.Loop(core, corelib.config("L1CA", 1, FS, F_IF, 2345.5, 41.0))
+    result = corelib.Result.from_buffer_copy(loop.state)
+    assert (result.carr_step, result.code_step) == Tracker(FS, F_IF, 2345.5, 41.0).steps()
+    assert (result.doppler, result.cn0, result.epoch, result.ended) == (2345.5, 41.0, 0, 0)
 
 
 def test_the_first_words_are_the_start_s(core):
