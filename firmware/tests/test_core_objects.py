@@ -37,6 +37,23 @@ def test_no_fused_multiply_add_in_the_core_s_objects():
         assert FUSED.search(text) is None, f"{obj.name}: {FUSED.search(text)[0]}"
 
 
+def test_an_update_moves_no_structure_through_the_c_library():
+    # the C library the programs link is its small one, whose memset and memcpy move a byte
+    # at a time: a result cleared and copied through them cost more than a dump's
+    # arithmetic. Only a loop's start, once a track, clears its state that way
+    for obj in _core_objects():
+        text = subprocess.run(
+            ["arm-none-eabi-objdump", "-dr", str(obj)], capture_output=True, text=True, check=True
+        ).stdout
+        sections = re.split(r"^Disassembly of section (\S+):$", text, flags=re.MULTILINE)
+        calls = {
+            (section, m[1])
+            for section, body in zip(sections[1::2], sections[2::2])
+            for m in re.finditer(r"R_ARM_THM_(?:CALL|JUMP24)\s+(mem\w+)", body)
+        }
+        assert ".text.loop_update" in sections and calls == {(".text.loop_init", "memset")}, calls
+
+
 def test_the_detector_sees_one(tmp_path):
     needs_cross()
     source = tmp_path / "fused.c"
