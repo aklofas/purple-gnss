@@ -746,6 +746,15 @@ def test_a_sync_whose_first_ten_sums_all_coast_is_dropped(monkeypatch):
     assert r.locked and len(r.t) == 3000 and r.phase_lock[[999, 1999, 2999]].tolist() == [1, 1, 1]
 
 
+def test_a_track_that_ends_after_a_drop_has_no_sync(monkeypatch):
+    # the track ends between the drop, at epoch 1699, and the sync that would follow, at
+    # 1711: it reports no sync, and nothing of the one it dropped
+    r = _scripted_pilot(monkeypatch, _wrong_first, duration=1.7055)
+    assert len(r.t) == 1705 and _coasted(r) == [*range(1519, 1700, 20)]
+    assert (r.sec_sync, r.sec_origin, r.sec_polarity) == (None, 0, 0)
+    assert r.symbols is None and r.symbol_epoch is None
+
+
 def test_a_drop_clears_the_coast_state(monkeypatch):
     # the first sum after the new sync stands 0.02 cycle off. A loop that still remembered
     # the ten coasted sums would treat it as the first sum after a coast and move the

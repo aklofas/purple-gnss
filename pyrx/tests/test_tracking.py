@@ -631,6 +631,16 @@ def test_the_three_schedules_are_stated_once():
     assert {model[e] for e in range(500, 1001)} == {(2.0, 1.0)}
 
 
+def test_a_schedule_of_three_stages_takes_each_in_turn():
+    # none of the three schedules has more than two stages: a third follows the second, and
+    # the pull-in ends with it
+    stages = ((4, 5.0, 1, False), (8, 2.0, 1, False), (12, 1.0, 1, False))
+    assert tracking.PullIn(stages).last == 12
+    moved = _updates(stages)
+    assert sorted(moved) == [*range(2, 13)]
+    assert [moved[e][0] for e in range(2, 13)] == [5.0] * 3 + [2.0] * 4 + [1.0] * 4
+
+
 def test_a_restarted_pull_in_begins_its_sums_and_differences_again():
     pull_in = tracking.PullIn(tracking.L1_PULL_IN)
     moved = []

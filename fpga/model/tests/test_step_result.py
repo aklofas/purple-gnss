@@ -281,6 +281,38 @@ def test_no_result_field_is_ever_nan():
                 break
 
 
+def test_a_result_of_the_words_alone_says_nothing_else():
+    # what a tracker that gives only its words returns: no event, no end, nothing valid,
+    # every value zero
+    r = StepResult(7, 0x1234, 0x56789)
+    rest = {f.name: getattr(r, f.name) for f in dataclasses.fields(r)[3:]}
+    assert rest == {
+        "doppler": 0.0,
+        "rate_offset": 0.0,
+        "ended": ENDED_NO,
+        "events": 0,
+        "sync_origin": 0,
+        "sync_polarity": 0,
+        "gap": 0,
+        "phase_error": 0.0,
+        "phase_valid": False,
+        "fading": False,
+        "coasting": False,
+        "cn0": 0.0,
+        "phase_lock": 0.0,
+        "lock_valid": False,
+        "no_power": 0,
+        "symbol": 0.0,
+    }
+
+
+@pytest.mark.parametrize("make", [_l1_from_the_start, _pilot_from_the_start])
+def test_a_loop_has_no_result_before_its_first_dump(make):
+    tracker = make()
+    assert tracker.result is None
+    assert tracker.locked and tracker.ended == ENDED_NO
+
+
 def test_a_skipped_first_dump_gives_the_words_of_the_start():
     tracker = Tracker(FS, F_IF, 250.0, cn0=38.0, skip_first=True)
     r = tracker.update(_dump(1, 5, 5))

@@ -12,6 +12,7 @@ REPO = FIRMWARE.parent
 THIRD_PARTY = ("cmsis-core", "cmsis-device-h7", "freertos-kernel")
 
 sys.path[:0] = [str(REPO / "fpga"), str(FIRMWARE / "tests" / "host")]
+sys.path.append(str(REPO / "fpga" / "model" / "tests"))  # the model's limit cases, after this folder's own
 
 from tb.conftest import env_switch, skip_or_fail  # noqa: F401
 from tb.support import PILOT_RECORDING, RECORDING
