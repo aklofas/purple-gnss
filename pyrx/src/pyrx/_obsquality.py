@@ -85,11 +85,11 @@ def _near_wrap(tr: TrackResult) -> np.ndarray:
     return marks
 
 
-def _fades(tr: TrackResult) -> list[tuple[int, int, int]]:
+def _fades(tr: TrackResult, faded: np.ndarray | None) -> list[tuple[int, int, int]]:
     """The fades of a track as (first held, last held, last flagged) epochs: every run of
-    epochs `_faded` marks, begun at the first held epoch of the span that made it. A slip in
-    a fade lies between its first and last held epoch; the flag outlasts the hold."""
-    faded = _faded(tr)
+    epochs its fade mask `faded` (`_faded`) marks, begun at the first held epoch of the span
+    that made it. A slip in a fade lies between its first and last held epoch; the flag
+    outlasts the hold."""
     if faded is None or not faded.any():
         return []
     edges = np.flatnonzero(np.diff(np.concatenate(([False], faded, [False]))))
@@ -111,9 +111,10 @@ def _unlocked(tr: TrackResult) -> tuple[list[tuple[int, int, int]], np.ndarray]:
     return [(int(a), int(b), int(b)) for a, b in zip(edges[::2], edges[1::2] - 1, strict=True)], off
 
 
-def _half_cycle_open(tr: TrackResult, polarity) -> np.ndarray:
+def _half_cycle_open(tr: TrackResult, polarity, faded: np.ndarray | None) -> np.ndarray:
     """Per epoch, whether fades and windows without phase lock leave the half cycle of its
-    phase open. A track without the hold record has no fades; its windows count.
+    phase open. `faded` is the track's fade mask (`_faded`), which the slip flag reads too.
+    A track without the hold record has no fades; its windows count.
 
     A slip of half a cycle in a fade shows as a subframe of the other polarity, which
     `_carrier_state` reads. Two such slips between two decoded subframes do not: the
@@ -132,7 +133,7 @@ def _half_cycle_open(tr: TrackResult, polarity) -> np.ndarray:
     starts, flipped = polarity
     is_open = np.zeros(len(tr.t), dtype=bool)
     runs, off = _unlocked(tr)
-    events = [(f, tr.held) for f in _fades(tr)] + [(u, off) for u in runs]
+    events = [(f, tr.held) for f in _fades(tr, faded)] + [(u, off) for u in runs]
     events.sort(key=lambda event: event[0])
     for j in range(len(starts)):
         lo = starts[j] + SUBFRAME_EPOCHS  # the first epoch after subframe j

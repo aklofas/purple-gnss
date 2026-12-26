@@ -219,7 +219,8 @@ class _Segment:
 
     def at(self, t: float) -> _Sampled | None:
         """The segment at `t` (s from the source start); None before epoch `k_min` or
-        outside the segment."""
+        outside the segment. Reading changes nothing: a row that is then written is told to
+        the segment with `observed`, one that is refused is not."""
         tr, tc = self.tr, self.starts
         k = int(np.searchsorted(tc, t, side="right")) - 1
         if k < self.k_min or k + 1 >= len(tc):
@@ -243,6 +244,7 @@ class _Segment:
         return marks is not None and bool(marks[max(self.last_phase_k, 0) : k].any())
 
     def observed(self, s: _Sampled) -> None:
+        """Take the row read as `s` for written: the next rows' slip rules count from it."""
         self.last_k = s.k
         if s.locked:
             self.last_phase_k = s.k
@@ -256,7 +258,9 @@ def l1_observables(run: Run, week: int | None = None) -> list[Epoch]:
     per = [(tr, ln, tc, tt, int(ln.stream.epoch[0])) for tr, ln, tc, tt in run.chans]
     polarity = [_polarities(ln) for _, ln, _, _, _ in per]
     faded = [_faded(tr) for tr, _, _, _, _ in per]
-    half_open = [_half_cycle_open(tr, pol) for (tr, *_), pol in zip(per, polarity, strict=True)]
+    half_open = [
+        _half_cycle_open(tr, pol, f) for (tr, *_), pol, f in zip(per, polarity, faded, strict=True)
+    ]
     segments = [_Segment(tr, tc, max(k0, 1)) for tr, _, tc, _, k0 in per]
     epochs = []
     for i in range(first, last + 1):

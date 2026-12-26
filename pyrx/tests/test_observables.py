@@ -551,7 +551,7 @@ def _unlocked_channel(subframes, window, *holds):
     blank phases and the slip that an unlocked window always is."""
     track, ln = _still_channel(subframes, phase_lock=_unlocked(*window))
     with pytest.MonkeyPatch.context() as patch:  # the half-cycle rule off
-        closed = lambda tr, polarity: np.zeros(len(tr.t), dtype=bool)
+        closed = lambda tr, polarity, faded: np.zeros(len(tr.t), dtype=bool)
         patch.setattr("pyrx.observables._half_cycle_open", closed)
         base = make_observables([track], [ln])
     rx0 = receiver_time0([track], [ln])
@@ -1495,3 +1495,69 @@ def test_a_pilot_with_an_unknown_time_source_is_refused(monkeypatch, source):
     monkeypatch.setitem(SIGNALS, "L5", dataclasses.replace(SIGNALS["L5"], time_source=source))
     with pytest.raises(ValueError, match=f"L5.*{source}"):
         make_joint_observables([track], [ln], [_still_pilot()])
+
+
+def test_reading_a_segment_changes_nothing():
+    # `at` reads; only `observed` moves the ledger of the previous observation, which the
+    # slip rules read. Reading twice, or reading a later instant, leaves it where it was
+    from pyrx.observables import _Segment
+
+    lock = np.ones(30000)
+    lock[6000:7000] = 0.1
+    track, _ = _still_channel(SFS, phase_lock=lock)
+    seg = _Segment(track, code_starts(track), 1)
+    first = seg.at(5.0005)
+    assert seg.at(5.0005) == first and (first.k, first.locked, first.slip) == (5000, True, True)
+    later = seg.at(9.0005)
+    assert later == _Segment(track, code_starts(track), 1).at(9.0005)
+    assert (seg.last_k, seg.last_phase_k) == (-1, -1)
+    seg.observed(first)
+    assert (seg.last_k, seg.last_phase_k) == (5000, 5000)
+    # now the same instant is read against that ledger: a slip for the unlocked window since
+    assert seg.at(9.0005).slip and seg.at(9.0005) == seg.at(9.0005)
+    assert not seg.at(5.5005).slip and (seg.last_k, seg.last_phase_k) == (5000, 5000)
+    # a row without a phase moves one of the two cursors
+    blank = seg.at(6.5005)
+    seg.observed(blank)
+    assert not blank.locked and (seg.last_k, seg.last_phase_k) == (6500, 5000)
+
+
+def test_a_refused_row_does_not_move_the_ledger(monkeypatch):
+    # an E1 pilot stands a code period off E5a from 8 to 18 s, so neither is written while
+    # both are there: a segment is told of exactly the rows written of it, a refused row
+    # of neither
+    from pyrx.observables import _Segment
+
+    told = []
+    observed = _Segment.observed
+    monkeypatch.setattr(
+        _Segment, "observed", lambda seg, s: (told.append((seg.tr.signal, s.k)), observed(seg, s))
+    )
+    track, ln = _still_channel(SFS)
+    e5a, travel = _still_e5a()
+    e1 = _still_e1(travel + 4e-3, k_start=8000, n=10000)
+    joint = make_joint_observables([track], [ln], [e5a, e1], pilot_signals=BOTH_BANDS)
+    written = sum(np.isfinite(_e5q(o)[0]) for o in joint if "E11" in o.sats)
+    refused = sum("E11" not in o.sats for o in joint)
+    assert written > 16 and refused >= 8
+    assert len([k for signal, k in told if signal == "E5A"]) == written
+    assert not [k for signal, k in told if signal == "E1"]
+    assert len([k for signal, k in told if signal == "L1CA"]) == len(joint)
+
+
+def test_the_fade_mask_is_computed_once(monkeypatch):
+    # the slip flag and the half-cycle rule of an L1 C/A segment read one fade mask
+    from pyrx import _obsquality, observables
+
+    calls = []
+    faded = _obsquality._faded
+    counting = lambda tr: (calls.append(tr.prn), faded(tr))[1]
+    monkeypatch.setattr(_obsquality, "_faded", counting)
+    monkeypatch.setattr(observables, "_faded", counting)
+    held = np.zeros(30000, dtype=bool)
+    held[16000:16060] = True
+    track, ln = _still_channel(SFS)
+    track = dataclasses.replace(track, held=held)
+    epochs = make_observables([track], [ln])
+    assert any(e.obs[0].lli & LLI_SLIP for e in epochs[5:])
+    assert calls == [4]
