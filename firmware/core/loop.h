@@ -117,13 +117,15 @@ struct loop {
 /* Start a loop. 0, or -1 for a start it refuses: a signal it has no loop for, a pilot's
    PRN whose secondary code it does not have, a Doppler or a C/N0 that is not finite, a
    carrier that is not inside half the sample rate, a chip rate the sample rate cannot
-   step. l->result then holds the words to start the channel with. */
+   step. After 0 l->result holds the words to start the channel with; after -1 the loop
+   is not one to update. */
 int loop_init(struct loop *l, const struct loop_config *c);
 
 /* Take one dump's sums (ie qe ip qp il ql ipd qpd, each the channel's: at most 2^24 in
    size) with the count of dumps lost before it, and give the result with the words for
    the next period. A loop that has ended changes nothing and gives its last result again
-   without its events. */
+   without its events: every other field is the ending dump's still, `gap`, `symbol` and
+   `phase_valid` among them, so `ended` is the field to read first. */
 void loop_update(struct loop *l, const int32_t sums[8], uint32_t lost, struct loop_result *r);
 
 /* The step words of the last result reached the channel after its next period had begun:
