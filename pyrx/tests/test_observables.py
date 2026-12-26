@@ -1754,3 +1754,76 @@ def test_no_majority_refuses_the_run(late):
         make_joint_observables(tracks, lnavs, [])
     # each alone is a run
     assert all(prepare([tr], [ln]) is not None for tr, ln in zip(tracks, lnavs, strict=True))
+
+
+def test_the_half_cycle_opens_at_the_first_epoch_after_the_subframe():
+    # between a subframe and one of the other polarity the half cycle is open from the
+    # first epoch after the earlier one, 6,000 epochs after its first, to the later one
+    from types import SimpleNamespace
+
+    from pyrx.observables import _carrier_state
+
+    ln = SimpleNamespace(stream=SimpleNamespace(inverted=False))
+    polarity = (np.array([1000, 13000]), np.array([False, True]))
+    assert _carrier_state(ln, polarity, 999, -1) == (False, LLI_HALF_CYCLE)
+    assert _carrier_state(ln, polarity, 1000, -1) == (False, 0)
+    assert _carrier_state(ln, polarity, 6999, -1) == (False, 0)
+    assert _carrier_state(ln, polarity, 7000, -1) == (False, LLI_HALF_CYCLE)
+    assert _carrier_state(ln, polarity, 12999, -1) == (False, LLI_HALF_CYCLE)
+    assert _carrier_state(ln, polarity, 13000, -1) == (True, 0)
+    assert _carrier_state(ln, polarity, 13000, 12999) == (True, LLI_SLIP)
+
+
+def test_a_fade_begins_at_the_first_held_epoch_of_its_span():
+    from types import SimpleNamespace
+
+    from pyrx.observables import _faded, _fades
+
+    held = np.zeros(3000, dtype=bool)
+    held[100:149] = True  # 49 held epochs: no fade
+    held[599] = True  # the fiftieth, in the span of 500 epochs that begins at epoch 100
+    tr = SimpleNamespace(held=held)
+    faded = _faded(tr)
+    assert np.flatnonzero(faded).tolist() == [599]
+    assert _fades(tr, faded) == [(100, 599, 599)]
+
+
+def test_the_half_cycle_is_open_from_the_epoch_after_the_first_held_one():
+    from types import SimpleNamespace
+
+    from pyrx.observables import _faded, _half_cycle_open
+
+    n = 30000
+    held = np.zeros(n, dtype=bool)
+    held[7000:7060] = True
+    tr = SimpleNamespace(t=np.arange(n) * CA_PERIOD, held=held, phase_lock=np.ones(n))
+    faded = _faded(tr)
+    assert np.flatnonzero(faded).tolist() == list(range(7049, 7510))
+    # between two subframes of one polarity: to the last epoch the fade marks
+    between = _half_cycle_open(tr, (np.array([0, 12000]), np.array([False, False])), faded)
+    assert np.flatnonzero(between).tolist() == list(range(7001, 7510))
+    # after the last subframe: to the end of the track
+    after = _half_cycle_open(tr, (np.array([0]), np.array([False])), faded)
+    assert np.flatnonzero(after).tolist() == list(range(7001, n))
+
+
+def test_an_observation_on_the_first_epoch_of_an_unlocked_window_is_flagged():
+    # the windows scanned for a loss of lock include the one of the epoch read: an
+    # observation on an unlocked window's first epoch has no phase and carries the flag
+    from pyrx.observables import _Segment
+
+    lock = np.ones(30000)
+    lock[6000:7000] = 0.1
+    track, _ = _still_channel(SFS, phase_lock=lock)
+    seg = _Segment(track, code_starts(track), 1)
+    before = seg.at(5.9995)
+    seg.observed(before)
+    assert (before.k, before.locked) == (5999, True)
+    at = seg.at(6.0005)
+    assert (at.k, at.locked, at.slip) == (6000, False, True)
+
+
+def test_a_week_one_off_is_outvoted_like_any_other():
+    tracks, lnavs = _contradicting([0, 3, 7, 12], [142, 143, 142, 142])
+    run = prepare(tracks, lnavs)
+    assert _prns(run) == [1, 3, 4] and run.origin_week == 2190
