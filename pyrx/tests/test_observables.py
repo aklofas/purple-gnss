@@ -17,6 +17,7 @@ from pyrx.observables import (
     LLI_SLIP,
     NEAR_WRAP,
     PILOT_AGREEMENT,
+    SECONDARY_TIME,
     _near_wrap,
     code_starts,
     make_joint_observables,
@@ -1475,3 +1476,22 @@ def test_the_helpers_are_importable_from_observables():
         assert own <= set(names), sorted(own - set(names))
     # the builders' own constants stay
     assert (observables.T_LOCK, observables.PILOT_AGREEMENT) == (2.0, 1e-6)
+
+
+def test_every_signal_declares_its_time_source():
+    declared = {name: spec.time_source for name, spec in SIGNALS.items()}
+    assert declared == {"L1CA": "data", "L5": "l1", "E5A": "secondary", "E1": "secondary"}
+    # the declaration cannot drift from the code lengths: a pilot takes its time from its
+    # secondary code exactly when that code is long enough to name it
+    for spec in SIGNALS.values():
+        for prn in spec.prns if spec.pilot else ():
+            long_enough = len(spec.secondary(prn)) * CA_PERIOD >= SECONDARY_TIME
+            assert long_enough == (spec.time_source == "secondary"), (spec.name, prn)
+
+
+@pytest.mark.parametrize("source", ["data", "almanac"])
+def test_a_pilot_with_an_unknown_time_source_is_refused(monkeypatch, source):
+    track, ln = _still_channel(SFS)
+    monkeypatch.setitem(SIGNALS, "L5", dataclasses.replace(SIGNALS["L5"], time_source=source))
+    with pytest.raises(ValueError, match=f"L5.*{source}"):
+        make_joint_observables([track], [ln], [_still_pilot()])

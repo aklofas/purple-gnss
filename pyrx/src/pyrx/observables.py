@@ -116,7 +116,7 @@ from pyrx.codes import CA_PERIOD
 from pyrx.gpstime import C_LIGHT, WEEK_S, full_week
 from pyrx.navdecode import LnavResult
 from pyrx.observations import Epoch, Observation, Observations
-from pyrx.signalspec import SIGNALS
+from pyrx.signalspec import SIGNALS, SignalSpec
 from pyrx.tracking import PLI_LOCKED, TrackResult
 
 T_LOCK = 2.0  # s into a channel over which its observations carry the slip flag
@@ -325,6 +325,43 @@ def _check_pilots(pilots: list[TrackResult], pilot_signals: tuple[str, ...]) -> 
         if tr.signal not in pilot_signals or not SIGNALS[tr.signal].pilot:
             wanted = " or ".join(pilot_signals)
             raise ValueError(f"PRN {tr.prn}: {tr.signal} is not an {wanted} pilot track")
+        source = SIGNALS[tr.signal].time_source
+        if source not in ("l1", "secondary"):
+            raise ValueError(f"{tr.signal}: no rule gives a pilot its time from {source!r}")
+
+
+@dataclass
+class _Pilot:
+    """A pilot segment prepared for the joint builder."""
+
+    track: TrackResult
+    starts: np.ndarray  # its code starts
+    time0: float  # the transmit time of its epoch 0
+    spec: SignalSpec
+    own_time: bool  # that time is from its own secondary code, not from an L1 C/A channel
+    coasting: np.ndarray | None  # the per-epoch marks its slip flag reads
+    near_wrap: np.ndarray
+    segment: _Segment
+
+
+def _prepared(tr: TrackResult, run: Run) -> _Pilot | None:
+    """A pilot segment with its time, by the source its signal declares; None for a segment
+    without a secondary sync or without a time."""
+    if tr.sec_sync is None:
+        return None
+    spec = SIGNALS[tr.signal]
+    starts = code_starts(tr)
+    own_time = spec.time_source == "secondary"
+    if own_time:
+        period = len(spec.secondary(tr.prn)) * CA_PERIOD
+        time0 = _secondary_time0(tr, starts, run.rx0, period)
+    else:
+        l1 = [(tc, tt) for l1_tr, _, tc, tt in run.chans if l1_tr.prn == tr.prn]
+        time0 = _pilot_time0(starts, l1)
+    if time0 is None:
+        return None
+    segment = _Segment(tr, starts, tr.sec_sync + 1)
+    return _Pilot(tr, starts, time0, spec, own_time, _coasting(tr), _near_wrap(tr), segment)
 
 
 def joint_observables(
@@ -340,26 +377,8 @@ def joint_observables(
         return []
     if epochs[0].week is None:
         raise ValueError("week unknown: no ephemeris decoded and none given")
-    chans, rx0, weeks_on = run.chans, run.rx0, run.weeks_on
-    # (segment, its code starts, transmit time of its epoch 0, its description, whether it
-    # took that time from its own secondary code)
-    timed = []
-    for tr in pilots:
-        if tr.sec_sync is None:
-            continue
-        spec = SIGNALS[tr.signal]
-        starts = code_starts(tr)
-        period = len(spec.secondary(tr.prn)) * CA_PERIOD
-        if period >= SECONDARY_TIME:
-            time0 = _secondary_time0(tr, starts, rx0, period)
-        else:
-            l1 = [(tc, tt) for l1_tr, _, tc, tt in chans if l1_tr.prn == tr.prn]
-            time0 = _pilot_time0(starts, l1)
-        if time0 is not None:
-            timed.append((tr, starts, time0, spec, period >= SECONDARY_TIME))
-    coasting = [_coasting(tr) for tr, *_ in timed]
-    near_wrap = [_near_wrap(tr) for tr, *_ in timed]
-    segments = [_Segment(tr, tc, tr.sec_sync + 1) for tr, tc, *_ in timed]
+    rx0, weeks_on = run.rx0, run.weeks_on
+    timed = [p for p in (_prepared(tr, run) for tr in pilots) if p is not None]
     signals = ("G1C", *(SIGNALS[name].rinex for name in pilot_signals))
     column = {name: 1 + j for j, name in enumerate(pilot_signals)}
     out = []
@@ -367,22 +386,20 @@ def joint_observables(
         t_rx = e.tow + weeks_on * WEEK_S
         t = t_rx - rx0
         rows = {f"G{o.prn:02d}": [o] + [None] * len(pilot_signals) for o in e.obs}
-        sampled = [(c, segments[c].at(t)) for c in range(len(timed))]
-        sampled = [(c, at, timed[c][2] + (at.k + at.f) * CA_PERIOD) for c, at in sampled if at]
+        sampled = [(p, p.segment.at(t)) for p in timed]
+        sampled = [(p, at, p.time0 + (at.k + at.f) * CA_PERIOD) for p, at in sampled if at]
         # the transmit times that the self-timed pilots of each satellite name at this instant
         own: dict[str, list[float]] = {}
-        for c, _, t_tx in sampled:
-            tr, _, _, spec, self_timed = timed[c]
-            if self_timed:
-                own.setdefault(f"{spec.rinex[0]}{tr.prn:02d}", []).append(t_tx)
-        for c, at, t_tx in sampled:
-            tr, _, _, spec, self_timed = timed[c]
-            seg = segments[c]
+        for p, _, t_tx in sampled:
+            if p.own_time:
+                own.setdefault(f"{p.spec.rinex[0]}{p.track.prn:02d}", []).append(t_tx)
+        for p, at, t_tx in sampled:
+            tr, spec, seg = p.track, p.spec, p.segment
             sat = f"{spec.rinex[0]}{tr.prn:02d}"
-            if self_timed and max(own[sat]) - min(own[sat]) > PILOT_AGREEMENT:
+            if p.own_time and max(own[sat]) - min(own[sat]) > PILOT_AGREEMENT:
                 continue  # nothing says which of them is wrong
             k = at.k
-            slip = at.slip or seg.since_phase(coasting[c], k) or seg.since_phase(near_wrap[c], k)
+            slip = at.slip or seg.since_phase(p.coasting, k) or seg.since_phase(p.near_wrap, k)
             lli = LLI_SLIP if slip else 0
             half = 0.5 if tr.sec_polarity < 0 else 0.0
             phase = -(at.adr + half) + spec.phase_align if at.locked else np.nan

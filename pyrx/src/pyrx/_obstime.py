@@ -18,8 +18,9 @@ TRAVEL_TIME_NOMINAL = 0.068  # s, light time to the nearest satellite, sets the 
 # paths through a front end differed by 0.1 microsecond on the two front ends measured, and
 # a pilot locked on something else lands anywhere in the millisecond
 ANCHOR_TOLERANCE = 1e-6
-# s: a pilot whose secondary code is at least this long takes its time from it. The travel
-# times of the satellites in view span some 30 ms, and the receiver clock is right within 20
+# s: a pilot that takes its time from its secondary code (`SignalSpec.time_source`) needs one
+# at least this long. The travel times of the satellites in view span some 30 ms, and the
+# receiver clock is right within 20
 SECONDARY_TIME = 0.100
 # s of the receiver clock: the lower end of the code length in which such a pilot's travel
 # time is taken. The clock is the latest GPS transmit time at sample 0 plus
