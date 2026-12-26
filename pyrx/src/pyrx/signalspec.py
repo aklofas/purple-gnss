@@ -16,7 +16,7 @@ with the opposite sign, one symbol per code period.
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -53,6 +53,10 @@ class SignalSpec:
     code_length: int  # chips of one period of the primary code
     prns: range
     code: Callable[[int], np.ndarray]  # the tracked component's primary code of a PRN
+    # where the signal's transmit time comes from: "data" (its own navigation message), "l1"
+    # (the same satellite's L1 C/A channel) or "secondary" (its own secondary code and the
+    # receiver clock)
+    time_source: str = field(kw_only=True)
     # the tracked component's secondary code of a PRN, one entry per 1 ms epoch; None for a
     # data signal
     secondary: Callable[[int], np.ndarray] | None = None
@@ -142,18 +146,21 @@ def _no_secondary(prn: int) -> np.ndarray:
     return _NO_SECONDARY
 
 
-L1CA = SignalSpec("L1CA", "G1C", FREQUENCY["G1"], CA_CHIP_RATE, CA_LENGTH, range(1, 33), gps_ca)
+L1CA = SignalSpec(
+    "L1CA", "G1C", FREQUENCY["G1"], CA_CHIP_RATE, CA_LENGTH, range(1, 33), gps_ca,
+    time_source="data",
+)  # fmt: skip
 # IS-GPS-705 3.3.1.5: the Q5 carrier lags the I5 carrier by 90 degrees
 L5 = SignalSpec(
     "L5", "G5Q", FREQUENCY["G5"], L5_CHIP_RATE, L5_LENGTH, range(1, 33), gps_l5q,
     secondary=_nh20, data_code=gps_l5i, data_secondary=_nh10, symbol_epochs=10, data_axis=1j,
-    phase_align=-0.25,
+    phase_align=-0.25, time_source="l1",
 )  # fmt: skip
 # Galileo OS SIS ICD 2.3.1.2, Eq. 3: the E5a signal is e_E5a-I + j e_E5a-Q on its carrier
 E5A = SignalSpec(
     "E5A", "E5Q", FREQUENCY["E5"], L5_CHIP_RATE, L5_LENGTH, range(1, 37), gal_e5aq,
     secondary=gal_cs100, data_code=gal_e5ai, data_secondary=_cs20, symbol_epochs=20, data_axis=-1j,
-    phase_align=-0.25,
+    phase_align=-0.25, time_source="secondary",
 )  # fmt: skip
 # Galileo OS SIS ICD issue 2.2, 2.3.3, Eq. 12: on its carrier the BOC(1,1) part of the E1 signal,
 # the part tracked here, is proportional to e_E1-B - e_E1-C, and the BOC(6,1) part, left out, to
@@ -162,5 +169,6 @@ E1 = SignalSpec(
     "E1", "E1C", FREQUENCY["E1"], E1_CHIP_RATE, E1_LENGTH, range(1, 37), gal_e1c,
     secondary=_cs25, data_code=gal_e1b, data_secondary=_no_secondary, symbol_epochs=4,
     data_axis=-1 + 0j, phase_align=0.5, subcarrier=(1, -1), side_taps=(0.5, -0.5), dll_slope=9.0,
+    time_source="secondary",
 )  # fmt: skip
 SIGNALS = {s.name: s for s in (L1CA, L5, E5A, E1)}
