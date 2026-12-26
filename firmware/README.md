@@ -16,8 +16,9 @@ run on the two boards: the identity, playback and damaged-frame programs on the 
 mover, and the service program on the rows of [Measured times](#measured-times), where ten
 slots returned the model's dumps for ten minutes with every commit shown in time. The
 loops have run on a host and, compiled for the processor, in an emulator
-([The tracking loops' core](#the-tracking-loops-core)); the service program built with
-them has not run on the boards.
+([The tracking loops' core](#the-tracking-loops-core)), and the service program built with
+them has run on the boards, where no word of a loop differed from its stream of record's
+([With the tracking loops](#with-the-tracking-loops)).
 
 ```
 firmware/
@@ -119,7 +120,9 @@ differently from the model; none does.
 The replay program also counts the instructions of an update, with the emulator's timer
 under `-icount`: over all the streams of record 605 a dump on GPS L1 C/A, 853 on GPS L5
 and 858 on Galileo E5a, where the stand-in the service rows ran with takes 85. These are
-instructions, not time: the processor's time for an update has not been measured. Of a
+instructions, not time. On the board's processor at 520 MHz an update took 2.53 us on
+average and 12.2 us at longest, over ten slots of which four ran GPS L1 C/A, three GPS L5
+and three Galileo E5a ([With the tracking loops](#with-the-tracking-loops)). Of a
 synced pilot's 853, 168 are the remainders of the 64-bit epoch count by the code lengths,
 and 160 to 190 on every signal are the conversions between 64-bit integers and doubles,
 which the processor's floating-point unit does not do.
@@ -473,6 +476,83 @@ lanes, row D with each mover:
   checked every
   millisecond, or at once when a slot has 4 commits not yet covered: no check found a
   count.
+
+### With the tracking loops
+
+The service rows again with the loops' core in the tree: first with the stand-in, then
+built with `LOOPS=1`, a loop of the core on every slot in the stand-in's place, on its
+excerpt of a stream of record (four slots GPS L1 C/A, three GPS L5, three Galileo E5a).
+Both tables have the configuration of the rows above: the ten-channel image with its
+fabric clock at 38.3 MHz, `CLOCK=pll` (the core at 520 MHz with both caches on, the timer
+at 260 MHz), under the kernel, four lanes, SCK at 25 MHz with read data sampled half a
+clock late, the data pins at their slowest, ten slots, 60 s a row and 600 for row G.
+
+With the stand-in:
+
+| Row | Mover    | Period, samples | Beside the dumps              | Verdict       | Dumps     | Latency, us: median, 99 %, longest | Link's share | Stand-in's share |
+| --- | -------- | --------------- | ----------------------------- | ------------- | --------- | ---------------------------------- | ------------ | ---------------- |
+| Z   | blocking | 150,000         |                               | holds         | 153,378   | 27, 78, 1,027                      | 9.5 %        | 0.17 %           |
+| D   | DMA      | 37,500          | measurement sets              | holds         | 613,412   | 31, 121, 395                       | 25.3 %       | 0.68 %           |
+| D   | blocking | 37,500          | measurement sets              | holds         | 613,315   | 27, 86, 447                        | 32.3 %       | 0.69 %           |
+| D0  | DMA      | 37,500          | sets, no stand-in             | holds         | 613,304   | 31, 129, 398                       | 24.7 %       |                  |
+| E   | DMA      | 37,500          | sets and bulk writes          | holds         | 613,557   | 31, 223, 378                       | 27.4 %       | 0.68 %           |
+| F1  | DMA      | 30,000          | measurement sets              | holds         | 766,744   | 31, 121, 371                       | 30.5 %       | 0.85 %           |
+| F2  | DMA      | 25,000          | measurement sets              | holds         | 920,439   | 31, 156, 348                       | 35.6 %       | 1.02 %           |
+| F3  | DMA      | 20,000          | measurement sets              | holds         | 1,150,191 | 59, 156, 246                       | 42.5 %       | 1.27 %           |
+| F4  | DMA      | 16,000          | measurement sets              | holds         | 1,438,000 | 62, 203, 285                       | 49.8 %       | 1.60 %           |
+| F5  | DMA      | 13,000          | measurement sets              | holds         | 1,769,832 | 62, 180, 253                       | 57.6 %       | 1.96 %           |
+| F6  | DMA      | 11,000          | measurement sets              | does not hold | 2,091,714 | 86, 226, 395                       | 61.4 %       | 2.32 %           |
+| G   | DMA      | 37,500          | measurement sets, ten minutes | holds         | 6,134,721 | 31, 133, 415                       | 25.2 %       | 0.68 %           |
+
+With the loops (`LOOPS=1`, no stand-in):
+
+| Row | Mover    | Period, samples | Beside the dumps              | Verdict       | Dumps     | Latency, us: median, 99 %, longest | Link's share | Loops' share | Update, us: mean, longest | Updates compared | Differed |
+| --- | -------- | --------------- | ----------------------------- | ------------- | --------- | ---------------------------------- | ------------ | ------------ | ------------------------- | ---------------- | -------- |
+| D   | DMA      | 37,500          | measurement sets              | holds         | 613,597   | 35, 129, 399                       | 27.5 %       | 2.59 %       | 2.53, 11.9                | 613,597          | 0        |
+| D   | blocking | 37,500          | measurement sets              | holds         | 613,445   | 27, 117, 418                       | 34.7 %       | 2.59 %       | 2.53, 11.8                | 613,445          | 0        |
+| E   | DMA      | 37,500          | sets and bulk writes          | holds         | 613,414   | 35, 234, 379                       | 29.7 %       | 2.59 %       | 2.53, 11.8                | 613,414          | 0        |
+| F1  | DMA      | 30,000          | measurement sets              | holds         | 766,711   | 35, 168, 368                       | 33.3 %       | 3.24 %       | 2.53, 11.9                | 766,711          | 0        |
+| F2  | DMA      | 25,000          | measurement sets              | holds         | 920,163   | 35, 183, 308                       | 38.8 %       | 3.89 %       | 2.54, 12.2                | 920,163          | 0        |
+| F3  | DMA      | 20,000          | measurement sets              | holds         | 1,149,987 | 66, 195, 250                       | 46.3 %       | 4.86 %       | 2.53, 11.9                | 1,149,987        | 0        |
+| F4  | DMA      | 16,000          | measurement sets              | holds         | 1,437,743 | 66, 172, 234                       | 54.4 %       | 6.07 %       | 2.53, 11.9                | 1,437,743        | 0        |
+| F5  | DMA      | 13,000          | measurement sets              | holds         | 1,769,527 | 90, 195, 288                       | 61.9 %       | 7.47 %       | 2.53, 11.9                | 1,769,527        | 0        |
+| F6  | DMA      | 11,000          | measurement sets              | does not hold | 2,094,356 | 141, 250, 621                      | 64.6 %       | 8.79 %       | 2.52, 11.9                | 1,948,858        | 0        |
+| G   | DMA      | 37,500          | measurement sets, ten minutes | holds         | 6,132,762 | 35, 133, 410                       | 27.4 %       | 2.59 %       | 2.53, 12.2                | 6,132,762        | 0        |
+
+The link's share has the loops' or the stand-in's time in it. The loops' share is the part
+of a second spent in `loop_update`, the run's mean, and an update's time is that call's
+alone, between two reads of the timer: an interrupt that falls inside it is counted. The
+updates compared are those whose step words were checked against the excerpt's.
+
+- **No word differed on the processor.** No row printed a `W` line: 15,966,207 updates
+  were compared with their excerpts' words, 6,132,762 of them in the ten minutes of row G,
+  and each gave the words of the stream of record. An excerpt is 6,900 dumps, so at the
+  default period a slot's loop was set up anew eight times a minute, 880 times over the
+  ten slots in row G, and gave the stream's words from its first dump each time.
+- **Every row that holds with the stand-in holds with the loops.** Ten loops at a dump a
+  millisecond each leave row D with 27.5 % of the processor in the link's task where the
+  stand-in leaves 25.3 % (34.7 % against 32.3 % with the blocking mover), and the service
+  holds down to the same period of 13,000 samples, at 61.9 % against 57.6 %. At 11,000
+  samples it holds with neither. With the loops every slot was marked in the first second
+  and 50 dumps were lost, each counted and given to its loop as lost, after which a slot's
+  comparison rests, and the late commits were told to the loops; no dump was wrong without
+  a mark, and of the 1,948,858 updates
+  compared none differed.
+- **The loops' time.** At the default period, 10,227 updates a second over the ten slots,
+  the loops take 2.59 % of the processor, 2.53 us an update, where the stand-in takes
+  0.68 %, 0.67 us a dump. The share goes with the update rate, 7.47 % at row F5's 29,492
+  updates a second, and the mean update is 2.52 to 2.54 us in every row. The longest update
+  of a row took 11.8 to 12.2 us. The time by signal was not measured: a row's figures are
+  one total over its ten slots.
+- **The latency** from a dump's evidence to the end of its commit has a median of 35 us
+  with the loops against 31 us (one bin of the histogram) with the DMA mover at the
+  default period, and of 90 us against 62 us at 13,000 samples.
+- **The Galileo E5a pilot.** `playback_l5` built with `PILOT=e5a`, a GPS L1 C/A channel on
+  one sample input and a Galileo E5a pilot channel on the other, on the first and the last
+  slot and with the two swapped, returned the model's sums in five passes of five at each
+  of 16 settings: one lane and four at 4.27, 16 and 21.3 MHz and at 32 MHz sampled half a
+  clock late, on the boot clock with the blocking mover, and one lane and four at 25 MHz
+  on the PLL, sampled on time and half a clock late, with each mover.
 
 ## Third-party sources
 

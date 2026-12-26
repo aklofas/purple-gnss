@@ -359,10 +359,10 @@ simulation.
 
 What has run on a board with this map and frame: the L1 C/A steps, on a one-channel build
 and on the first and last channel of a ten-channel build, and the two bands at once with a
-GPS L5 signal of the recording on input 1; every dump's sums were the model's. A Galileo
-E5a signal has not: it ran on a board only with the builds before the checked frame, and
-in simulation it runs on the core's register bus (the case named above), not through the
-SPI slave. The record, with the rates, lanes and builds, is in
+GPS L5 signal of the recording on input 1 and with a Galileo E5a signal in its place; every
+dump's sums were the model's. In simulation the E5a signal runs on the core's register bus
+(the case named above), not through the SPI slave. The record, with the rates, lanes and
+builds, is in
 [Master timing and settings](../../README.md#master-timing-and-settings). The dump
 interrupt and the event input have run with the firmware's service program, ten channels
 on the pins' samples served for ten minutes with every dump the model's

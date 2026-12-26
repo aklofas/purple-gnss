@@ -862,7 +862,7 @@ on four lanes at those rates and on one lane at 21.3 MHz. With an L1 C/A channel
 pilot channel on the other in one playback, on the first and last slot of that build and
 with the two swapped, both
 returned the model's sums from the L1 and the GPS L5 samples on four lanes at the four rates
-and on one lane at 4.27 and 21.3 MHz (the Galileo E5a signal was not run). Both link counter
+and on one lane at 4.27 and 21.3 MHz. Both link counter
 words stayed zero and no read failed its check. Frames a healthy master never sends were
 counted as the register table says and wrote nothing, on one lane and on four at 4.27 and
 21.3 MHz: a wrong check byte on a write and on a read and a write in the frame format before
@@ -876,7 +876,11 @@ The programs of the [firmware tree](../firmware/README.md) ran the identity, pla
 damaged-frame rows again on the one-channel and the ten-channel build, with the processor's
 own loop moving the bytes and with a DMA channel, and the playback rows at 25 MHz from the
 microcontroller's PLL as well: one lane and four, sampled on time and half a clock late,
-both movers, with the L1 recording and with the two bands, 16 rows of 16. With the data
+both movers, with the L1 recording and with the two bands, 16 rows of 16. With a Galileo
+E5a pilot of the recording in the GPS L5 pilot's place, the two-band playback returned the
+model's sums on the ten-channel build on one lane and on four: at 4.27, 16 and 21.3 MHz
+and at 32 MHz sampled half a clock late with the processor's own loop moving the bytes,
+and at 25 MHz, sampled on time and half a clock late, with both movers. With the data
 pins at their slowest setting the L1 playback passed on one lane and four at 21.3 MHz and
 at 25 MHz and on four lanes at 16 MHz, and failed every pass on four lanes at 32 MHz
 sampled late. The dump service on ten channels, with its times, is in the firmware's
@@ -1190,6 +1194,11 @@ these are requirements, not properties of the core:
   was the model's and every commit was shown to be in time. The same service held at a
   period of 13,000 samples, a third of that one, and not at 11,000. At the processor's
   64 MHz boot clock one dump's service took about 0.3 ms, and ten channels were not served.
+  With a loop of the firmware's core on each of the ten slots of that service, run on
+  recorded sums (four GPS L1 C/A, three GPS L5 and three Galileo E5a loops;
+  [with the tracking loops](../firmware/README.md#with-the-tracking-loops)), an update took
+  2.5 us on average and 12 us at longest, the ten loops 2.6 % of the processor at a dump a
+  millisecond each, and the service held as without them, down to the same period.
 - **A commit shown to be in time.** A firmware that must know whether a commit took effect
   at the next dump needs an instant before which the dump had not landed, in its own
   clock: a read of `DUMP_PENDING` that began with the channel's bit clear, or the rise of
