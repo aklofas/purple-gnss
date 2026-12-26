@@ -1270,6 +1270,10 @@ the day's mean position at USUD within 5 m of the station's published coordinate
 
 ## Observables
 
+The rules of this section, of the decode and of the flags are stated once more, in the
+order they apply and beside their form for a receiver that runs, in
+[From a dump to an observation](../docs/receiver-rules.md).
+
 Every L1 C/A tracking epoch integrates one code period, so once a subframe has tagged one
 epoch with its GPS time, the code start of epoch k was transmitted at
 `tow + (k - epoch) * 1 ms` for every epoch of the channel. The receiver clock is
