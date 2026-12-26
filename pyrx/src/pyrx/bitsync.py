@@ -61,6 +61,15 @@ class BitStream:
     inverted: bool | None = None
 
 
+def window_clear(counts: np.ndarray) -> bool:
+    """Whether one phase stands out in a window's sign changes, counted per epoch phase:
+    its count is at least `MIN_EDGES` and at least `MIN_EDGE_CONTRAST` times the mean count
+    of the other phases."""
+    peak = counts.max()
+    others = (counts.sum() - peak) / (EPOCHS_PER_BIT - 1)
+    return bool(peak >= MIN_EDGES and peak >= MIN_EDGE_CONTRAST * others)
+
+
 def bit_sync(prompt_i: np.ndarray, start_epoch: int) -> BitStream | None:
     """Bits from per-epoch prompt I starting at epoch `start_epoch`.
 
@@ -79,9 +88,7 @@ def bit_sync(prompt_i: np.ndarray, start_epoch: int) -> BitStream | None:
     n_win = max(1, len(p) // SYNC_WINDOW)  # the last window takes the remainder
     counts = np.zeros((n_win, EPOCHS_PER_BIT), dtype=int)
     np.add.at(counts, (np.minimum(edges // SYNC_WINDOW, n_win - 1), edges % EPOCHS_PER_BIT), 1)
-    peak = counts.max(axis=1)
-    others = (counts.sum(axis=1) - peak) / (EPOCHS_PER_BIT - 1)
-    clear = (peak >= MIN_EDGES) & (peak >= MIN_EDGE_CONTRAST * others)
+    clear = np.array([window_clear(window) for window in counts])
     if not clear.any():
         return None
     phase = int(counts[clear].sum(axis=0).argmax())
@@ -100,6 +107,42 @@ def bit_sync(prompt_i: np.ndarray, start_epoch: int) -> BitStream | None:
 
 def _preamble_at(b: np.ndarray, p: int) -> bool:
     return bool(np.array_equal(b[p : p + len(PREAMBLE)], PREAMBLE))
+
+
+def header_pair(b: np.ndarray, p: int) -> tuple[int, int, int, int] | None:
+    """A subframe start at bit `p` of `b`, verified in the polarity of `b`, as (D29*, D30*,
+    TOW count, subframe ID): the two bits before it, which the parity of its first word
+    chains from (zeros where `b` does not hold them), and what its HOW says. None unless
+    the preamble stands there and one subframe later, the TLM and HOW words of both pass
+    parity, the ID is valid and the second TOW count is the first plus one, and where `b`
+    does not hold the second TLM and HOW in full."""
+    q = p + SUBFRAME_BITS
+    if p < 0 or q + 2 * WORD_BITS > len(b):
+        return None
+    if not (_preamble_at(b, p) and _preamble_at(b, q)):
+        return None
+    d29, d30 = (int(b[p - 2]), int(b[p - 1])) if p >= 2 else (0, 0)
+    how = decode_how(b[p : p + 30], b[p + 30 : p + 60], d29, d30)
+    how_next = decode_how(b[q : q + 30], b[q + 30 : q + 60], int(b[q - 2]), int(b[q - 1]))
+    if how is None or how_next is None:
+        return None
+    if not 1 <= how[1] <= 5 or how_next[0] != (how[0] + 1) % TOW_COUNTS:
+        return None
+    return d29, d30, how[0], how[1]
+
+
+def decode_block(b, p: int, d29: int, d30: int, prn: int, count: int) -> Subframe | None:
+    """The subframe in the 300 bits of `b` from bit `p`, whose first word's parity chains
+    from `d29` and `d30`; None when `decode_subframe` refuses the block, when its TOW count
+    is not `count`, the one its place in the sequence requires, and where `b` does not hold
+    the block in full."""
+    if p < 0 or p + SUBFRAME_BITS > len(b):
+        return None
+    sf = decode_subframe(b[p : p + SUBFRAME_BITS], d29, d30, prn)
+    # parity is a weak code: a block can pass it with a changed count
+    if sf is None or sf.tow_s != (count * SUBFRAME_S - SUBFRAME_S) % WEEK_S:
+        return None
+    return sf
 
 
 def frame_sync(stream: BitStream, prn: int = 0) -> list[Subframe]:
@@ -122,17 +165,11 @@ def frame_sync(stream: BitStream, prn: int = 0) -> list[Subframe]:
     # the candidate's second subframe must hold its TLM and HOW words in full
     for p in range(n - SUBFRAME_BITS - 2 * WORD_BITS + 1):
         for invert, b in enumerate(polarities):
-            if not (_preamble_at(b, p) and _preamble_at(b, p + SUBFRAME_BITS)):
+            pair = header_pair(b, p)
+            if pair is None:
                 continue
-            d29, d30 = (int(b[p - 2]), int(b[p - 1])) if p >= 2 else (0, 0)
-            how = decode_how(b[p : p + 30], b[p + 30 : p + 60], d29, d30)
-            q = p + SUBFRAME_BITS
-            how_next = decode_how(b[q : q + 30], b[q + 30 : q + 60], int(b[q - 2]), int(b[q - 1]))
-            if how is None or how_next is None:
-                continue
-            if not 1 <= how[1] <= 5 or how_next[0] != (how[0] + 1) % TOW_COUNTS:
-                continue
-            subframes = _decode_from(b, p, d29, d30, stream.epoch, prn, how[0])
+            d29, d30, count, _ = pair
+            subframes = _decode_from(b, p, d29, d30, stream.epoch, prn, count)
             if not subframes:
                 continue
             stream.inverted = bool(invert)
@@ -143,9 +180,8 @@ def frame_sync(stream: BitStream, prn: int = 0) -> list[Subframe]:
 def _decode_from(b, p, d29, d30, epoch, prn, count) -> list[Subframe]:
     out = []
     while p + SUBFRAME_BITS <= len(b):
-        sf = decode_subframe(b[p : p + SUBFRAME_BITS], d29, d30, prn)
-        # parity is a weak code: a block can pass it with a changed count
-        if sf is not None and sf.tow_s == (count * SUBFRAME_S - SUBFRAME_S) % WEEK_S:
+        sf = decode_block(b, p, d29, d30, prn, count)
+        if sf is not None:
             out.append(replace(sf, epoch=int(epoch[p])))
         d29, d30 = int(b[p + SUBFRAME_BITS - 2]), int(b[p + SUBFRAME_BITS - 1])
         p += SUBFRAME_BITS

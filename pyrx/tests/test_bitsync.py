@@ -1,7 +1,17 @@
 import numpy as np
 import pytest
 
-from pyrx.bitsync import BitStream, bit_sync, frame_sync
+from pyrx.bitsync import (
+    MIN_EDGE_CONTRAST,
+    MIN_EDGES,
+    BitStream,
+    bit_sync,
+    decode_block,
+    frame_sync,
+    header_pair,
+    window_clear,
+)
+from pyrx.gpstime import WEEK_S
 from pyrx.lnav import PREAMBLE, encode_subframe
 from pyrx.synth import SF1, SF2, SF3
 
@@ -274,3 +284,81 @@ def test_bit_sync_finds_the_edges_among_zero_prompts():
     stream = bit_sync(p, start_epoch=1500)
     assert stream is not None and stream.phase == 7
     np.testing.assert_array_equal(stream.bits[:200], bits)
+
+
+def _counts(peak, others, at=7):
+    """One window's edge counts: `peak` at one phase and `others` (19 counts) at the rest."""
+    counts = np.insert(np.asarray(others, dtype=int), at, peak)
+    assert counts.shape == (20,)
+    return counts
+
+
+def test_a_window_is_clear_by_the_two_limits():
+    # the peak needs MIN_EDGES edges
+    assert window_clear(_counts(5, [0] * 19)) and not window_clear(_counts(4, [0] * 19))
+    # and MIN_EDGE_CONTRAST times the mean of the other nineteen: on the limit when nineteen
+    # times the peak is three times their sum, here 38 and then 57 edges beside it
+    for others, peak in (([2] * 19, 6), ([0, 4] * 9 + [2], 6), ([3] * 19, 9), ([5] * 3 + [3] * 14 + [0] * 2, 9)):
+        assert 19 * peak == 3 * sum(others)
+        assert window_clear(_counts(peak, others)) and not window_clear(_counts(peak - 1, others))
+        more = list(others)
+        more[-1] += 1  # one edge more beside the peak
+        assert not window_clear(_counts(peak, more))
+    assert window_clear(_counts(6, [2] * 19, at=0)) and window_clear(_counts(6, [2] * 19, at=19))
+    assert (MIN_EDGES, MIN_EDGE_CONTRAST) == (5, 3.0)
+
+
+def test_a_header_pair_verifies_in_one_polarity():
+    pair = _frame_bits(n_sf=2)
+    assert header_pair(pair, 0) == (0, 0, 5044, 1)
+    assert header_pair(pair ^ 1, 0) is None  # the caller tries the other polarity itself
+    # the second header must carry the next count
+    first = encode_subframe(1, 5044, SF1)
+    for count, verified in ((5045, True), (5046, False), (5044, False), (5043, False)):
+        b = np.concatenate([first, encode_subframe(2, count, SF2)])
+        assert (header_pair(b, 0) is not None) == verified, count
+    # the count wraps at the end of the week
+    last = WEEK_S // 6 - 1
+    b = np.concatenate([encode_subframe(3, last, SF3), encode_subframe(1, 0, SF1)])
+    assert header_pair(b, 0) == (0, 0, last, 3)
+    # the parity of the first word chains from the two bits before it, which stand for zeros
+    # where the stream does not hold them
+    assert header_pair(np.concatenate([[1], pair]), 1) == (0, 0, 5044, 1)
+    assert header_pair(np.concatenate([[0, 0, 0], pair]), 3) == (0, 0, 5044, 1)
+    assert header_pair(np.concatenate([[0, 1, 0], pair]), 3) is None
+    chained = np.concatenate([[1, 0], _frame_bits(n_sf=2, d29=1)])
+    assert header_pair(chained, 2) == (1, 0, 5044, 1)
+    # nothing verifies where the stream does not hold the second header in full
+    assert header_pair(pair[:359], 0) is None and header_pair(pair[:360], 0) is not None
+    assert header_pair(pair, 1) is None and header_pair(pair, -1) is None
+
+
+def test_a_header_pair_is_what_frame_sync_starts_from():
+    # the frame's first word is encoded for two zeros before it
+    noise = rng.integers(0, 2, 75).astype(np.uint8)
+    bits = np.concatenate([noise, [0, 0], _frame_bits()])
+    stream = BitStream(bits, np.arange(len(bits)) * 20, 0, 1.0)
+    sfs = frame_sync(stream, prn=4)
+    starts = [p for p in range(len(bits)) if header_pair(bits, p) is not None]
+    assert starts == [77, 377] and sfs[0].epoch == 77 * 20
+    assert header_pair(bits, 77) == (0, 0, 5044, 1) and header_pair(bits, 377)[2:] == (5045, 2)
+
+
+def test_a_block_with_another_count_is_dropped():
+    b = _frame_bits()
+    sf = decode_block(b, 0, 0, 0, 4, 5044)
+    assert (sf.prn, sf.sf_id, sf.tow_s, sf.epoch) == (4, 1, 5044 * 6 - 6, -1)
+    np.testing.assert_array_equal(sf.bits, b[:300])
+    # parity is a weak code: a block is taken only with the count its place requires
+    assert decode_block(b, 0, 0, 0, 4, 5045) is None and decode_block(b, 0, 0, 0, 4, 5043) is None
+    assert decode_block(b, 300, 0, 0, 4, 5045).sf_id == 2
+    assert decode_block(b, 300, 0, 0, 4, 5044) is None
+    # a block that fails parity is none either, and a block the stream does not hold in full
+    bad = b.copy()
+    bad[100] ^= 1
+    assert decode_block(bad, 0, 0, 0, 4, 5044) is None
+    assert decode_block(b, 601, 0, 0, 4, 5046) is None and decode_block(b[:899], 600, 0, 0, 4, 5046) is None
+    # the count 0 is the subframe that ends the week
+    week_end = encode_subframe(3, 0, SF3)
+    assert decode_block(week_end, 0, 0, 0, 4, 0).tow_s == WEEK_S - 6
+    assert decode_block(week_end, 0, 0, 0, 4, 1) is None
