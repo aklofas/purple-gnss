@@ -331,6 +331,12 @@ def test_a_late_commit_is_one_event_and_changes_no_arithmetic(make):
     ended.update(dumps[0], GAP_LIMIT + 1)
     ended.late_commit()
     assert ended.update(dumps[1]).events == 0
+    # a commit late before the gap that ends the track is told with that gap
+    ending = make()
+    ending.update(dumps[0])
+    ending.late_commit()
+    last = ending.update(dumps[1], GAP_LIMIT + 1)
+    assert (last.ended, last.events) == (ENDED_GAP, EV_LATE | EV_GAP)
 
 
 @LOOPS

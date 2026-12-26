@@ -221,6 +221,26 @@ def a_window_at_the_lock_limit_is_locked():
     return header(), sums, None, shows
 
 
+# prompts in phase and across by turns have a lock value of 0 in a window of a thousand
+# and of 1 / 995 in one of 995: bad on phase. Eleven dumps lost before record 994 put it
+# at epoch 1006, where the first window closes on its 995 prompts: it is still the
+# pull-in's, which the phase rule leaves out, and the track ends on the two windows after
+@case
+def the_pull_in_s_window_closed_late_by_a_gap_is_not_bad_on_phase():
+    sums = prompts(3000)
+    sums[1::2, 2:4] = (0, 1000)
+    lost = np.zeros(len(sums), dtype=np.uint32)
+    lost[994] = 11
+
+    def shows(got):
+        closes = np.flatnonzero(got["events"] & EV_WINDOW)
+        assert closes.tolist() == [994, 1988, 2988] and got["epoch"][closes].tolist() == [1006, 2000, 3000]
+        assert got["phase_lock"][closes].tolist() == [1 / 995, 0.0, 0.0]
+        assert got["ended"][closes].tolist() == [0, 0, ENDED_LOCK]
+
+    return header(), sums, lost, shows
+
+
 # a window whose only power is one prompt: the estimate goes halfway to its floor of
 # 10 dB-Hz, and a prompt of 1 is power enough for a lock value; then nothing
 @case
@@ -334,6 +354,22 @@ def an_inverted_code_of_unit_prompts_has_its_polarity():
     def shows(got):
         at = np.flatnonzero(got["events"] & EV_SYNC)
         assert at.tolist() == [1499] and got["sync_polarity"][1499] == -1
+
+    return l5_header(), sums, None, shows
+
+
+# prompts of 3 with two chips of the twenty wrong: the code's mean correlation, 48 / 20,
+# against 0.8 of the mean size, 0.8 * (60 / 20), which in doubles is one step above it.
+# The search waits for the period after, where prompts of 1 with the same chips wrong,
+# 16 / 20 against 0.8 * (20 / 20), are taken
+@case
+def a_search_one_step_of_a_double_under_the_code_s_correlation_waits():
+    sums = coded(1700, size=3)
+    sums[[1483, 1491], 2] *= -1
+
+    def shows(got):
+        assert 48 / 20 < 0.8 * (60 / 20) and 16 / 20 == 0.8 * (20 / 20)
+        assert np.flatnonzero(got["events"] & EV_SYNC).tolist() == [1519]
 
     return l5_header(), sums, None, shows
 

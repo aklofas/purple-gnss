@@ -344,6 +344,15 @@ def test_the_host_build_equals_the_model_on_a_limit(name, build):
     assert _differs(build.replay(header, records), want) is None
 
 
+def test_a_late_commit_is_told_with_the_gap_that_ends_the_track(build):
+    header = _header()
+    sums = np.tile([0, 0, 1000, 0, 0, 0, 0, 0], (4, 1))
+    records = _told(sums, lost=[0, 0, GAP_LIMIT + 1, 0], late=[0, 0, 1, 0])
+    want = stream.replay(_model(header), records)
+    assert want["events"][2:].tolist() == [EV_LATE | EV_GAP, 0] and want["ended"][2:].tolist() == [ENDED_GAP] * 2
+    assert _differs(build.replay(header, records), want) is None
+
+
 def test_a_start_at_minus_zero_is_the_model_s(core):
     # the first update adds a zero to the Doppler: minus zero becomes zero, and the skipped
     # dump before it shows the start's
