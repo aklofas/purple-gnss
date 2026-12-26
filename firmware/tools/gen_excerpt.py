@@ -8,10 +8,11 @@ excerpt holds the start its loop is set up with and the high part of its code st
 once, and for every dump the eight sums as 16-bit integers and the step words the model's
 loop gave after it, the carrier's and the low word of the code's: 24 bytes a dump. Slot k of
 the program runs excerpt k modulo three. Run with PYRX_CAPTURES set: the streams are read
-from its loops/record.
+from its loops/record, and each must be the one the repository lists by its digest.
 """
 
 import argparse
+import hashlib
 import os
 from pathlib import Path
 
@@ -23,6 +24,16 @@ from fpgamodel import stream
 BUILD = paths.BUILD
 STREAMS = ("parked-L1CA-26", "parked-L5-26", "parked-E5A-02")
 SIGNALS = {"L1CA": "LOOP_L1CA", "L5": "LOOP_L5", "E5A": "LOOP_E5A"}
+DIGESTS = Path(__file__).resolve().parents[2] / "fpga" / "model" / "tests" / "streams_of_record.sha256"
+
+
+def of_record(path: Path) -> Path:
+    """The path of a stream of record, its bytes the ones the list of digests names for
+    it. ValueError for another file under its name: a reader takes any whole stream."""
+    listed = dict(reversed(line.split()) for line in DIGESTS.read_text().splitlines())
+    if hashlib.sha256(path.read_bytes()).hexdigest() != listed.get(path.name):
+        raise ValueError(f"{path}: not the stream of record that {DIGESTS.name} lists")
+    return path
 
 
 def dumps(k: int, records: np.ndarray, n: int) -> str:
@@ -86,7 +97,7 @@ def main(argv: list[str] | None = None) -> None:
     try:
         if args.dumps < 1:
             raise ValueError("an excerpt has at least one dump")
-        text = header(args.dumps, [stream.read(record / f"{name}.stream") for name in STREAMS])
+        text = header(args.dumps, [stream.read(of_record(record / f"{name}.stream")) for name in STREAMS])
     except ValueError as e:
         p.error(str(e))
     BUILD.mkdir(exist_ok=True)

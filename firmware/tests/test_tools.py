@@ -4,6 +4,7 @@ passes, and the ways a console must not pass."""
 import dataclasses
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -1108,6 +1109,23 @@ def test_the_excerpt_generator_refuses_an_excerpt_of_no_dump(tmp_path, monkeypat
     assert "at least one dump" in capsys.readouterr().err and not (tmp_path / "excerpt.h").exists()
     gen_excerpt.main(["1"])
     assert "#define EXCERPT_DUMPS 1u\n" in (tmp_path / "excerpt.h").read_text()
+
+
+def test_the_excerpt_generator_refuses_another_stream_under_a_stream_s_name(tmp_path, monkeypatch, capsys):
+    from conftest import RECORD, record_stream
+
+    # a whole stream, which a reader takes, where the list of digests names another
+    record = tmp_path / RECORD
+    record.mkdir(parents=True)
+    first, second, third = gen_excerpt.STREAMS
+    for name, source in ((first, first), (second, third), (third, third)):
+        shutil.copyfile(record_stream(source), record / f"{name}.stream")
+    monkeypatch.setenv("PYRX_CAPTURES", str(tmp_path))
+    monkeypatch.setattr(gen_excerpt, "BUILD", tmp_path)
+    with pytest.raises(SystemExit):
+        gen_excerpt.main(["1"])
+    assert f"{second}.stream: not the stream of record" in capsys.readouterr().err
+    assert not (tmp_path / "excerpt.h").exists()
 
 
 def test_the_excerpts_are_the_strongest_parked_streams():
