@@ -12,6 +12,8 @@ from pyrx.gpstime import C_LIGHT, WEEK_S, full_week
 from pyrx.lnav import PREAMBLE, Subframe
 from pyrx.navdecode import LnavResult, decode_lnav
 from pyrx.observables import (
+    AGREE_MIN,
+    AGREE_TIME,
     FADE_SLIP,
     FADE_SPAN,
     LLI_HALF_CYCLE,
@@ -20,6 +22,7 @@ from pyrx.observables import (
     PILOT_AGREEMENT,
     SECONDARY_TIME,
     _near_wrap,
+    agreement,
     code_starts,
     l1_observables,
     make_joint_observables,
@@ -117,15 +120,16 @@ def test_channels_either_side_of_the_week_rollover_share_one_clock():
 
 def test_subframe_1_on_either_side_of_the_rollover_dates_the_run_the_same():
     # channel 4 decodes its subframe 1 before the boundary (week number 142), channel 7
-    # 12 s later, after it (week number 143), 12 s into a channel whose bit 0 left at
-    # 604788: both place the run in week 2190 whichever channel comes first, and the
-    # epochs are identical in either order
+    # 12 s later, after it (week number 143), 14 s into a channel whose bit 0 left at
+    # 604786 as channel 4's did: both place the run in week 2190 whichever channel comes
+    # first, and the epochs are identical in either order
     fs = 2.5e6
-    a = _channel(4, 500, 800.0, fs=fs, tow0=100800 - 1)
-    # 12 s of lead: random bits to sync on, then the zeros the frame's parity continues from
+    # long enough for the header after channel 7's subframe 1, which ends 20 s in
+    a = _channel(4, 500, 800.0, fs=fs, tow0=100800 - 1, seconds=21.3)
+    # 14 s of lead: random bits to sync on, then the zeros the frame's parity continues from
     rng = np.random.default_rng(5)
-    lead = tuple(int(b) for b in np.concatenate([rng.integers(0, 2, 500), np.zeros(100)]))
-    b = _channel(7, 1700, -1200.0, fs=fs, tow0=100800 + 1, wn=143, lead=lead)
+    lead = tuple(int(b) for b in np.concatenate([rng.integers(0, 2, 600), np.zeros(100)]))
+    b = _channel(7, 1700, -1200.0, fs=fs, tow0=100800 + 1, seconds=21.3, wn=143, lead=lead)
     assert b[1].subframes[0].sf_id == 1 and b[1].subframes[0].tow_s == 0
     epochs = make_observables([a[0], b[0]], [a[1], b[1]])
     assert epochs == make_observables([b[0], a[0]], [b[1], a[1]])
@@ -135,11 +139,10 @@ def test_subframe_1_on_either_side_of_the_rollover_dates_the_run_the_same():
     rx0 = receiver_time0([a[0], b[0]], [a[1], b[1]])
     for e in epochs:
         assert [o.prn for o in e.obs] == [4, 7]
-        # PRN 7's bit 0 left 2 s after PRN 4's (604788 against 604786), on top of the
-        # sample-offset and Doppler-rate geometry of the in-week case
+        # the sample-offset and Doppler-rate geometry of the in-week case
         n = (e.tow - rx0) * fs
         expect = C_LIGHT * (
-            (n - 500) / fs * (1 + 800.0 / L1_FREQ) - (n - 1700) / fs * (1 - 1200.0 / L1_FREQ) - 2.0
+            (n - 500) / fs * (1 + 800.0 / L1_FREQ) - (n - 1700) / fs * (1 - 1200.0 / L1_FREQ)
         )
         assert e.obs[1].pseudorange - e.obs[0].pseudorange == pytest.approx(expect, abs=3.0)
 
@@ -1462,9 +1465,11 @@ def test_the_helpers_are_importable_from_observables():
     from pyrx import _obsquality, _obstime, observables
 
     time_names = [
-        "ANCHOR_TOLERANCE", "SECONDARY_TIME", "TRAVEL_TIME_MIN", "TRAVEL_TIME_NOMINAL",
-        "_pilot_time0", "_polarities", "_secondary_time0", "_time0", "_usable", "_weeks_on",
-        "code_starts", "pilot_transmit_times", "receiver_time0", "transmit_times",
+        "AGREE_MIN", "AGREE_TIME", "ANCHOR_TOLERANCE", "SECONDARY_TIME", "TRAVEL_TIME_MIN",
+        "TRAVEL_TIME_NOMINAL", "_agreeing", "_majority", "_one_week", "_origin_week",
+        "_pilot_time0", "_polarities", "_secondary_time0", "_tagged", "_time0", "_usable",
+        "_weeks_on", "agreement", "code_starts", "pilot_transmit_times", "receiver_time0",
+        "transmit_times",
     ]  # fmt: skip
     quality_names = [
         "COAST_RETURN", "FADE_SLIP", "FADE_SPAN", "LLI_HALF_CYCLE", "LLI_SLIP", "NEAR_WRAP",
@@ -1628,3 +1633,124 @@ def test_a_clock_that_is_not_finite_is_refused(value):
     track, ln = _still_channel(SFS)
     with pytest.raises(ValueError, match="receiver clock"):
         prepare([track], [ln], rx0=value)
+
+
+def _kept(values, tolerance):
+    mask = agreement(values, tolerance)
+    if mask is None:
+        return None
+    assert mask.dtype == bool and mask.shape == (len(values),)
+    return [bool(m) for m in mask]
+
+
+def test_agreement_is_the_largest_set_of_three_or_more():
+    # in whole milliseconds, 25 ms the tolerance
+    assert _kept([0, 12, 25, 6000], 25) == [True, True, True, False]
+    assert _kept([6000, 0, 12, 25], 25) == [False, True, True, True]
+    assert _kept([0, 6000, 10, 6010, 20], 25) == [True, False, True, False, True]
+    assert _kept([7, 7, 7, 7], 25) == [True] * 4
+    # the limit is inside
+    assert _kept([0, 12, 25], 25) == [True] * 3 and _kept([0, 12, 26], 25) is None
+    assert _kept([40, 15, 6000, 27], 25) == [True, True, False, True]
+    assert _kept([41, 15, 6000, 27], 25) is None
+    # without three that agree nothing says which channels are right
+    assert _kept([0, 10, 6000, 6010], 25) is None
+    assert _kept([0, 10, 30000], 25) is None
+    # nor does it with two sets of the largest size
+    assert _kept([0, 5, 10, 6000, 6005, 6010], 25) is None
+    assert _kept([0, 1, 25, 26], 25) is None
+    assert (AGREE_TIME, AGREE_MIN) == (0.025, 3)
+    # in seconds of the week, as the channels' transmit times
+    assert _kept([5042.5, 5042.512, 5072.5, 5042.497], AGREE_TIME) == [True, True, False, True]
+
+
+def test_one_or_two_values_stand_unless_two_differ():
+    assert _kept([], 25) == []
+    assert _kept([1234], 25) == [True]
+    assert _kept([0, 25], 25) == [True, True] and _kept([0, 26], 25) == [False, False]
+    assert _kept([30000, 0], 25) == [False, False]
+
+
+def test_weeks_agree_when_they_are_equal():
+    assert _kept([2190, 2190, 2190, 2634], 0) == [True, True, True, False]
+    assert _kept([2634, 2190, 2634, 2634, 2190], 0) == [True, False, True, True, False]
+    assert _kept([2190, 2190], 0) == [True, True] and _kept([2190, 2634], 0) == [False, False]
+    assert _kept([2190, 2190, 2634], 0) is None
+
+
+def _contradicting(late_ms, weeks=None):
+    """Still channels, PRN 1 on: channel i names at sample 0 a transmit time `late_ms[i]` ms
+    later than `_still_channel(SFS)` does, and its subframes are subframes 1 with the week
+    number `weeks[i]` (142 by default), or subframes 2 where that is None."""
+    tracks, lnavs = [], []
+    for i, ms in enumerate(late_ms):
+        whole, back = -(-ms // 1000), -ms % 1000  # seconds on the time tags, epochs later
+        sfs = [(k + back, tow + whole, flipped) for k, tow, flipped in SFS]
+        track, ln = _still_channel(sfs, k0=1500 + back)
+        wn = 142 if weeks is None else weeks[i]
+        which = {"sf_id": 2, "fields": {}} if wn is None else {"fields": {"wn": wn}}
+        subframes = [dataclasses.replace(sf, prn=i + 1, **which) for sf in ln.subframes]
+        tracks.append(dataclasses.replace(track, prn=i + 1))
+        lnavs.append(dataclasses.replace(ln, prn=i + 1, subframes=subframes))
+    return tracks, lnavs
+
+
+def _prns(run):
+    return [tr.prn for tr, *_ in run.chans]
+
+
+@pytest.mark.parametrize("late", [30_000, -30_000, 6_000, 26 + 12])
+def test_a_channel_thirty_seconds_late_is_dropped(late):
+    # four channels whose transmit times at sample 0 lie within 12 ms and a fifth,
+    # consistent in itself, that names another time: the run is the four's, wherever the
+    # fifth stands among them. Taken along, a channel 30 s late set the clock 30 s late
+    # and made every other range 30 light seconds longer
+    tracks, lnavs = _contradicting([0, 3, 7, 12, late])
+    for order in ([0, 1, 2, 3, 4], [4, 0, 1, 2, 3], [2, 4, 0, 3, 1]):
+        t, ln = [tracks[i] for i in order], [lnavs[i] for i in order]
+        four = prepare([x for x in t if x.prn != 5], [x for x in ln if x.prn != 5])
+        run = prepare(t, ln)
+        assert _prns(run) == [i + 1 for i in order if i != 4]
+        _same_run(run, four)
+        assert run.rx0 == receiver_time0(t, ln) == pytest.approx(5042.5 + 0.012 + 0.068, abs=1e-9)
+        assert l1_observables(run) == l1_observables(four) and len(l1_observables(run)) > 20
+    assert C_LIGHT * 30 == 8_993_773_740
+
+
+def test_a_wrong_week_is_outvoted():
+    # a subframe 1 that passed parity with changed bits names another week: among three or
+    # more channels with a subframe 1 the majority dates the run and the channel is left out
+    for weeks in ([142, 142, 142, 586], [586, 142, 142, 142], [142, None, 586, 142, 142]):
+        tracks, lnavs = _contradicting([0, 3, 7, 12, 5][: len(weeks)], weeks)
+        run = prepare(tracks, lnavs)
+        assert run.origin_week == 2190
+        assert _prns(run) == [i + 1 for i, wn in enumerate(weeks) if wn != 586]
+        epochs = make_observables(tracks, lnavs)
+        assert epochs and all(e.week == 2190 for e in epochs)
+        assert {o.prn for e in epochs for o in e.obs} == set(_prns(run))
+    # a channel without a subframe 1 has no say
+    tracks, lnavs = _contradicting([0, 3, 7], [None, 586, None])
+    assert prepare(tracks, lnavs).origin_week == 2048 + 586
+    # two weeks alone: nothing says which
+    for weeks in ([142, 586], [586, None, 142], [142, 142, 586]):
+        tracks, lnavs = _contradicting([0, 3, 7][: len(weeks)], weeks)
+        with pytest.raises(ValueError, match="contradict each other on the week") as e:
+            prepare(tracks, lnavs)
+        named = [f"PRN {i + 1} week {2048 + wn}" for i, wn in enumerate(weeks) if wn is not None]
+        assert all(name in str(e.value) for name in named), str(e.value)
+        assert "PRN 2 week" not in str(e.value) or weeks[1] is not None
+
+
+@pytest.mark.parametrize("late", [[0, 3, 6_000, 6_003], [0, 30_000], [30_000, 3, 0], [0, 12, 38]])
+def test_no_majority_refuses_the_run(late):
+    tracks, lnavs = _contradicting(late)
+    message = "contradict each other on the time at sample 0"
+    for build in (prepare, receiver_time0, make_observables):
+        with pytest.raises(ValueError, match=message) as e:
+            build(tracks, lnavs)
+        for i, ms in enumerate(late):
+            assert f"PRN {i + 1} at {5042.5 + ms / 1000:.3f} s" in str(e.value), str(e.value)
+    with pytest.raises(ValueError, match=message):
+        make_joint_observables(tracks, lnavs, [])
+    # each alone is a run
+    assert all(prepare([tr], [ln]) is not None for tr, ln in zip(tracks, lnavs, strict=True))

@@ -11,7 +11,10 @@ time `rx0`, the latest transmit time seen at sample 0 plus a nominal travel
 time, so pseudoranges come out near their true values and the remaining clock
 bias is left to the position solution. Receiver epochs are the instants at which
 `rx0 + T` is a multiple of the interval; each channel is sampled there by
-interpolating between the two code starts that bracket the epoch.
+interpolating between the two code starts that bracket the epoch. A channel whose
+time at sample 0 or whose week contradicts an agreeing majority of three or more
+is left out of the run, and a run whose channels contradict each other without
+such a majority is refused (`agreement`).
 
 Conventions (RINEX): pseudorange `C_LIGHT * (t_rx - t_tx)`; carrier phase is the
 negated accumulated Doppler phase (phase grows with range), less half a cycle
@@ -97,23 +100,31 @@ from pyrx._obsquality import (  # noqa: F401
     _unlocked,
 )
 from pyrx._obstime import (  # noqa: F401
+    AGREE_MIN,
+    AGREE_TIME,
     ANCHOR_TOLERANCE,
     SECONDARY_TIME,
     TRAVEL_TIME_MIN,
     TRAVEL_TIME_NOMINAL,
+    _agreeing,
+    _majority,
+    _one_week,
+    _origin_week,
     _pilot_time0,
     _polarities,
     _secondary_time0,
+    _tagged,
     _time0,
     _usable,
     _weeks_on,
+    agreement,
     code_starts,
     pilot_transmit_times,
     receiver_time0,
     transmit_times,
 )
 from pyrx.codes import CA_PERIOD
-from pyrx.gpstime import C_LIGHT, WEEK_S, full_week
+from pyrx.gpstime import C_LIGHT, WEEK_S
 from pyrx.navdecode import LnavResult
 from pyrx.observations import Epoch, Observation, Observations
 from pyrx.signalspec import SIGNALS, SignalSpec
@@ -158,24 +169,20 @@ def prepare(
     """The receiver clock and the epoch grid of a recording from its L1 C/A channels; None
     when no channel has a consistent time tag. `rx0` gives the clock at sample 0 (GPS
     seconds of the week in which the signals there were transmitted) in place of the one
-    computed from the channels. Raises ValueError for a track of another signal than L1 C/A
-    and for a clock that is not finite."""
+    computed from the channels. A channel that contradicts an agreeing majority on the time
+    at sample 0 or on the week is left out (`agreement`). Raises ValueError for a track of
+    another signal than L1 C/A, for a clock that is not finite, and where the channels
+    contradict each other without such a majority."""
     if rx0 is not None and not isfinite(rx0):
         raise ValueError(f"the receiver clock given for sample 0 is not finite: {rx0}")
     for tr in tracks:
         if tr.signal != "L1CA":
             raise ValueError(f"PRN {tr.prn}: {tr.signal} is not an L1 C/A track")
-    chans = _usable(tracks, lnavs)
+    chans = _agreeing(tracks, lnavs)
     if not chans:
         return None
-    # the week of the run's time origin: a subframe 1 decoded past the rollover carries
-    # the next week's number
-    wn = [
-        full_week(sf.fields["wn"]) - int(tt[sf.epoch] // WEEK_S)
-        for _, ln, _, tt in chans
-        for sf in ln.subframes
-        if sf.sf_id == 1
-    ]
+    # the week of the run's time origin, by the first channel with a subframe 1
+    wn = [week for week in (_origin_week(ln, tt) for _, ln, _, tt in chans) if week is not None]
     if rx0 is None:
         rx0 = _time0(chans)
     t_begin = min(tc[int(ln.stream.epoch[0])] for _, ln, tc, _ in chans)
@@ -197,7 +204,8 @@ def make_observables(
     subframe, or with subframes that disagree on the time tag, are skipped.
     `week` is the week of the first observation epoch; it defaults to the one
     implied by any decoded subframe 1 and stays None when there is none. Raises ValueError
-    for a track of another signal than L1 C/A.
+    for a track of another signal than L1 C/A, and where the channels contradict each other
+    on the time or the week without an agreeing majority (`prepare`).
     """
     run = prepare(tracks, lnavs, interval)
     return [] if run is None else l1_observables(run, week)

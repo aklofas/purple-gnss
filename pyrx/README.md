@@ -519,8 +519,9 @@ Exit status 2 is every command's answer to a usage error and to input it cannot 
 with a line on standard error, so it does not mean an empty result alone: `pyrx-acq` for a
 span of samples that is not there or too short for the search; `pyrx-trk`, `pyrx-nav` and
 `pyrx-rinex` when no channel is tracked; `pyrx-rinex` also for `--galileo` without `--l5`,
-an `--l5` file that is missing or empty, no observations, and a GPS week it cannot tell (no
-subframe 1 and no `--week`); `pyrx-pvt` and `pyrx-rtk` for a file the readers refuse, a
+an `--l5` file that is missing or empty, no observations, a GPS week it cannot tell (no
+subframe 1 and no `--week`), and channels that contradict each other on the time or the
+week with no three in agreement (the line names them); `pyrx-pvt` and `pyrx-rtk` for a file the readers refuse, a
 file that is missing or cannot be opened or expanded (the line names it), and
 when no epoch solves. Status 0 does not say everything was found: an acquisition that
 detects nothing returns 0, and so does a `pyrx-rinex` run that tracked no pilot (GPS
@@ -1275,7 +1276,12 @@ epoch with its GPS time, the code start of epoch k was transmitted at
 set once per recording: sample 0 is given the GPS time of the latest transmit time
 seen at sample 0 plus 68 ms of nominal travel time, rounded to a whole
 millisecond, which puts pseudoranges near their true values and leaves the
-remaining bias to the position solution.
+remaining bias to the position solution. A subframe can pass parity with changed bits,
+and one channel with a wrong time tag or week number would set the clock or the date for
+all: a channel whose transmit time at sample 0 lies more than 25 ms from those of an
+agreeing majority of three or more channels is left out of the run, and so is one whose
+subframe 1 names another week than such a majority. Where channels contradict each other
+and no such majority exists, two channels 6 s apart for one, the run is refused.
 Observation epochs are the receiver times at which that clock reads a multiple of
 the interval; a channel is sampled there by interpolating between the two code
 starts that bracket the epoch, from its first bit-synced epoch on. Pseudorange is

@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from support import AMB_B, AMB_R, ROVER, SIGNALS, check_golden, without_date, without_elapsed
+from test_observables import _contradicting
 
 from pyrx import channels, cli
 from pyrx.acquisition import AcqResult
@@ -161,6 +162,21 @@ def test_rinex_main_writes_obs_and_nav(tmp_path, capsys):
     check_golden("cli_rinex.obs", without_date(obs.read_text()))
     check_golden("cli_rinex.nav", without_date(nav.read_text()))
     assert rinex_main([str(f), "--fs", "2.5e6", "--iq", "--prn", "9", "--obs", str(obs)]) == 2
+
+
+def test_rinex_main_refuses_channels_that_contradict_each_other(tmp_path, capsys, monkeypatch):
+    # two channels that name times 30 s apart at one sample: one line and status 2
+    tracks, lnavs = _contradicting([0, 30_000])
+    by_prn = {ln.prn: ln for ln in lnavs}
+    monkeypatch.setattr(cli, "_acquire_and_track", lambda args: (tracks, 0.0))
+    monkeypatch.setattr(cli, "decode_lnav", lambda track: by_prn[track.prn])
+    f, obs = tmp_path / "s.bin", tmp_path / "o.obs"
+    f.write_bytes(bytes(64))
+    assert rinex_main([str(f), "--fs", "4e6", "--iq", "--obs", str(obs)]) == 2
+    out, err = capsys.readouterr()
+    assert out == "" and err.count("\n") == 1 and not obs.exists()
+    assert "contradict each other on the time at sample 0" in err
+    assert "PRN 1 at 5042.500 s" in err and "PRN 2 at 5072.500 s" in err
 
 
 def test_pvt_main_solves_a_synthetic_file(tmp_path, capsys):
