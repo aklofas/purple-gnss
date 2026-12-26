@@ -1,0 +1,402 @@
+# From a dump to an observation
+
+The rules by which a tracked channel becomes a pseudorange, a carrier phase, a Doppler, a
+C/N0 and two flag bits, in the order things happen. Every rule is stated in two forms:
+
+- **From a recording** is what `pyrx` does. It holds the whole track of every channel
+  before it forms an observation, so a rule can look both ways: a subframe decoded late
+  dates the samples before it, and a window is judged with every sum in it. The function
+  that holds the rule is named.
+- **In a receiver that runs** is the form of the same rule when a decision cannot wait for
+  what comes later and the state it needs must be bounded. The FPGA core and the tracking
+  loops of [`firmware/`](../firmware/README.md) exist; nothing in the repository forms
+  observations from them yet. This form is the rule that code is to keep, and it says
+  where its result is another than `pyrx`'s. The last section lists those places.
+
+Only rules are here. Why a threshold has its value, and what was measured on recordings,
+is in [`pyrx/README.md`](../pyrx/README.md): [Observables](../pyrx/README.md#observables),
+[L5 observations](../pyrx/README.md#l5-observations), [Galileo
+observations](../pyrx/README.md#galileo-observations), [Navigation message
+decode](../pyrx/README.md#navigation-message-decode) and [Tracking
+loops](../pyrx/README.md#tracking-loops). The concepts are in the fundamentals series,
+from [Reading the message](fundamentals/06-navigation-message.md) and [The
+measurements](fundamentals/07-measurements.md).
+
+Words used below:
+
+- A **dump** is one channel's correlator sums over 1 ms of code: a code period of GPS L1
+  C/A, GPS L5 and Galileo E5a, a quarter of Galileo E1's. `pyrx` calls it a tracking epoch
+  and numbers a channel's dumps from 0; dump numbers on this page are `pyrx`'s. The
+  running receiver has two more counts: the loop's `epoch` counts a channel's dumps from 1
+  (0 for a partial first dump that it skips), and the count the core latches is of the
+  dumps completed before the strobe's sample. Where the partial first dump was skipped,
+  the latched count is the `epoch` of the dump under way at the strobe, one more than
+  `pyrx`'s number of that dump.
+- A **strobe** is one sample at which the FPGA core latches the state of every channel
+  ([Measurement reads](../fpga/README.md#measurement-reads)).
+- An **epoch** is an instant at which observations are formed.
+- A **phase** is a carrier-phase observation. The **lost-lock bit** and the **half-cycle
+  bit** are bits 0 and 1 of the RINEX loss-of-lock indicator (values 1 and 2).
+- The signals are named as RINEX names them: `G1C` (GPS L1 C/A), `G5Q` (the GPS L5 pilot),
+  `E5Q` (the Galileo E5a pilot), `E1C` (the Galileo E1 pilot).
+
+## A dump
+
+**From a recording.** A track is a `TrackResult` with one row a dump: the prompt sum
+(`corr`), the time of the dump's first sample (`t`) and the start of its code within the
+millisecond (`code_offset`), the Doppler after the dump's loop update (`doppler`), the
+accumulated Doppler phase at the dump's end (`carrier_phase`), the C/N0 estimate (`cn0`)
+and the phase-lock indicator of the 1 s window the dump lies in (`phase_lock`). The mark
+`held` is set on an L1 C/A dump at which the carrier loop's integrator was held, and on a
+pilot's dump that completes a 20 ms sum the loop coasted on. A pilot also has the dump at
+which its secondary code was found (`sec_sync`), the chip of that code a dump carries
+(`sec_origin`), the sign the loop settled on (`sec_polarity`), and in `carrier_error` the
+phase of every sum the loop took.
+
+**In a receiver that runs.** The loop's result of a dump (`struct loop_result` in
+`firmware/core/loop.h`) carries what the rules below read of the loop: the Doppler and the
+C/N0; whether the integrator is held (`fading`, the `held` of an L1 C/A dump); the
+completion of a 20 ms sum the loop coasted on (`LOOP_EV_COAST`, the `held` of a pilot's
+dump; `coasting` stays up from there until a sum is taken); the close of a lock window
+with its value (`LOOP_EV_WINDOW`, `phase_lock`, `lock_valid`); the phase error a sum was
+taken with (`phase_error`); a secondary sync with its origin and polarity; a sync that was
+dropped; dumps that were lost (`LOOP_EV_GAP`) and a commit that came late
+(`LOOP_EV_LATE`). The result has no time stamp, no code start and no accumulated phase.
+Their place is taken by what the core latches of the channel on a strobe's sample: the
+code phase, the carrier NCO's phase and the count of dumps. The prompt sums are the dump's
+own, read from the core.
+
+## A bit (GPS L1 C/A)
+
+**From a recording** (`settled_bit_stream`, `bit_sync`, `window_clear`). The prompts are
+read from the first dump whose time stamp is `T_FLL_PULLIN + T_PLL_SETTLE` (1.5 s) or more
+after the track's start. A change of the in-phase prompt's sign from one dump to the next
+is an edge at the later of the two, counted by that dump's index modulo `EPOCHS_PER_BIT`
+(20); a prompt of zero has no sign. The index counts from the first dump read, and so do
+the windows of `SYNC_WINDOW` (2,000) dumps over which the counts are taken, the last
+window taking the remainder. A window is clear when its strongest phase has `MIN_EDGES`
+(5) edges or more and `MIN_EDGE_CONTRAST` (3.0) times the mean count of the other nineteen
+or more. The bit phase is the one with the most edges over all clear windows together, and
+a clear window whose own strongest phase is another does not count. The bits begin at the
+first dump of that phase in the first window that counts and run to the end of the track;
+a bit is 1 where the sum of its 20 prompts is negative. A track without a window that
+counts has no bits.
+
+**In a receiver that runs.** The edges are counted from the channel's dump 1,500, in
+windows of 2,000 dumps and with the same test. The first clear window commits the bit
+phase, 3.5 s into a track at the earliest. That window's prompts are kept, so the bits
+begin at the first dump of the phase inside it, as `pyrx`'s do, and a subframe that begins
+inside the window is not lost. The counting goes on: when three clear windows in a row
+name another phase (a window that is not clear neither counts nor breaks the row), the bit
+phase, the frame and the time tag are dropped and the channel starts over. `pyrx` decides
+once, by all the windows of a track; the receiver decides at its first clear window and
+can take the decision back.
+
+## A frame and a time tag (GPS L1 C/A)
+
+**From a recording** (`frame_sync`, `header_pair`, `decode_block`, `transmit_times`).
+Every bit position is tried, the earliest first, in both polarities of the bits. A
+subframe start is verified where the preamble stands at a bit and 300 bits later, the TLM
+and HOW words of both subframes pass parity (the first word's parity chains from the two
+bits before it, zeros where the stream does not hold them), the first HOW's subframe ID is
+1 to 5 and the second HOW's count is the first's plus one, modulo the 100,800 counts of a
+week. From a verified start every block of 300 bits is decoded on its own: it is taken
+when `decode_subframe` accepts it and its count is the one its place in the sequence
+requires, and a block that is refused is dropped alone. `decode_subframe` takes a block in
+either polarity of the data and refuses one in which a word fails parity, the TLM word
+does not begin with the preamble, the ID is not 1 to 5, a subframe 4 or 5 has a data ID
+other than 01, or words 3 to 10 of a subframe 1, 2 or 3 are all zeros or all ones. A
+verified start whose blocks all fail is passed over. The polarity in which the start
+verified is the stream's.
+
+Each decoded subframe tags the dump of its first bit with a time of week, and the code
+start of dump k was transmitted at `tow_s + (k - epoch) * 1 ms` for every dump of the
+channel, those before the subframe included. All subframes of a channel must name the same
+mapping within 1 ns, or the channel has no time.
+
+**In a receiver that runs.** The same test, applied as the bits arrive. A channel has its
+tag once a pair of headers has verified and a block on that frame grid has decoded: from
+the later of the second header's last bit and the first decoded block's end (a block
+decodes by `decode_subframe`'s whole test and the count its place requires). With the tag
+comes the data polarity. Every later block is decoded on its own, in either polarity, and
+one that fails is dropped alone. A pair of headers that contradicts the tag drops it. A
+channel gives no observation before its tag, where `pyrx` carries the time back to the
+channel's first bit.
+
+## The receiver clock, and channels that contradict each other
+
+**From a recording** (`prepare`, `_time0`, `_agreeing`, `agreement`). A recording has one
+clock. Sample 0 is given the GPS time `rx0`: the latest transmit time that a channel names
+at sample 0 plus `TRAVEL_TIME_NOMINAL` (68 ms), rounded to the millisecond. The transmit
+times of all channels are counted in one week, the one in which the signals at sample 0
+were transmitted. The week's number is the one the first channel with a subframe 1 names
+(the 10-bit number plus 2048, less one where that subframe was decoded past the end of the
+week of sample 0), unless the caller gives the week. The caller can also give the clock.
+
+A subframe can pass parity with changed bits, so the channels are compared before any of
+them sets the clock or the week. Among three or more channels, the largest set whose
+transmit times at sample 0 lie within `AGREE_TIME` (25 ms) of each other is the majority
+when it has `AGREE_MIN` (3) members or more and is the only set of its size; a channel
+outside it is left out of the run, and without a majority the run is refused. The same
+holds for the week among the channels with a subframe 1, which must name it alike. One or
+two channels stand as they are, unless two contradict each other; then the run is refused
+as well.
+
+**In a receiver that runs.** There is no clock before the first tag. At the first strobe
+at which a channel has a tag, the clock is the latest transmit time that the tagged
+channels name at that strobe's sample plus 68 ms, rounded to the millisecond: a whole
+number of milliseconds of the week, assigned to a sample count. From then on receiver time
+is that anchor plus samples at the nominal rate, in integers; it is not moved for drift.
+The week is the one a decoded subframe 1 names, and until one has decoded the epochs carry
+no week.
+
+The channels are compared at every strobe, by the same majority: on the transmit time at
+the strobe's sample among the tagged channels, and on the week among those with a subframe
+1. A channel outside a majority loses its tag and gives no observation until the frame
+rule tags it again; without a majority among three or more no L1 C/A observation is given
+at that strobe; of two channels that contradict each other neither is used. A clock that
+was set from a channel the majority then drops is set anew from the majority at that
+strobe, and every channel's phase and every pilot's time start again with the lost-lock
+bit. Where `pyrx` refuses a recording, the receiver withholds and goes on.
+
+## A strobe and an epoch
+
+**From a recording** (`prepare`, `code_starts`, `_Segment.at`). Epoch i is the receiver
+time i times the interval (1 s by default), which is the time `i * interval - rx0` of the
+recording. The epochs run from the earliest first bit of an L1 C/A channel to the latest
+last code start of one, an epoch is written when an L1 C/A channel gives an observation at
+it, and a pilot is read at those epochs only. The code start of a dump is its time stamp
+put on the exact start by `code_offset`. At an epoch a channel is read between the two
+code starts that bracket it: dump k is the one whose code start is the last at or before
+the epoch, and `f` is how far the epoch lies from that code start to the next. A channel
+gives nothing before the dump of its first bit, at its dump 0, or from its last code start
+on.
+
+**In a receiver that runs.** Observations are formed at strobes. Once the clock is set, an
+epoch is a strobe at which receiver time is a multiple of the interval; before that the
+strobes run free and give no epoch. A strobe's latches are one record: the strobe's
+sequence number, its sample count and every channel's latched words. A sequence number
+that repeats is not an epoch, a skipped one is counted, and the sample count, the dump
+counts and the sequence number are extended by their differences so that none wraps.
+
+Every rule is a function of dump numbers, never of the order in which a strobe's record
+and the dumps' results arrive. A channel's part of an epoch is formed from the channel's
+state after the result of the dump that ends the code period under way at the strobe,
+which the latched dump count names, and from nothing later. A strobe's record comes some
+dumps after the strobe, so the state of a channel's last 16 dumps is kept; a record that
+comes later than that gives no epoch and is reported. A channel's observations end with
+its loop's end.
+
+## The pseudorange
+
+**From a recording** (`l1_observables`, `joint_observables`). The transmit time at an
+epoch is that of dump k's code start plus the fraction `f` of the dump's 1 ms. The
+pseudorange is `C_LIGHT * (t_rx - t_tx)`, both times in seconds of the week of the time
+origin.
+
+**In a receiver that runs.** A channel's count of code periods at a strobe is its latched
+dump count (a dump being one code period, and the count taken from the channel's start),
+and the fraction of a period is its latched code phase over the code's length. The
+transmit time is the time of a known period, from the tag, plus periods and fraction at 1
+ms a period; the pseudorange is receiver time less transmit time, times the speed of
+light. There is no code start and no interpolation between two dumps: the latch is the
+channel's state on the strobe's sample. The arithmetic is in integers to the last step and
+then in a fixed order of double-precision operations, so that the result does not depend
+on the processor.
+
+## A pilot's time
+
+**From a recording** (`_prepared`, `_pilot_time0`, `_secondary_time0`). A pilot gives
+observations from the dump after the one at which its secondary code was found. Its
+signal's description says where its time comes from (`SignalSpec.time_source`).
+
+A GPS L5 pilot (`"l1"`) takes it from the L1 C/A segments of its satellite on the same
+sample clock. At every pilot code start inside a time-tagged L1 C/A segment, the L1 C/A
+transmit time there, rounded to the code period of 1 ms, is that code start's transmit
+time. Each of them must lie within `ANCHOR_TOLERANCE` (1 microsecond) of the millisecond
+grid and all must name the same time for the pilot's dump 0; otherwise the segment has no
+time and gives nothing. With a time, the whole segment has it, the part before L1 C/A was
+tracked included.
+
+A Galileo E5a or E1 pilot (`"secondary"`) takes it from its own secondary code, which
+lasts 100 ms. The code start that carries chip 0 left the satellite at a multiple of 100
+ms, and the receiver clock says which: the multiple that puts the travel time of dump 0's
+code start between `TRAVEL_TIME_MIN` (22 ms) and 100 ms more. Two such pilots of one
+satellite must name the same transmit time at an epoch: where they stand more than
+`PILOT_AGREEMENT` (1 microsecond) apart, neither is written there. A row that is not
+written does not move its channel's record of the previous observation, which the
+lost-lock rules count from.
+
+**In a receiver that runs.** A pilot's time is named only once its sync has stood: the ten
+20 ms sums after it were not all coasted on (`LOOP_EV_SYNC_DROPPED` says they were). A
+sync that is dropped leaves the pilot without a time, and a new sync names it anew, with
+the lost-lock bit.
+
+A GPS L5 pilot takes its time from its satellite's L1 C/A channel at the same strobe: the
+L1 C/A transmit time there, less the pilot's own latched code phase as time, must be a
+whole number of milliseconds within 1 microsecond, and that number names the pilot's count
+of code periods; a strobe at which it is further off names no time. The time is named
+once, at the first strobe at which the L1 C/A channel has its tag and the pilot's sync has
+stood. Every later strobe at which the L1 C/A channel has its tag checks it, and a strobe
+that contradicts it ends the pilot's observations until a strobe names a time again, then
+with the lost-lock bit. Once named, the pilot goes on by its own count when its L1 C/A
+channel ends. When the comparison of the channels takes the L1 C/A channel's tag, the
+pilot's time goes with it. Without an L1 C/A channel an L5 pilot gives nothing, as in
+`pyrx`.
+
+A Galileo E5a pilot takes its time from its sync's origin and the clock, in the same
+window of 22 to 122 ms, once, at the first strobe after both exist. The sync's origin
+counts the first whole dump as 0, as `pyrx`'s does. The FPGA channel does not track
+Galileo E1, so the E1 rules are `pyrx`'s alone.
+
+## The carrier phase
+
+**From a recording** (`_Segment.at`, `l1_observables`, `joint_observables`).
+`carrier_phase[k]` is the accumulated Doppler phase at the end of dump k, and every
+channel's carrier NCO starts on the phase the intermediate frequency has run to since
+sample 0, so the channels share one origin. At an epoch the accumulation is interpolated
+between the end of dump k - 1 and the end of dump k by `f`. The phase written is its
+negative (a phase grows with the range). On L1 C/A half a cycle is taken off while the
+Costas loop stands on inverted data: the data polarity at a dump is that of the latest
+subframe begun at or before it, and before the first subframe the one frame sync settled
+on (`_carrier_state`). On a pilot half a cycle is taken off where the loop settled on the
+inverted secondary code (`sec_polarity`), and the signal's alignment is added
+(`phase_align`: -0.25 cycle for `G5Q` and `E5Q`, +0.5 cycle for `E1C`).
+
+**In a receiver that runs.** The fraction of a cycle is the latched NCO phase less the
+phase of the intermediate frequency at the strobe's sample, that frequency over the sample
+rate taken as a ratio of integers ([Measurement
+reads](../fpga/README.md#measurement-reads)). The whole turns since the channel's first
+epoch are counted between strobes from the loop's carrier step words in order: every code
+period between two strobes is taken as equally long, and the word of dump j's result is in
+force from the period of dump j + 2. The words give an estimate of the turns between the
+two strobes; the whole number counted is the one that, with the difference of the two
+latched fractions, lies nearest to the estimate. The distance left is a check of the
+count: past a quarter of a cycle the channel's phase starts again, with the lost-lock bit.
+The phase reported is `pyrx`'s: the negated accumulation, half a cycle where the data
+polarity (L1 C/A) or the sync's polarity (a pilot) is inverted, the signal's alignment
+added.
+
+## When a phase is given
+
+**From a recording** (`_Segment.at`). An observation has a phase when the 1 s window of
+its dump is phase-locked: `phase_lock[k]` is `PLI_LOCKED` (0.25) or more. The window is
+the dump's own, which closes after it, and a window without a value (the last, incomplete
+one of a track, or one without power) gives no phase. An observation without a phase keeps
+its pseudorange, Doppler, C/N0 and flag bits. An L1 C/A phase whose half cycle is open is
+written, with the half-cycle bit.
+
+**In a receiver that runs.** A phase is given when the channel's last closed lock window
+was locked. An L1 C/A channel must also have its tag, and a block must have decoded that
+ends after the channel's last event; a pilot must have its time. An event is a dump at
+which the fade mark is up (the next section's) or the close of a window that is not
+locked, and events before the tag count as well.
+
+So no observation waits for its window: a phase inside a window that then closes unlocked
+has been given, and the next phase carries the lost-lock bit. And the receiver gives no
+phase whose half cycle is open, where `pyrx` writes it with the half-cycle bit. One case
+escapes the rule: a slip of half a cycle with no event before it shows only when the next
+block comes with the other polarity, up to 6 s after phases have gone out half a cycle
+off. The lost-lock bit is set then, on the first phase after that block.
+
+## The two flags
+
+The lost-lock bit is set on an observation for any of the causes below. `pyrx` keeps the
+bits on an observation without a phase too, and scans for most causes from the channel's
+previous observation with a phase, so a cause that falls between sparse observations, or
+on one without a phase, is reported on the next observation that has one. The marks of a
+fade, a coasted sum and a sum near the wrap count for the phases after their dump, the
+phase at a dump being the loop's state before that dump's update: the scan runs from the
+dump of the previous phase to the dump before the current one. The receiver sets the bit
+on the first phase it gives after a cause.
+
+| Cause | Signals | From a recording | In a receiver that runs |
+|---|---|---|---|
+| A first observation | all | the channel's first observation (`_Segment.at`) | the channel's first phase given |
+| The start of a track | all | the dump's time stamp is `T_LOCK` (2 s) or less after the track's first | a phase in the first 2 s of the loop's run |
+| A window without phase lock | all | the window of any dump after the previous phase's, the current one included, is not locked or has no value | a lock window closed not locked since the previous phase given |
+| A fade | `G1C` | a scanned dump has the fade mark (`_faded`): the integrator was held at `FADE_SLIP` (0.050 s, 50 dumps) or more of the dumps of the `FADE_SPAN` (0.5 s, 500 dumps) that ends with it | the same mark, from `fading` |
+| A coasted sum | `G5Q`, `E5Q`, `E1C` | a scanned dump completes a coasted sum or is one of the `COAST_RETURN` (20) dumps after one (`_coasting`) | the same mark, from `LOOP_EV_COAST` |
+| A sum near the wrap | `G5Q`, `E5Q`, `E1C` | a scanned dump completes a sum the loop took at a phase error of `NEAR_WRAP` (0.35 cycle) or more (`_near_wrap`) | the same mark, from `phase_error` of a sum taken |
+| A change of data polarity | `G1C` | a subframe begun after the previous observation, at this dump or before, has another polarity than the one in force at that observation (`_carrier_state`) | a block decoded with the other polarity |
+| Lost dumps, a late commit | all | none: a recording loses no dump | `LOOP_EV_GAP` or `LOOP_EV_LATE` since the previous phase given |
+| The turn count's check | all | none | the remainder past a quarter of a cycle |
+| A time named again | all | none | the tag, the clock or a pilot's time was named again |
+
+The half-cycle bit belongs to `G1C` alone; a pilot's phase has no half-cycle ambiguity.
+
+**From a recording** (`_carrier_state`, `_half_cycle_open`). The bit is set where no
+decoded subframe establishes the data polarity: before the first subframe begins; from the
+end of the last subframe before a change of polarity to the start of the first subframe
+after it; and where fades leave it open. Two slips of half a cycle between two subframes
+of one polarity would not show in the data, so where a fade has a held dump between the
+end of one subframe and the start of the next of the same polarity, the bit is set from
+the dump after the first held dump of the first such fade to the last dump that a fade
+among them marks. After the last subframe it is set from the dump after the first held
+dump of the first fade there to the end of the track. A run of windows without phase lock
+counts as a fade does, its unlocked dumps standing for the held ones.
+
+**In a receiver that runs.** The half-cycle bit is carried on an observation without a
+phase while the half cycle is open, and never with a phase.
+
+## Doppler and C/N0
+
+**From a recording.** The Doppler and the C/N0 written at an epoch are `doppler[k]` and
+`cn0[k]` of the dump k the epoch was read at: the Doppler after that dump's loop update,
+positive for an approaching satellite, and the C/N0 estimate as of that dump.
+
+**In a receiver that runs.** They are those of the result of the dump that ends the code
+period under way at the strobe, so an epoch's record is complete once every channel has
+served that dump. A channel whose dump was lost takes the next result it gets, and the
+record says so.
+
+## What an RTK engine does with the two bits
+
+`pyrx`'s engine (`pyrx.rtk`) reads the indicators as RTKLIB does, for the satellites both
+receivers contribute at an epoch:
+
+- An indicator marks a slip when the lost-lock bit is set, or when the half-cycle bit
+  differs from that receiver's previous indicator of the satellite and signal
+  (`Rtk._flagged`). The lost-lock bit says the phase is not continuous with the one before
+  it, so a receiver sets it on the first phase after an event.
+- A marked slip restarts the ambiguity of that satellite and signal. With `slips="check"`,
+  a phase that the rover alone flags, with a code at both receivers and an ambiguity that
+  the previous epoch updated, is first tested against the satellite's other signal and a
+  trial update of the rest of the epoch, and keeps its ambiguity when it passes; a slip
+  the base flags always restarts (`_update_biases`, `_test_asked`).
+- An ambiguity whose phase carries the half-cycle bit at either receiver stays out of the
+  integer search (`_resolve_ambiguities`). With `slips="check"`, an ambiguity that goes on
+  and whose half cycle was established keeps it when a later phase carries the bit.
+
+## Where the two forms differ
+
+- **Before the tag and the clock.** `pyrx` carries a time tag back to a channel's first
+  bit and a clock back to sample 0. The receiver gives no observation of a channel before
+  its tag, and no epoch before the clock.
+- **The lock window.** `pyrx` judges a dump by its own window, the receiver by the last
+  window that closed. They differ in a track's first window (nothing has closed), for up
+  to a window after each change of lock, and in a track's last, incomplete window (which
+  has no value in `pyrx`).
+- **An open half cycle.** `pyrx` writes the L1 C/A phase with the half-cycle bit. The
+  receiver withholds it, and the lost-lock bit that `pyrx` put on an earlier phase lands
+  on the first phase the receiver gives.
+- **A channel's first phase.** It comes later in the receiver than in `pyrx`; each carries
+  the lost-lock bit.
+- **A slip of half a cycle with no event before it.** `pyrx` knows the polarity of the
+  next subframe and sets the half-cycle bit on the phases in between. The receiver has
+  given them when the next block shows the change, and sets the lost-lock bit on the first
+  phase after it.
+- **A pilot's time.** `pyrx` gives a GPS L5 segment its time for all of its dumps after
+  the sync, or no time at all where a code start contradicts it. The receiver names the
+  time at the first strobe at which the sync has stood and the L1 C/A channel has its tag,
+  and a strobe that contradicts it ends the observations until a time is named again. A
+  Galileo E5a pilot's observations likewise begin once its sync has stood and the clock is
+  set.
+- **Causes of the lost-lock bit that a recording does not have.** Lost dumps, a late
+  commit, the turn count's check, and a tag, a clock or a pilot's time named again.
+- **Channels that contradict each other.** `pyrx` refuses a recording without an agreeing
+  majority; the receiver withholds the observations and goes on.
+- **The bit phase.** `pyrx` takes it from all clear windows of a track; the receiver
+  commits to its first clear window and drops the phase when three clear windows in a row
+  name another.
+- **Galileo E1.** Tracked and observed by `pyrx` only.
