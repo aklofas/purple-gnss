@@ -434,7 +434,11 @@ def rinex_main(argv: list[str] | None = None) -> int:
         return 2
     tracks, t0 = tracked
     lnavs = [decode_lnav(r) for r in tracks]
-    run = prepare(tracks, lnavs, args.interval)
+    try:
+        run = prepare(tracks, lnavs, args.interval)
+    except ValueError as e:  # channels that contradict each other on the time or the week
+        print(f"{e}, nothing written", file=sys.stderr)
+        return 2
     epochs = [] if run is None else l1_observables(run, args.week)
     elapsed = time.perf_counter() - t0
     rx0 = run.rx0 if epochs else 0.0

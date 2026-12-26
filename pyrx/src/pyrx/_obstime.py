@@ -8,7 +8,7 @@ from math import floor
 import numpy as np
 
 from pyrx.codes import CA_PERIOD
-from pyrx.gpstime import WEEK_S
+from pyrx.gpstime import WEEK_S, full_week
 from pyrx.lnav import PREAMBLE
 from pyrx.navdecode import LnavResult
 from pyrx.tracking import TrackResult
@@ -32,6 +32,11 @@ SECONDARY_TIME = 0.100
 # sample clock's rate error times the time since (0.06 to 0.16 ppm on the recordings here:
 # 26 to 69 h for the 15 ms). A receiver that runs on has to take this clock from its
 # current GPS solution
+# s: channels whose transmit times at one sample lie no further apart agree on the time.
+# GPS satellites are 67 to 86 ms away, so honest channels stand up to 19 ms apart; a time
+# tag that is wrong is off by the 6 s of a subframe or more
+AGREE_TIME = 0.025
+AGREE_MIN = 3  # channels in agreement that outvote those that contradict them
 TRAVEL_TIME_MIN = 0.022
 
 
@@ -65,14 +70,8 @@ def _polarities(lnav: LnavResult) -> tuple[np.ndarray, np.ndarray]:
     return starts, flipped
 
 
-def _usable(tracks, lnavs) -> list[tuple[TrackResult, LnavResult, np.ndarray, np.ndarray]]:
-    """Channels with consistent time tags, each with its code starts and transmit times.
-
-    Every channel's transmit times are put in one week, the one in which the
-    signals at sample 0 were transmitted, so a recording that crosses the week
-    boundary counts on past 604800 for all channels, whichever side each decoded
-    its first subframe on.
-    """
+def _tagged(tracks, lnavs) -> list[tuple[TrackResult, LnavResult, np.ndarray, np.ndarray]]:
+    """Channels with consistent time tags, each with its code starts and transmit times."""
     out = []
     for tr, ln in zip(tracks, lnavs):
         try:
@@ -80,6 +79,12 @@ def _usable(tracks, lnavs) -> list[tuple[TrackResult, LnavResult, np.ndarray, np
         except ValueError:
             continue
         out.append((tr, ln, code_starts(tr), tt))
+    return out
+
+
+def _one_week(out):
+    """The channels of `_tagged` with every one's transmit times put in one week, the one
+    in which the signals at sample 0 were transmitted."""
     if out:
         at0 = [tt[0] - tc[0] for _, _, tc, tt in out]  # transmit time seen at sample 0
         shifts = WEEK_S * np.round((at0[0] - np.array(at0)) / WEEK_S)
@@ -88,14 +93,92 @@ def _usable(tracks, lnavs) -> list[tuple[TrackResult, LnavResult, np.ndarray, np
     return out
 
 
+def _usable(tracks, lnavs) -> list[tuple[TrackResult, LnavResult, np.ndarray, np.ndarray]]:
+    """Channels with consistent time tags, each with its code starts and transmit times.
+
+    Every channel's transmit times are put in one week, the one in which the
+    signals at sample 0 were transmitted, so a recording that crosses the week
+    boundary counts on past 604800 for all channels, whichever side each decoded
+    its first subframe on.
+    """
+    return _one_week(_tagged(tracks, lnavs))
+
+
+def agreement(values, tolerance: float) -> np.ndarray | None:
+    """Which of the values that channels name for one thing agree: a mask of the largest
+    set whose members lie within `tolerance` of each other.
+
+    Among three or more values that set needs `AGREE_MIN` members and must be the only one
+    of its size; otherwise None, as nothing says which channels are right. One or two
+    values stand as they are, unless the two lie further apart, when neither does (a mask
+    of False).
+    """
+    v = np.asarray(values, dtype=float)
+    if len(v) < AGREE_MIN:
+        return np.full(len(v), bool(np.ptp(v) <= tolerance) if len(v) else True)
+    order = np.argsort(v, kind="stable")
+    s = v[order]
+    # the size of the set that begins at each value, in ascending order
+    sizes = np.array([np.count_nonzero(s[i:] - s[i] <= tolerance) for i in range(len(s))])
+    size = int(sizes.max())
+    if size < AGREE_MIN or np.count_nonzero(sizes == size) > 1:
+        return None
+    first = int(sizes.argmax())
+    mask = np.zeros(len(v), dtype=bool)
+    mask[order[first : first + size]] = True
+    return mask
+
+
+def _majority(chans, values, tolerance: float, what: str, form: str) -> np.ndarray:
+    """`agreement` of what the channels name; ValueError where it leaves none of them."""
+    keep = agreement(values, tolerance)
+    if keep is None or (len(keep) and not keep.any()):
+        pairs = zip(chans, values, strict=True)
+        named = ", ".join(f"PRN {c[0].prn} {form.format(v)}" for c, v in pairs)
+        text = f"the channels contradict each other on {what}, with no majority of three"
+        raise ValueError(f"{text}: {named}")
+    return keep
+
+
+def _origin_week(ln: LnavResult, tt: np.ndarray) -> int | None:
+    """The week of a channel's time origin by its first subframe 1, None without one: a
+    subframe 1 decoded past the rollover carries the next week's number."""
+    for sf in ln.subframes:
+        if sf.sf_id == 1:
+            return full_week(sf.fields["wn"]) - int(tt[sf.epoch] // WEEK_S)
+    return None
+
+
+def _agreeing(tracks, lnavs) -> list[tuple[TrackResult, LnavResult, np.ndarray, np.ndarray]]:
+    """`_usable` without the channels that contradict an agreeing majority (`agreement`)
+    on the transmit time at sample 0, within `AGREE_TIME`, or on the week of the time
+    origin, among the channels with a subframe 1: a subframe can pass parity with changed
+    bits, and one such channel would set the clock or the date for all. Raises ValueError
+    where the channels contradict each other and nothing says which are right."""
+    chans = _tagged(tracks, lnavs)
+    if not chans:
+        return chans
+    at0 = np.array([tt[0] - tc[0] for _, _, tc, tt in chans])
+    at0 += WEEK_S * np.round((at0[0] - at0) / WEEK_S)  # whichever week each one counts in
+    keep = _majority(chans, at0, AGREE_TIME, "the time at sample 0", "at {:.3f} s")
+    chans = _one_week([c for c, k in zip(chans, keep, strict=True) if k])
+    weeks = [_origin_week(ln, tt) for _, ln, _, tt in chans]
+    voters = [i for i, week in enumerate(weeks) if week is not None]
+    named = [chans[i] for i in voters], [weeks[i] for i in voters]
+    keep = _majority(*named, 0, "the week", "week {}")
+    out = {i for i, k in zip(voters, keep, strict=True) if not k}
+    return [c for i, c in enumerate(chans) if i not in out]
+
+
 def receiver_time0(tracks: list[TrackResult], lnavs: list[LnavResult]) -> float:
     """GPS seconds of week assigned to sample 0 of the recording.
 
     In the week in which the signals at sample 0 were transmitted;
     `make_observables` moves the origin on by a week when every observation epoch
-    falls past the boundary.
+    falls past the boundary. Channels that contradict an agreeing majority of the others
+    have no say (`agreement`).
     """
-    chans = _usable(tracks, lnavs)
+    chans = _agreeing(tracks, lnavs)
     if not chans:
         raise ValueError("no channel with a decoded subframe")
     return _time0(chans)
