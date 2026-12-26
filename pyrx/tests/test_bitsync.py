@@ -12,7 +12,7 @@ from pyrx.bitsync import (
     window_clear,
 )
 from pyrx.gpstime import WEEK_S
-from pyrx.lnav import PREAMBLE, encode_subframe
+from pyrx.lnav import PREAMBLE, data_bits, encode_subframe, encode_word
 from pyrx.synth import SF1, SF2, SF3
 
 rng = np.random.default_rng(1)
@@ -362,3 +362,24 @@ def test_a_block_with_another_count_is_dropped():
     week_end = encode_subframe(3, 0, SF3)
     assert decode_block(week_end, 0, 0, 0, 4, 0).tow_s == WEEK_S - 6
     assert decode_block(week_end, 0, 0, 0, 4, 1) is None
+
+
+def test_a_header_pair_needs_one_of_the_five_subframe_ids():
+    # the ID is three bits of the HOW; a header that passes parity with 0, 6 or 7 there is
+    # not a subframe's
+    pair = _frame_bits(n_sf=2)
+    for sf_id, verified in ((0, False), (1, True), (5, True), (6, False), (7, False)):
+        b = pair.copy()
+        how = data_bits(b[30:60], int(b[29]))
+        how[19:22] = [sf_id >> 2 & 1, sf_id >> 1 & 1, sf_id & 1]
+        b[30:60] = encode_word(how, int(b[28]), int(b[29]))
+        pair_at_0 = header_pair(b, 0)
+        assert (pair_at_0 is not None) == verified, sf_id
+        assert pair_at_0 is None or pair_at_0 == (0, 0, 5044, sf_id)
+
+
+def test_a_position_before_the_stream_is_not_counted_from_its_end():
+    b = _frame_bits()
+    assert header_pair(b, 0) is not None and decode_block(b, 0, 0, 0, 4, 5044) is not None
+    for p in (-len(b), -1, -300):
+        assert header_pair(b, p) is None and decode_block(b, p, 0, 0, 4, 5044) is None
