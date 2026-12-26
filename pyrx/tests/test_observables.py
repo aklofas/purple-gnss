@@ -1450,3 +1450,28 @@ def test_observation_builders_refuse_a_track_of_the_wrong_signal():
     # and with Galileo asked for, only pilots are taken
     with pytest.raises(ValueError, match="L1CA is not an L5 or E5A pilot track"):
         make_joint_observables([track], [ln], [track], pilot_signals=GALILEO)
+
+
+def test_the_helpers_are_importable_from_observables():
+    # the time helpers and the quality helpers live in two private modules; every name of
+    # theirs is still found in `pyrx.observables`, and is the same object
+    from pyrx import _obsquality, _obstime, observables
+
+    time_names = [
+        "ANCHOR_TOLERANCE", "SECONDARY_TIME", "TRAVEL_TIME_MIN", "TRAVEL_TIME_NOMINAL",
+        "_pilot_time0", "_polarities", "_secondary_time0", "_time0", "_usable", "_weeks_on",
+        "code_starts", "pilot_transmit_times", "receiver_time0", "transmit_times",
+    ]  # fmt: skip
+    quality_names = [
+        "COAST_RETURN", "FADE_SLIP", "FADE_SPAN", "LLI_HALF_CYCLE", "LLI_SLIP", "NEAR_WRAP",
+        "SUBFRAME_EPOCHS", "_carrier_state", "_coasting", "_faded", "_fades",
+        "_half_cycle_open", "_near_wrap", "_unlocked",
+    ]  # fmt: skip
+    for module, names in ((_obstime, time_names), (_obsquality, quality_names)):
+        for name in names:
+            assert getattr(observables, name) is getattr(module, name), name
+        # no function of a helper module is left out of the list
+        own = {n for n, v in vars(module).items() if getattr(v, "__module__", "") == module.__name__}
+        assert own <= set(names), sorted(own - set(names))
+    # the builders' own constants stay
+    assert (observables.T_LOCK, observables.PILOT_AGREEMENT) == (2.0, 1e-6)

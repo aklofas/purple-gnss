@@ -79,252 +79,53 @@ from math import ceil, floor
 
 import numpy as np
 
-from pyrx.bitsync import EPOCHS_PER_BIT
+# the helpers live in two private modules; every name of theirs stays importable from here
+from pyrx._obsquality import (  # noqa: F401
+    COAST_RETURN,
+    FADE_SLIP,
+    FADE_SPAN,
+    LLI_HALF_CYCLE,
+    LLI_SLIP,
+    NEAR_WRAP,
+    SUBFRAME_EPOCHS,
+    _carrier_state,
+    _coasting,
+    _faded,
+    _fades,
+    _half_cycle_open,
+    _near_wrap,
+    _unlocked,
+)
+from pyrx._obstime import (  # noqa: F401
+    ANCHOR_TOLERANCE,
+    SECONDARY_TIME,
+    TRAVEL_TIME_MIN,
+    TRAVEL_TIME_NOMINAL,
+    _pilot_time0,
+    _polarities,
+    _secondary_time0,
+    _time0,
+    _usable,
+    _weeks_on,
+    code_starts,
+    pilot_transmit_times,
+    receiver_time0,
+    transmit_times,
+)
 from pyrx.codes import CA_PERIOD
 from pyrx.gpstime import C_LIGHT, WEEK_S, full_week
-from pyrx.lnav import PREAMBLE, SUBFRAME_BITS
 from pyrx.navdecode import LnavResult
 from pyrx.observations import Epoch, Observation, Observations
 from pyrx.signalspec import SIGNALS
-from pyrx.tracking import PLI_LOCKED, T_PILOT_COH, TrackResult
+from pyrx.tracking import PLI_LOCKED, TrackResult
 
-TRAVEL_TIME_NOMINAL = 0.068  # s, light time to the nearest satellite, sets the receiver clock
 T_LOCK = 2.0  # s into a channel over which its observations carry the slip flag
-SUBFRAME_EPOCHS = SUBFRAME_BITS * EPOCHS_PER_BIT
-FADE_SLIP = 0.050  # s of integrator hold within FADE_SPAN after which a phase is flagged
-FADE_SPAN = 0.5  # s
-LLI_SLIP = 1  # RINEX loss-of-lock indicator bits
-LLI_HALF_CYCLE = 2
-# s a pilot's code start may lie from the L1 channel's code period grid: the two bands'
-# paths through a front end differed by 0.1 microsecond on the two front ends measured, and
-# a pilot locked on something else lands anywhere in the millisecond
-ANCHOR_TOLERANCE = 1e-6
-# s: a pilot whose secondary code is at least this long takes its time from it. The travel
-# times of the satellites in view span some 30 ms, and the receiver clock is right within 20
-SECONDARY_TIME = 0.100
-# s of the receiver clock: the lower end of the code length in which such a pilot's travel
-# time is taken. The clock is the latest GPS transmit time at sample 0 plus
-# TRAVEL_TIME_NOMINAL: a GPS satellite is 67 to 86 ms away, so the clock is up to 18 ms
-# behind true time and 1 ms ahead at most. A Galileo satellite is 77 to 97 ms away, the two
-# in eccentric orbits 57 to 106 ms: 39 to 107 ms by that clock. The window of 22 to 122 ms
-# leaves some 15 ms either side. That holds at sample 0, where the clock is set: later
-# receiver times are counted in samples at the nominal rate, so the margin shrinks by the
-# sample clock's rate error times the time since (0.06 to 0.16 ppm on the recordings here:
-# 26 to 69 h for the 15 ms). A receiver that runs on has to take this clock from its
-# current GPS solution
-TRAVEL_TIME_MIN = 0.022
 # s two pilots of one satellite that each took their time from their own secondary code
 # may stand apart in transmit time at one instant: the bands' paths through a front end
 # make a tenth of a microsecond, and the ionosphere delays E5a against E1 by 0.43 ns per
 # TEC unit along the path, another tenth to a quarter under a heavy ionosphere (300 to
 # 560 units); a secondary code found wrongly makes a millisecond or more
 PILOT_AGREEMENT = 1e-6
-# epochs from the one completing a pilot's coasted sum to the one completing the next sum,
-# whose update is in the phases after it
-COAST_RETURN = round(T_PILOT_COH / CA_PERIOD)
-# cycles: a pilot's coherent sum whose phase against the NCO is this large or larger is near
-# the wrap of the four-quadrant discriminator at half a cycle, 0.15 cycle from it at most.
-# The whole-cycle slips of the car-roof captures passed sums of 0.41 to 0.46 cycle; a steady
-# signal has none over 0.35 down to 24 dB-Hz
-NEAR_WRAP = 0.35
-
-
-def code_starts(track: TrackResult) -> np.ndarray:
-    """Receiver time (s from the source start) at which every epoch's 1 ms of code starts: a
-    code period, or a quarter of Galileo E1's."""
-    off = (track.code_offset - track.t + CA_PERIOD / 2) % CA_PERIOD - CA_PERIOD / 2
-    return track.t + off
-
-
-def transmit_times(track: TrackResult, lnav: LnavResult) -> np.ndarray:
-    """GPS seconds of week at which every epoch's code start was transmitted.
-
-    Counted in the week of the channel's first subframe: subframes decoded after a
-    week rollover continue past 604800 rather than restarting at zero.
-    """
-    if not lnav.subframes:
-        raise ValueError("no subframe decoded")
-    t0 = np.array([sf.tow_s - sf.epoch * CA_PERIOD for sf in lnav.subframes])
-    t0 += WEEK_S * np.round((t0[0] - t0) / WEEK_S)
-    if t0.max() - t0.min() > 1e-9:
-        raise ValueError("inconsistent subframe time tags")
-    return t0[0] + np.arange(len(track.t)) * CA_PERIOD
-
-
-def _polarities(lnav: LnavResult) -> tuple[np.ndarray, np.ndarray]:
-    """First-bit epoch of every decoded subframe and whether it came with the data
-    polarity opposite to the one frame sync settled on."""
-    starts = np.array([sf.epoch for sf in lnav.subframes], dtype=int)
-    flipped = np.array([not np.array_equal(sf.bits[:8], PREAMBLE) for sf in lnav.subframes])
-    return starts, flipped
-
-
-def _usable(tracks, lnavs) -> list[tuple[TrackResult, LnavResult, np.ndarray, np.ndarray]]:
-    """Channels with consistent time tags, each with its code starts and transmit times.
-
-    Every channel's transmit times are put in one week, the one in which the
-    signals at sample 0 were transmitted, so a recording that crosses the week
-    boundary counts on past 604800 for all channels, whichever side each decoded
-    its first subframe on.
-    """
-    out = []
-    for tr, ln in zip(tracks, lnavs):
-        try:
-            tt = transmit_times(tr, ln)
-        except ValueError:
-            continue
-        out.append((tr, ln, code_starts(tr), tt))
-    if out:
-        at0 = [tt[0] - tc[0] for _, _, tc, tt in out]  # transmit time seen at sample 0
-        shifts = WEEK_S * np.round((at0[0] - np.array(at0)) / WEEK_S)
-        shifts -= WEEK_S * floor(min(at0 + shifts) / WEEK_S)
-        out = [(tr, ln, tc, tt + d) for (tr, ln, tc, tt), d in zip(out, shifts)]
-    return out
-
-
-def receiver_time0(tracks: list[TrackResult], lnavs: list[LnavResult]) -> float:
-    """GPS seconds of week assigned to sample 0 of the recording.
-
-    In the week in which the signals at sample 0 were transmitted;
-    `make_observables` moves the origin on by a week when every observation epoch
-    falls past the boundary.
-    """
-    chans = _usable(tracks, lnavs)
-    if not chans:
-        raise ValueError("no channel with a decoded subframe")
-    return _time0(chans)
-
-
-def _time0(chans) -> float:
-    t_tx0 = [tt[0] - tc[0] for _, _, tc, tt in chans]
-    return round(max(t_tx0) + TRAVEL_TIME_NOMINAL, 3)
-
-
-def _carrier_state(ln: LnavResult, polarity, k: int, last_k: int) -> tuple[bool, int]:
-    """Data polarity in effect at epoch k and the loss-of-lock bits it earns.
-
-    The polarity is that of the latest subframe begun at or before k (frame sync's
-    before the first). A subframe of the other polarity means the Costas loop
-    slipped half a cycle somewhere between the end of the previous subframe and
-    the start of that one: the epochs in between may be half a cycle off, and the
-    first observation after any such change since the channel's previous
-    observation (at epoch `last_k`, -1 for none) is a slip.
-    """
-    starts, flipped = polarity
-    j = int(np.searchsorted(starts, k, side="right")) - 1
-    if j < 0:
-        return bool(ln.stream.inverted), LLI_HALF_CYCLE
-    lli = 0
-    if j + 1 < len(starts) and flipped[j + 1] != flipped[j] and k >= starts[j] + SUBFRAME_EPOCHS:
-        lli |= LLI_HALF_CYCLE
-    if last_k >= 0:
-        j_prev = int(np.searchsorted(starts, last_k, side="right")) - 1
-        before = flipped[j_prev] if j_prev >= 0 else False
-        if np.any(flipped[j_prev + 1 : j + 1] != before):
-            lli |= LLI_SLIP
-    return bool(ln.stream.inverted) != bool(flipped[j]), lli
-
-
-def _faded(tr: TrackResult) -> np.ndarray | None:
-    """Per epoch, whether the carrier loop's integrator was held for FADE_SLIP or more of the
-    FADE_SPAN ending with it; None for a track without the record."""
-    if tr.held is None:
-        return None
-    count = np.cumsum(tr.held)
-    span = round(FADE_SPAN / CA_PERIOD)
-    count[span:] -= count[:-span].copy()
-    return count >= round(FADE_SLIP / CA_PERIOD)
-
-
-def _coasting(tr: TrackResult) -> np.ndarray | None:
-    """Per epoch of a pilot, whether a coasted sum completed at it or within the
-    COAST_RETURN epochs before it, so that its phase may not hold the loop's return yet;
-    None for a track without the record."""
-    if tr.held is None:
-        return None
-    count = np.cumsum(tr.held)
-    count[COAST_RETURN + 1 :] -= count[: -COAST_RETURN - 1].copy()
-    return count > 0
-
-
-def _near_wrap(tr: TrackResult) -> np.ndarray:
-    """Per epoch of a pilot, whether it completes a coherent sum the loop took whose phase
-    against the NCO is NEAR_WRAP or more in size. Up to the epoch of the secondary sync the
-    record holds other discriminators, and a sum the loop coasted on has no phase."""
-    marks = np.zeros(len(tr.t), dtype=bool)
-    if tr.sec_sync is not None:
-        sums = tr.carrier_error[tr.sec_sync + 1 :]
-        marks[tr.sec_sync + 1 :] = np.abs(sums) >= NEAR_WRAP
-    return marks
-
-
-def _fades(tr: TrackResult) -> list[tuple[int, int, int]]:
-    """The fades of a track as (first held, last held, last flagged) epochs: every run of
-    epochs `_faded` marks, begun at the first held epoch of the span that made it. A slip in
-    a fade lies between its first and last held epoch; the flag outlasts the hold."""
-    faded = _faded(tr)
-    if faded is None or not faded.any():
-        return []
-    edges = np.flatnonzero(np.diff(np.concatenate(([False], faded, [False]))))
-    span = round(FADE_SPAN / CA_PERIOD)
-    out = []
-    for a, b in zip(edges[::2], edges[1::2] - 1, strict=True):
-        lo = max(int(a) - span + 1, 0)
-        held = lo + np.flatnonzero(tr.held[lo : b + 1])
-        out.append((int(held[0]), int(held[-1]), int(b)))
-    return out
-
-
-def _unlocked(tr: TrackResult) -> tuple[list[tuple[int, int, int]], np.ndarray]:
-    """The runs of epochs whose window is not phase-locked, in the form of `_fades` (first,
-    last, last), and the epochs themselves: the Costas loop that locks again after one has
-    settled on either half cycle, as after a fade."""
-    off = tr.phase_lock < PLI_LOCKED  # a window not yet judged (nan) is not one
-    edges = np.flatnonzero(np.diff(np.concatenate(([False], off, [False]))))
-    return [(int(a), int(b), int(b)) for a, b in zip(edges[::2], edges[1::2] - 1, strict=True)], off
-
-
-def _half_cycle_open(tr: TrackResult, polarity) -> np.ndarray:
-    """Per epoch, whether fades and windows without phase lock leave the half cycle of its
-    phase open. A track without the hold record has no fades; its windows count.
-
-    A slip of half a cycle in a fade shows as a subframe of the other polarity, which
-    `_carrier_state` reads. Two such slips between two decoded subframes do not: the
-    polarity is back where it was, and the phases between the slips are half a cycle off.
-    So where fades lie between the end of one subframe and the start of the next of the
-    same polarity, the half cycle is open from the epoch after the first held epoch of the
-    first fade (a held epoch counts for the phases after its own) to the latest end of
-    those fades' flags (one long fade can hold both slips); and from a fade
-    after the last subframe to the end of the track, for nothing decoded after it says
-    where the loop settled. A subframe that decoded held its polarity throughout, so a
-    fade whose held epochs all lie under decoded subframes is a slip of whole cycles at
-    most. A run of windows without phase lock is the same kind of event with nothing held:
-    its phases are withheld, and the first one after it is half a cycle either way from
-    the last one before.
-    """
-    starts, flipped = polarity
-    is_open = np.zeros(len(tr.t), dtype=bool)
-    runs, off = _unlocked(tr)
-    events = [(f, tr.held) for f in _fades(tr)] + [(u, off) for u in runs]
-    events.sort(key=lambda event: event[0])
-    for j in range(len(starts)):
-        lo = starts[j] + SUBFRAME_EPOCHS  # the first epoch after subframe j
-        last = j + 1 == len(starts)
-        hi = len(tr.t) if last else starts[j + 1]
-        # the events with a held or unlocked epoch in the gap, which is empty between
-        # subframes decoded back to back
-        between = [f for f, at in events if at[max(f[0], lo) : min(f[1] + 1, hi)].any()]
-        if last and between:
-            is_open[between[0][0] + 1 :] = True
-        elif not last and flipped[j + 1] == flipped[j] and between:
-            is_open[between[0][0] + 1 : max(f[2] for f in between) + 1] = True
-    return is_open
-
-
-def _weeks_on(first: int, interval: float) -> int:
-    """Whole weeks between the time origin's week and the first epoch (index `first` on the
-    grid): 1 when every epoch lies past the week boundary, so that `tow` restarts."""
-    return floor(first * interval / WEEK_S)
 
 
 @dataclass(frozen=True)
@@ -490,59 +291,6 @@ def l1_observables(run: Run, week: int | None = None) -> list[Epoch]:
         if obs:
             epochs.append(Epoch(week, float(tow), sorted(obs, key=lambda o: o.prn)))
     return epochs
-
-
-def _pilot_time0(starts: np.ndarray, l1: list[tuple[np.ndarray, np.ndarray]]) -> float | None:
-    """Transmit time of a pilot segment's epoch 0 from its code starts and the (code starts,
-    transmit times) of the L1 segments of its satellite; None without a consistent anchor.
-
-    At every pilot code start inside an L1 segment the L1 transmit time, rounded to the code
-    period, is that code start's transmit time. All of them must name the same time for
-    epoch 0, each within ANCHOR_TOLERANCE of the grid.
-    """
-    origins = []
-    for tc, tt in l1:
-        k = np.nonzero((starts >= tc[0]) & (starts < tc[-1]))[0]
-        if not len(k):
-            continue
-        j = np.searchsorted(tc, starts[k], side="right") - 1
-        t_tx = tt[j] + (starts[k] - tc[j]) / (tc[j + 1] - tc[j]) * CA_PERIOD
-        periods = np.rint(t_tx / CA_PERIOD)
-        if np.max(np.abs(t_tx - periods * CA_PERIOD)) > ANCHOR_TOLERANCE:
-            return None
-        origins.append(periods - k)
-    if not origins:
-        return None
-    origins = np.concatenate(origins)
-    if np.any(origins != origins[0]):
-        return None
-    return float(origins[0]) * CA_PERIOD
-
-
-def _secondary_time0(tr: TrackResult, starts: np.ndarray, rx0: float, period: float) -> float:
-    """Transmit time of a pilot segment's epoch 0 from its own secondary code of `period` s.
-
-    The code start that carries secondary chip 0 was transmitted at a multiple of the
-    period, so epoch 0's code start left `sec_origin` epochs of 1 ms before one (an epoch
-    is a code period of E5a and a quarter of E1's). Which multiple
-    follows from the receiver time `rx0 + starts[0]` at which it arrived: the one that puts
-    the travel time in [TRAVEL_TIME_MIN, TRAVEL_TIME_MIN + period).
-    """
-    travel = rx0 + starts[0] + tr.sec_origin * CA_PERIOD  # plus a whole number of periods
-    multiple = floor((travel - TRAVEL_TIME_MIN) / period)
-    return (multiple * round(period / CA_PERIOD) - tr.sec_origin) * CA_PERIOD
-
-
-def pilot_transmit_times(
-    track: TrackResult, l1: list[tuple[TrackResult, LnavResult]]
-) -> np.ndarray | None:
-    """Seconds of week at which every code start of a pilot segment was transmitted, from
-    the L1 segments (with their decodes) of the same satellite on the same sample clock, in
-    the week those segments alone put the signals at sample 0 in; None when no L1 segment
-    with a time tag overlaps it or the overlap is not consistent."""
-    chans = _usable([tr for tr, _ in l1], [ln for _, ln in l1])
-    time0 = _pilot_time0(code_starts(track), [(tc, tt) for _, _, tc, tt in chans])
-    return None if time0 is None else time0 + np.arange(len(track.t)) * CA_PERIOD
 
 
 def make_joint_observables(

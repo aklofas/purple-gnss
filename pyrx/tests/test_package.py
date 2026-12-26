@@ -19,6 +19,8 @@ SIGNAL_CHAIN = {
     "bitsync",
     "navdecode",
     "observables",
+    "_obstime",
+    "_obsquality",
     "lnav",
     "signalspec",
     "synth",
