@@ -75,7 +75,7 @@ transmit time; where they stand more than `PILOT_AGREEMENT` apart neither is rep
 """
 
 from dataclasses import dataclass
-from math import ceil, floor
+from math import ceil, floor, isfinite
 
 import numpy as np
 
@@ -150,11 +150,18 @@ class Run:
 
 
 def prepare(
-    tracks: list[TrackResult], lnavs: list[LnavResult], interval: float = 1.0
+    tracks: list[TrackResult],
+    lnavs: list[LnavResult],
+    interval: float = 1.0,
+    rx0: float | None = None,
 ) -> Run | None:
     """The receiver clock and the epoch grid of a recording from its L1 C/A channels; None
-    when no channel has a consistent time tag. Raises ValueError for a track of another
-    signal than L1 C/A."""
+    when no channel has a consistent time tag. `rx0` gives the clock at sample 0 (GPS
+    seconds of the week in which the signals there were transmitted) in place of the one
+    computed from the channels. Raises ValueError for a track of another signal than L1 C/A
+    and for a clock that is not finite."""
+    if rx0 is not None and not isfinite(rx0):
+        raise ValueError(f"the receiver clock given for sample 0 is not finite: {rx0}")
     for tr in tracks:
         if tr.signal != "L1CA":
             raise ValueError(f"PRN {tr.prn}: {tr.signal} is not an L1 C/A track")
@@ -169,7 +176,8 @@ def prepare(
         for sf in ln.subframes
         if sf.sf_id == 1
     ]
-    rx0 = _time0(chans)
+    if rx0 is None:
+        rx0 = _time0(chans)
     t_begin = min(tc[int(ln.stream.epoch[0])] for _, ln, tc, _ in chans)
     t_end = max(tc[-1] for _, _, tc, _ in chans)
     first = ceil((rx0 + t_begin) / interval)

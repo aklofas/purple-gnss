@@ -1,5 +1,6 @@
 import dataclasses
 from functools import cache
+from math import ceil, floor
 
 import numpy as np
 import pytest
@@ -20,9 +21,11 @@ from pyrx.observables import (
     SECONDARY_TIME,
     _near_wrap,
     code_starts,
+    l1_observables,
     make_joint_observables,
     make_observables,
     pilot_transmit_times,
+    prepare,
     receiver_time0,
     transmit_times,
 )
@@ -1561,3 +1564,67 @@ def test_the_fade_mask_is_computed_once(monkeypatch):
     epochs = make_observables([track], [ln])
     assert any(e.obs[0].lli & LLI_SLIP for e in epochs[5:])
     assert calls == [4]
+
+
+def _same_run(a, b, but=()):
+    for field in dataclasses.fields(a):
+        x, y = getattr(a, field.name), getattr(b, field.name)
+        if field.name == "chans":
+            for (tr_a, ln_a, tc_a, tt_a), (tr_b, ln_b, tc_b, tt_b) in zip(x, y, strict=True):
+                assert tr_a is tr_b and ln_a is ln_b
+                np.testing.assert_array_equal(tc_a, tc_b)
+                np.testing.assert_array_equal(tt_a, tt_b)
+        elif field.name not in but:
+            assert x == y, field.name
+
+
+def test_a_given_clock_is_used_as_it_stands():
+    # the channel's first bit is at 1.5 s and its last code start at 29.999 s of the recording
+    track, ln = _still_channel(SFS)
+    own = prepare([track], [ln])
+    assert own.rx0 == receiver_time0([track], [ln])
+    for given in (own.rx0 + 0.4, own.rx0 - 2.25, 123456.789):
+        run = prepare([track], [ln], rx0=given)
+        assert run.rx0 == given
+        assert (run.first, run.last) == (ceil(given + 1.5), floor(given + 29.999))
+        tenth = prepare([track], [ln], 0.1, rx0=given)
+        assert (tenth.first, tenth.last) == (ceil((given + 1.5) / 0.1), floor((given + 29.999) / 0.1))
+        _same_run(run, own, but=("rx0", "first", "last"))
+
+
+@pytest.mark.parametrize("interval", [1.0, 0.1])
+def test_the_computed_clock_given_back_changes_nothing(interval):
+    track, ln = _still_channel(SFS)
+    own = prepare([track], [ln], interval)
+    again = prepare([track], [ln], interval, rx0=own.rx0)
+    _same_run(again, own)
+    assert l1_observables(again) == l1_observables(own)
+
+
+@pytest.mark.parametrize("turn", [0.0, 0.25])
+def test_a_clock_a_millisecond_off_moves_every_range(turn):
+    # a clock that reads a millisecond more puts every grid instant a millisecond earlier in
+    # the recording: the signal there left a millisecond earlier, so every range is longer by
+    # the light millisecond, and the phase is the one the track had a millisecond before (the
+    # same phase on a carrier that stands still, `turn` cycles less accumulated on one that
+    # advances by it every millisecond)
+    track, ln = _still_channel(SFS)
+    track = dataclasses.replace(track, carrier_phase=turn * np.arange(1, 30001))
+    own = prepare([track], [ln])
+    late = prepare([track], [ln], rx0=own.rx0 + CA_PERIOD)
+    pairs = list(zip(l1_observables(late), l1_observables(own), strict=True))
+    assert len(pairs) > 20
+    for a, b in pairs:
+        assert a.tow == b.tow
+        # at 5,000 s of the week a double resolves 0.3 mm of range
+        moved = a.obs[0].pseudorange - b.obs[0].pseudorange
+        assert moved == pytest.approx(C_LIGHT * CA_PERIOD, abs=1e-3)
+        assert a.obs[0].carrier_phase - b.obs[0].carrier_phase == pytest.approx(turn, abs=1e-9)
+    assert C_LIGHT * CA_PERIOD == pytest.approx(299_792.458)
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
+def test_a_clock_that_is_not_finite_is_refused(value):
+    track, ln = _still_channel(SFS)
+    with pytest.raises(ValueError, match="receiver clock"):
+        prepare([track], [ln], rx0=value)
