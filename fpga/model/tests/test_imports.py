@@ -57,6 +57,31 @@ def test_a_bare_import_of_the_loop_loads_no_synthesizer_and_no_comparison():
     assert not {"pyrx.synth", "pyrx.pvt", "pyrx.orbits", "fpgamodel.compare"} & set(loaded)
 
 
+def test_a_bare_import_of_the_decode_loads_no_solver():
+    # the running decode shares pyrx.bitsync's tests of a window, of a pair of headers and
+    # of a block, and the loop's limit on lost dumps; nothing of the observations of a
+    # recording or of the position solver comes with them
+    loaded = _loaded("fpgamodel.nav")
+    assert loaded == [
+        "fpgamodel",
+        "fpgamodel.channel",
+        "fpgamodel.loop",
+        "fpgamodel.nav",
+        "fpgamodel.quantize",
+        "pyrx",
+        "pyrx.bitsync",
+        "pyrx.codes",
+        "pyrx.correlator",
+        "pyrx.ephemeris",
+        "pyrx.gpstime",
+        "pyrx.lnav",
+        "pyrx.samples",
+        "pyrx.signals",
+        "pyrx.signalspec",
+        "pyrx.tracking",
+    ]
+
+
 def test_the_synthetic_stimuli_still_come_from_the_channel_module():
     # the import is made where it is used: a broken path would show only on the first call
     codes = fpgamodel.channel.synthetic_codes(7, 24e6, 6e6, 1000.0, 0, 2400, 45.0)
