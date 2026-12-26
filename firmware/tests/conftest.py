@@ -1,6 +1,8 @@
 """What the firmware tests share: the tree's paths, `make`, and the skips for a host without
 the cross compiler, the third-party checkouts or the recordings."""
 
+import functools
+import hashlib
 import os
 import shutil
 import subprocess
@@ -22,10 +24,11 @@ BUILD = FIRMWARE / "build"
 # streams of record, kept beside the recordings and listed with their digests
 VECTORS = REPO / "fpga" / "model" / "tests" / "vectors"
 RECORD = "loops/record"
-RECORD_STREAMS = [
-    Path(line.split()[1]).stem
+RECORD_DIGESTS = {
+    Path(line.split()[1]).stem: line.split()[0]
     for line in (REPO / "fpga" / "model" / "tests" / "streams_of_record.sha256").read_text().splitlines()
-]
+}
+RECORD_STREAMS = list(RECORD_DIGESTS)
 
 
 def make(*args: str) -> subprocess.CompletedProcess:
@@ -68,12 +71,15 @@ def needs_record() -> None:
         skip_or_fail(f"PYRX_CAPTURES does not name the directory holding {RECORD}")
 
 
+@functools.cache
 def record_stream(name: str) -> Path:
-    """The file of a stream of record; the test is skipped, or fails under the gate, without it."""
+    """The file of a stream of record, its bytes the listed ones; the test is skipped, or
+    fails under the gate, without it."""
     captures = os.environ.get("PYRX_CAPTURES")
     path = Path(captures or "") / RECORD / f"{name}.stream"
     if not (captures and path.is_file()):
         skip_or_fail(f"PYRX_CAPTURES does not name the directory holding {RECORD}/{name}.stream")
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == RECORD_DIGESTS[name], f"{path} is not the listed stream"
     return path
 
 
