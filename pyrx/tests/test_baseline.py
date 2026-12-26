@@ -141,6 +141,9 @@ def test_a_damaged_file_is_refused(pilot_track, tmp_path):
     line = whole.index(b"\n", 7)
     grown = whole[:line].replace(b'"shape": [', b'"shape": [9', 1) + whole[line:-4]
     refused(grown + baseline.crc(grown), "cut short|length")
+    # bytes after the fields the header names, with a CRC that fits the file
+    longer = whole[:-4] + b"\0"
+    refused(longer + baseline.crc(longer), "length")
     refused(b"", "not a baseline")
 
 
