@@ -14,4 +14,4 @@ def test_the_loop_on_a_limit(name):
 
 
 def test_there_are_the_cases():
-    assert len(limit_cases.CASES) == 24
+    assert len(limit_cases.CASES) == 26
