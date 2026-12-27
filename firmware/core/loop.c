@@ -403,13 +403,22 @@ void loop_late_commit(struct loop *l)
     l->late = true;
 }
 
+/* A sum is larger than a channel's can be: the bounds of the arithmetic rest on that
+   size. */
+static bool past_limit(const int32_t sums[8])
+{
+    for (int i = 0; i < 8; i++)
+        if (sums[i] > LOOP_SUM_LIMIT || sums[i] < -LOOP_SUM_LIMIT)
+            return true;
+    return false;
+}
+
 void loop_update(struct loop *l, const int32_t sums[8], uint32_t lost, struct loop_result *r)
 {
     const struct loop_codes *c = &LOOP_CODES[l->signal];
     const int64_t ip = sums[2], qp = sums[3];
     const double re = (double)ip, im = (double)qp;
-    const double power = sum_power(ip, qp);
-    double error = 0.0, symbol = 0.0;
+    double power, error = 0.0, symbol = 0.0;
     bool valid = false, closes, whole, single;
     uint16_t events;
     uint64_t k, epoch;
@@ -426,6 +435,12 @@ void loop_update(struct loop *l, const int32_t sums[8], uint32_t lost, struct lo
         give(l, l->epoch, events | LOOP_EV_GAP, false, 0.0, lost, 0.0, r);
         return;
     }
+    if (past_limit(sums)) {
+        l->ended = LOOP_ENDED_SUM; /* nothing is taken from the dump, no count moves */
+        give(l, l->epoch, events | (lost ? LOOP_EV_GAP : 0), false, 0.0, lost, 0.0, r);
+        return;
+    }
+    power = sum_power(ip, qp);
     if (lost) {
         lose(l, lost);
         events |= LOOP_EV_GAP;

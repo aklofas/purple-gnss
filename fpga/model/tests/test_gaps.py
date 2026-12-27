@@ -24,6 +24,7 @@ from fpgamodel.loop import (
     ENDED_GAP,
     ENDED_LOCK,
     ENDED_NO,
+    ENDED_SUM,
     EV_GAP,
     EV_LATE,
     EV_SUM,
@@ -31,6 +32,7 @@ from fpgamodel.loop import (
     EV_SYNC,
     EV_WINDOW,
     GAP_LIMIT,
+    SUM_LIMIT,
     PilotTracker,
     Tracker,
     track_model,
@@ -337,6 +339,46 @@ def test_a_late_commit_is_one_event_and_changes_no_arithmetic(make):
     ending.late_commit()
     last = ending.update(dumps[1], GAP_LIMIT + 1)
     assert (last.ended, last.events) == (ENDED_GAP, EV_LATE | EV_GAP)
+
+
+@LOOPS
+def test_a_sum_past_the_channel_s_limit_ends_the_track(make):
+    dumps = scripted.tone(230, size=1_000_000, turn=TURN)
+
+    def results(field, value):
+        loop = make()
+        return loop, [loop.update(replace(d, **{field: value}) if d.epoch == 201 else d) for d in dumps]
+
+    for field in ("ie", "qe", "ip", "qp", "il", "ql", "ipd", "qpd"):
+        for sign in (1, -1):
+            # a sum at the limit is taken
+            loop, r = results(field, sign * SUM_LIMIT)
+            assert all(x.ended == ENDED_NO for x in r) and loop.epoch == 230, (field, sign)
+            # one count past it ends the track: nothing is taken from the dump, the words
+            # and the epoch are the last ones
+            loop, r = results(field, sign * (SUM_LIMIT + 1))
+            before, at, after = r[199], r[200], r[201:]
+            assert before.events == 0 and at == replace(before, ended=ENDED_SUM), (field, sign)
+            assert not loop.locked and loop.epoch == 200
+            assert all(x == replace(at, events=0) for x in after)
+
+
+@LOOPS
+def test_a_sum_past_the_limit_is_told_with_what_came_before_it(make):
+    # a late commit and three lost dumps before the dump that ends the track: both are
+    # told, and the lost dumps move no count
+    dumps = scripted.tone(230, size=1_000_000, turn=TURN)
+    loop = make()
+    r = [loop.update(d) for d in dumps[:200]]
+    loop.late_commit()
+    at = loop.update(replace(dumps[203], qp=-SUM_LIMIT - 1), 3)
+    assert at == replace(r[-1], ended=ENDED_SUM, events=EV_LATE | EV_GAP, gap=3)
+    assert loop.epoch == 200
+    # and the limit of the lost dumps is looked at first
+    loop = make()
+    r = [loop.update(d) for d in dumps[:200]]
+    at = loop.update(replace(dumps[203], qp=-SUM_LIMIT - 1), GAP_LIMIT + 1)
+    assert (at.ended, at.gap) == (ENDED_GAP, GAP_LIMIT + 1)
 
 
 @LOOPS

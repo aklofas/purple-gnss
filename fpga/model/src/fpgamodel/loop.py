@@ -158,9 +158,10 @@ N_CN0 = round(T_CN0 / CA_PERIOD)
 
 
 GAP_LIMIT = 100  # lost dumps in a row a loop rides through
+SUM_LIMIT = 1 << 24  # the largest size of a channel's sum
 
 # Why a track has ended
-ENDED_NO, ENDED_LOCK, ENDED_GAP, ENDED_CODE_HIGH = 0, 1, 2, 3
+ENDED_NO, ENDED_LOCK, ENDED_GAP, ENDED_CODE_HIGH, ENDED_SUM = 0, 1, 2, 3, 4
 # What happened at one dump: a lock window closed; a coherent sum was completed, and the loop
 # coasted on it; the secondary code was found, or its sync dropped; dumps were lost before
 # this one; the step words of the dump before reached the channel late; a data symbol ended
@@ -176,10 +177,11 @@ class StepResult:
     `carr_step` (32 bits) and `code_step` (34 bits) are the words for the channel, made from
     `doppler` (Hz) and `rate_offset` (chips per second). `ended` is ENDED_NO while the track
     goes on; otherwise the reason: the lock was lost (ENDED_LOCK), too many dumps were lost
-    (ENDED_GAP), or the code word's high part is no longer the one the channel was started
+    (ENDED_GAP), the code word's high part is no longer the one the channel was started
     with (ENDED_CODE_HIGH; the channel takes only the low part while it runs, and a tracked
-    rate cannot cross a quarter of the sample rate). An update of a loop that has ended
-    changes nothing and gives the last result again without its events.
+    rate cannot cross a quarter of the sample rate), or a dump held a sum larger than a
+    channel's can be (ENDED_SUM: nothing is taken from that dump). An update of a loop that
+    has ended changes nothing and gives the last result again without its events.
 
     `events` are the EV_ bits of this dump alone. `sync_origin` and `sync_polarity` are the
     secondary code's, set with EV_SYNC and kept; `gap` is the count of lost dumps, with
@@ -244,6 +246,15 @@ def _check_start(fs: float, f_if: float, doppler: float, cn0: float) -> None:
         raise ValueError(
             f"a carrier at {f_if + doppler} Hz is not inside half the sample rate of {fs} Hz"
         )
+
+
+def _past_limit(dump: Dump) -> bool:
+    """A sum of the dump is larger than a channel's can be: the bounds of the loops'
+    arithmetic rest on that size."""
+    for s in (dump.ie, dump.qe, dump.ip, dump.qp, dump.il, dump.ql, dump.ipd, dump.qpd):
+        if abs(s) > SUM_LIMIT:
+            return True
+    return False
 
 
 def _sum(x):
@@ -377,6 +388,9 @@ class Tracker:
         if lost > GAP_LIMIT:
             self.ended = ENDED_GAP  # nothing is taken from the dump, no count moves
             return self._result(self.epoch, events | EV_GAP, nan, lost)
+        if _past_limit(dump):
+            self.ended = ENDED_SUM  # nothing is taken from the dump, no count moves
+            return self._result(self.epoch, events | (EV_GAP if lost else 0), nan, lost)
         if self._last_epoch is not None and dump.epoch != self._last_epoch + 1 + lost:
             raise ValueError(
                 f"dump epoch {dump.epoch} after {self._last_epoch} with {lost} lost: "
@@ -637,6 +651,9 @@ class PilotTracker:
         if lost > GAP_LIMIT:
             self.ended = ENDED_GAP  # nothing is taken from the dump, no count moves
             return self._result(self.epoch, events | EV_GAP, nan, lost)
+        if _past_limit(dump):
+            self.ended = ENDED_SUM  # nothing is taken from the dump, no count moves
+            return self._result(self.epoch, events | (EV_GAP if lost else 0), nan, lost)
         if self._last_epoch is not None and dump.epoch != self._last_epoch + 1 + lost:
             raise ValueError(
                 f"dump epoch {dump.epoch} after {self._last_epoch} with {lost} lost: "

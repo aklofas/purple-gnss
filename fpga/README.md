@@ -1043,7 +1043,7 @@ nothing and gives the last result again without its events.
 | `epoch` | the loop's count of the dump, from 1; 0 for a partial first dump it skipped |
 | `carr_step`, `code_step` | the words for the channel, 32 and 34 bits |
 | `doppler`, `rate_offset` | what the words were made from: the Doppler in Hz and the chips per second the DLL adds to the Doppler-scaled chip rate |
-| `ended` | 0 while the track goes on; else why it ended: 1 the lock was lost, 2 more dumps were lost than a loop rides through, 3 the code word's high part is no longer the one the channel was started with |
+| `ended` | 0 while the track goes on; else why it ended: 1 the lock was lost, 2 more dumps were lost than a loop rides through, 3 the code word's high part is no longer the one the channel was started with, 4 a dump held a sum larger than a channel's can be (above 2^24 in size: nothing is taken from that dump) |
 | `events` | bits, of this dump alone: 1 a lock window closed, 2 a 20 ms sum was completed, 4 the loop coasted on it, 8 the secondary code was found, 16 its sync was dropped, 32 dumps were lost before this one, 64 the step words of the dump before reached the channel late, 128 a data symbol ended |
 | `sync_origin`, `sync_polarity` | the secondary code's, set with event 8 and kept |
 | `gap` | the dumps lost, with event 32 |
@@ -1113,10 +1113,10 @@ among them:
   `loops/record/` of the captures directory, with their digests in
   `fpga/model/tests/streams_of_record.sha256`; a loop fed a stream's sums gives the
   stream's results in every field (`test_streams_of_record.py`).
-- **The edge vectors**: 37 small streams in `fpga/model/tests/vectors/` whose dumps are
+- **The edge vectors**: 38 small streams in `fpga/model/tests/vectors/` whose dumps are
   made by hand (`make_vectors.py`), for what a recording does not reach: the schedules'
   boundaries, undefined angles, lost dumps, a sync on a wrong alignment, sums at the limit
-  of coherence and of the channel, a dead input, noise alone. The events each must show
+  of coherence and of the channel and one past it, a dead input, noise alone. The events each must show
   were worked out by hand before the vectors were filled (`test_vectors.py`).
 - **The limit cases** (`limit_cases.py`, `test_limit_cases.py`): dump sequences that stand
   on a limit of a decision or one count off it, by integers, each with what the loop must

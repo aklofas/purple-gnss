@@ -125,7 +125,7 @@ def test_the_m7_build_equals_every_vector_in_words_and_decisions(name, tmp_path)
 
 
 def test_there_are_the_streams_and_the_vectors():
-    assert len(RECORD_STREAMS) == 37 and len(VECTOR_NAMES) == 37
+    assert len(RECORD_STREAMS) == 37 and len(VECTOR_NAMES) == 38
 
 
 @pytest.mark.parametrize("name", ["l1-ramp-down", "l5-sums", "e5a-symbols-plus"])
