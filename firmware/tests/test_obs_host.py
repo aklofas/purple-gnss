@@ -1,17 +1,25 @@
 """A running receiver's rules in the core, built for the host, against the model.
 
-The navigation data decode, the data set store, the observations and the fix are the
-model's (`fpgamodel.nav`, `fpgamodel.store`, `fpgamodel.obs`, `fpgamodel.fix`) in C. The
+The navigation data decode, the data set store, the observations, the fix and the log are
+the model's (`fpgamodel.nav`, `fpgamodel.store`, `fpgamodel.obs`, `fpgamodel.fix`,
+`fpgamodel.obslog`) in C. The
 model's own cases on prompts, blocks, results and skies made by hand run here once more
 with the core beside the model: every dump, block, set, epoch and question goes to both,
 each answer of the core's must be the model's in every field, a double by its bits, and
 the case's own assertions are then made of what the core gave. The reference tracks' prompts likewise, as integers. Two
 builds are held to it, as the loops' are: the one that does not optimize and the one with
 -O2; a third, built under the sanitizers, runs this file once more (`test_sanitized.py`).
+
+The sessions of record are the whole of it: each one's streams and latch sets go through
+the loops, the decode, the store, the observations, the fix and the log in C, and the
+bytes that come out are the session's log of record.
 """
 
 import ctypes
+import functools
 import os
+import zlib
+from collections import Counter
 from dataclasses import replace
 from fractions import Fraction
 from math import inf, nan, nextafter, pi
@@ -22,6 +30,7 @@ import baseline
 import handmade
 import numpy as np
 import pytest
+import record_sessions
 import test_fix
 import test_nav
 import test_obs_latch
@@ -30,13 +39,14 @@ import test_store
 from conftest import capture_file, needs_record, skip_or_fail
 from pyrx import lnav
 from pyrx.gpstime import WEEK_S
+from pyrx.signalspec import SIGNALS
 
 import corelib
 import obslib
-from fpgamodel import fix, nav, store
+from fpgamodel import fix, nav, obslog, session, store, stream
 from fpgamodel import obs as rules
 from fpgamodel.channel import Measurement, nco_step
-from fpgamodel.loop import EV_COAST, EV_SUM, GAP_LIMIT
+from fpgamodel.loop import EV_COAST, EV_SUM, GAP_LIMIT, PilotTracker, Tracker
 from fpgamodel.nav import (
     NAV_EV_BLOCK,
     NAV_EV_PHASE,
@@ -50,6 +60,8 @@ from fpgamodel.store import EVT_DATA_SET, DataSet
 BUILDS = (
     (Path(os.environ["OBS_LIB"]),) if os.environ.get("OBS_LIB") else ("libcore.so", "libcore_o2.so")
 )
+# and takes two of the sessions of record
+SESSIONS = ("parked-1s", "drive-100ms") if os.environ.get("OBS_LIB") else record_sessions.OF_RECORD
 NAV_BYTES = 8200  # sizeof(struct nav)
 STORE_BYTES = 20808  # sizeof(struct eph_store)
 RX_BYTES = 88712  # sizeof(struct obs_rx) with its 32 slots
@@ -1731,3 +1743,233 @@ def test_a_receiver_far_north_and_far_south(obs, latitude):
     f = solve(FixState(), cases.epoch([cases.cell(s, cases.TOW, x=x) for s in sets]), held_of(sets))
     assert f.status == fix.FIX_OK and test_fix.off(f.position, x) < 1e-5
     assert len(test_fix.prns(f)) == 8
+
+
+# The log
+
+
+def logged(slots: int) -> list[tuple[int, object]]:
+    """Records made by hand, some of each type, as (type, the model's value); one epoch has
+    `slots` cells."""
+    cells = (
+        rules.Cell("G", 4, "L1CA", 21_234_567.125, -1234.5, 1500.25, 44.5, 1, 0x21, False),
+        rules.Cell("G", 4, "L5", 21_234_568.5, None, 1120.0, 39.0, 0, 0, True),
+        rules.Cell("E", 36, "E5A", 2.5e7, 0.0, -3000.0, 51.5, 3, 0xFFFF, True),
+    )
+    full = tuple(replace(cells[0], prn=k + 1, pseudorange=2e7 + k / 7) for k in range(slots))
+    b = test_store.block(4, test_store.COUNT, handmade.PAGE)
+    zeros = (0.0, 0.0, 0.0)
+    return [
+        (obslog.REC_HEADER, obslog.LogHeader(0x001F0500, 24_000_000, 1, 1000, 10)),
+        (obslog.REC_HEADER, obslog.LogHeader(0xFEDCBA98, 81_838_000, 5, 100, 0xFF)),
+        (obslog.REC_EPOCH, rules.EpochRecord(2**33 + 5, 2**47 + 123, 208_800_000, 2400, cells)),
+        (obslog.REC_EPOCH, rules.EpochRecord(1, 2, 3, None, ())),
+        (obslog.REC_EPOCH, rules.EpochRecord(7, 8, 604_799_999, 0xFFFE, full)),
+        (obslog.REC_BLOCK, (0, b)),
+        (obslog.REC_BLOCK, (31, replace(b, prn=32, first_dump=2**40 + 3, d29=1, d30=0))),
+        (obslog.REC_BLOCK, (9, replace(b, d29=0, d30=1, bits=1 - b.bits))),
+        (
+            obslog.REC_FIX,
+            fix.Fix(
+                208_800_000, 2400, fix.FIX_OK, {"G": 0x15, "E": 0x80000001},
+                (-849649.5, -4818602.25, 4078178.125), {"G": 4321.0, "E": 4351.5},
+                (3.0, -4.0, 1.5), 87.5,
+            ),
+        ),
+        (obslog.REC_FIX, fix.Fix(5, None, fix.FIX_FEW, {}, zeros, {}, zeros, 0.0)),
+        (obslog.REC_FIX, fix.Fix(6, 1, fix.FIX_OK, {"G": 1}, (1.0, 2.0, 3.0), {"G": -0.5}, zeros, -1.0)),
+        (obslog.REC_EVENT, (rules.EVT_CLOCK_SET, -1)),
+        (obslog.REC_EVENT, (EVT_DATA_SET, 7)),
+        (obslog.REC_EVENT, (rules.EVT_TRACK_END, 31)),
+    ]  # fmt: skip
+
+
+def test_a_record_s_frame_is_the_model_s(obs):
+    longest = 0
+    for kind, content in logged(obs.slots):
+        want = obslog.frame(kind, obslog.encode(kind, content))
+        assert obslib.frame(obs, kind, content) == want, (kind, content)
+        assert obslib.frame(obs, kind, content, room=len(want)) == want
+        # a buffer one byte short takes nothing of it
+        assert obslib.frame(obs, kind, content, room=len(want) - 1) == b""
+        assert obslib.frame(obs, kind, content, room=0) == b""
+        longest = max(longest, len(want))
+    assert longest == obs.log_max  # the epoch with a cell a slot
+
+
+def test_the_crc_is_zlib_s(obs):
+    rng = np.random.default_rng(21)
+    for n in (0, 1, 2, 3, 4, 5, 8, 255, 256, 4000):
+        data = rng.bytes(n)
+        assert obs.lib.olog_crc(data, n) == zlib.crc32(data)
+
+
+NAMES = {
+    obslog.REC_HEADER: ("HEADER", obslog.HEADER),
+    obslog.REC_EPOCH: ("EPOCH", None),
+    obslog.REC_BLOCK: ("BLOCK", obslog.BLOCK),
+    obslog.REC_FIX: ("FIX", obslog.FIX),
+    obslog.REC_EVENT: ("EVENT", obslog.EVENT),
+}
+
+
+def _field(kind: int, got: bytes, want: bytes) -> str:
+    """The first field in which two payloads of one type differ."""
+    if len(got) != len(want):
+        return f"{len(got)} bytes where {len(want)} are due"
+    cells = (len(want) - obslog.EPOCH.itemsize) // obslog.OBSERVATION.itemsize
+    dtype = obslog.epoch_dtype(cells) if kind == obslog.REC_EPOCH else NAMES[kind][1]
+    g, w = np.frombuffer(got, dtype)[0], np.frombuffer(want, dtype)[0]
+    for name in dtype.names:
+        if name != "obs":
+            if g[name].tobytes() != w[name].tobytes():
+                return f"{name} {g[name].tolist()!r} where {w[name].tolist()!r} is due"
+            continue
+        for i, (x, y) in enumerate(zip(g["obs"], w["obs"], strict=True)):
+            for field in obslog.OBSERVATION.names:
+                if x[field].tobytes() != y[field].tobytes():
+                    return f"cell {i}, {field} {x[field].item()!r} where {y[field].item()!r} is due"
+    raise AssertionError("payloads that differ in no field")
+
+
+def first_difference(got: bytes, want: bytes) -> str | None:
+    """Where the log `got` first differs from `want`: the record by its type and its index
+    among the records of that type, and the field. None for two logs that are one."""
+    if got == want:
+        return None
+    ours, theirs = obslog.split(got)[0], obslog.split(want)[0]
+    seen = Counter()
+    for (_, kind, payload), (_, due, payload_due) in zip(ours, theirs, strict=False):
+        if kind != due:
+            return f"record {sum(seen.values())}: {NAMES[kind][0]} where {NAMES[due][0]} is due"
+        if payload != payload_due:
+            return f"{NAMES[kind][0]} {seen[kind]}: {_field(kind, payload, payload_due)}"
+        seen[kind] += 1
+    if len(ours) != len(theirs):
+        return f"{len(ours)} records where {len(theirs)} are due"
+    return "bytes that are no whole frame"
+
+
+def test_a_difference_of_two_logs_is_named():
+    records = logged(4)
+    want = obslog.pack(records)
+    assert first_difference(want, want) is None
+    at = next(i for i, (kind, _) in enumerate(records) if kind == obslog.REC_EPOCH)
+    e = records[at][1]
+    cells = (e.cells[0], replace(e.cells[1], doppler=1.0), *e.cells[2:])
+    other = [*records[:at], (obslog.REC_EPOCH, replace(e, cells=cells)), *records[at + 1 :]]
+    named = first_difference(obslog.pack(other), want)
+    assert named.startswith("EPOCH 0: cell 1, doppler") and named.endswith("where 1120.0 is due")
+    other = [
+        *records[: at + 1],
+        (obslog.REC_EPOCH, replace(records[at + 1][1], week=7)),
+        *records[at + 2 :],
+    ]
+    assert first_difference(obslog.pack(other), want).startswith("EPOCH 1: week")
+    other = [*records[:-2], (obslog.REC_EVENT, (EVT_DATA_SET, 8)), records[-1]]
+    assert first_difference(obslog.pack(other), want).startswith("EVENT 1: slot")
+    other = [*records[:at], records[-1], *records[at + 1 :]]
+    assert first_difference(obslog.pack(other), want) == f"record {at}: EVENT where EPOCH is due"
+    short = obslog.pack(records[:-1])
+    assert (
+        first_difference(short, want) == f"{len(records) - 1} records where {len(records)} are due"
+    )
+    assert first_difference(want + b"\xa5", want) == "bytes that are no whole frame"
+    longer = (e.cells[0], *e.cells)
+    other = [*records[:at], (obslog.REC_EPOCH, replace(e, cells=longer)), *records[at + 1 :]]
+    assert "bytes where" in first_difference(obslog.pack(other), want)
+
+
+_streams = functools.cache(record_sessions.streams_of)
+
+
+@pytest.mark.parametrize("name", SESSIONS)
+def test_every_byte_of_every_session(obs, name):
+    needs_record()
+    header, sets = session.read(record_sessions.session_file(name))
+    warm = test_fix.warm_sets() if header.warm else ()
+    got = obslib.run_session(obs, header, sets, _streams(header.set_name), warm)
+    want = record_sessions.log_file(name).read_bytes()
+    assert got == want, first_difference(got, want)
+
+
+@functools.cache
+def made_session():
+    """The parked session with what the sessions of record do not have: a track that is
+    told of lost dumps, one of late commits, one whose loop skips no first dump, a slot
+    that some sets do not hold, and a set that latched a slot one dump before a block of
+    its decodes. The changed tracks' records are the model's loop's on what they are told.
+    (Header, sets, streams, the model's log.)"""
+    header, sets = session.read(record_sessions.session_file("parked-1s"))
+    streams = dict(_streams(header.set_name))
+    lost, late, absent, early, plain = 0, 1, 2, 3, len(header.tracks) - 1
+
+    def again(slot: int, told: np.ndarray, **start) -> None:
+        name = header.tracks[slot][0]
+        h = replace(streams[name][0], **start)
+        args = (h.fs, h.f_if, h.doppler0, h.cn0_0, h.skip_first)
+        spec = SIGNALS[h.signal]
+        tracker = PilotTracker(spec, h.prn, *args) if spec.pilot else Tracker(*args)
+        streams[name] = (h, stream.replay(tracker, told))
+
+    records = streams[header.tracks[lost][0]][1]
+    under_way = {s.slots[lost].epoch for s in sets}
+    first = next(i for i in range(9000, 9900) if not under_way & set(range(i - 5, i + 10)))
+    told = np.concatenate([records[:first], records[first + 3 :]])
+    told["lost"][first] = 3
+    again(lost, told)
+    told = streams[header.tracks[late][0]][1].copy()
+    told["late"][[7000, 7001, 15000]] = 1
+    again(late, told)
+    again(plain, streams[header.tracks[plain][0]][1], skip_first=False)
+    # the dump at which the slot's third block decodes, after the clock is set
+    h, records = streams[header.tracks[early][0]]
+    decoder = nav.Decoder(h.prn)
+    blocks = [
+        n
+        for n, p in enumerate(records["sums"][1:, 2].tolist())
+        if decoder.dump(n, p).block is not None
+    ]
+    decodes = blocks[2]
+    k = next(i for i, s in enumerate(sets) if s.slots[early].epoch - 1 >= decodes)
+    assert sets[k - 1].slots[early].epoch - 1 < decodes - 1
+    made = []
+    for i, s in enumerate(sets):
+        slots = dict(s.slots)
+        if i % 3 == 1:
+            del slots[absent]
+        if i == k:
+            slots[early] = replace(slots[early], epoch=decodes)  # the dump before is under way
+        made.append(session.LatchSet(s.seq, s.sample, slots))
+    log = session.log(header, session.run(header, made, streams))
+    kinds = Counter(kind for _, kind, _ in obslog.split(log)[0])
+    assert kinds[obslog.REC_EPOCH] > 10 and kinds[obslog.REC_BLOCK] > 20, kinds
+    return header, made, streams, log
+
+
+def test_a_session_with_what_the_sessions_of_record_do_not_have(obs):
+    needs_record()
+    header, sets, streams, want = made_session()
+    got = obslib.run_session(obs, header, sets, streams)
+    assert got == want, first_difference(got, want)
+    assert want != record_sessions.log_file("parked-1s").read_bytes()
+
+
+def test_a_session_the_core_does_not_take(obs):
+    needs_record()
+    header, sets = session.read(record_sessions.session_file("parked-1s"))
+    streams = _streams(header.set_name)
+    with pytest.raises(ValueError, match="a start the core refuses"):
+        obslib.run_session(obs, replace(header, fs_den=0), sets, streams)
+    with pytest.raises(ValueError, match="a start the core refuses"):
+        obslib.run_session(obs, replace(header, tracks=header.tracks * 4), sets, streams)
+    # a quarter chip past the code of the first slot the set holds
+    slot, m = min(sets[5].slots.items())
+    past = replace(sets[5], slots=sets[5].slots | {slot: replace(m, chip_q=2**31)})
+    with pytest.raises(ValueError, match="a latch set the receiver does not take"):
+        obslib.run_session(obs, header, [*sets[:5], past, *sets[6:]], streams)
+    whole = obslib.run_session(obs, header, sets, streams)
+    assert obslib.run_session(obs, header, sets, streams, room=len(whole)) == whole
+    for short in (len(whole) - 1, len(whole) - 100, 20, 0):
+        with pytest.raises(ValueError, match="a log longer than its buffer"):
+            obslib.run_session(obs, header, sets, streams, room=short)

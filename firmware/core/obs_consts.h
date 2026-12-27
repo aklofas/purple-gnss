@@ -1,7 +1,7 @@
 /* The constants a running receiver's rules are built with. Written by
    tools/gen_obs_consts.py from the model (fpgamodel.nav, fpgamodel.store, fpgamodel.obs,
-   fpgamodel.fix) and from pyrx where the model takes them from there. Do not edit: change
-   the model and generate again. */
+   fpgamodel.fix, fpgamodel.obslog) and from pyrx where the model takes them from there.
+   Do not edit: change the model and generate again. */
 #ifndef OBS_CONSTS_H
 #define OBS_CONSTS_H
 
@@ -160,5 +160,21 @@ static const double FIX_IONO_DEFAULT[8] = {
     1.118e-08, -7.451e-09, -5.961e-08, 1.192e-07,
     116700.0, -229400.0, -131100.0, 1049000.0,
 };
+
+/* The log: a frame, the records' types and their payloads. */
+#define OLOG_SYNC         0xA5u /* a frame's first byte */
+#define OLOG_FORMAT       1u /* the format's version, in a log's header */
+#define OLOG_OVERHEAD     8u /* the bytes of a frame around its payload */
+#define OLOG_REC_HEADER   1u
+#define OLOG_REC_EPOCH    2u
+#define OLOG_REC_BLOCK    3u
+#define OLOG_REC_FIX      4u
+#define OLOG_REC_EVENT    5u
+#define OLOG_HEADER_BYTES 17u /* the bytes of a record's payload */
+#define OLOG_EPOCH_BYTES  23u /* before its cells */
+#define OLOG_CELL_BYTES   38u
+#define OLOG_BLOCK_BYTES  51u
+#define OLOG_FIX_BYTES    87u
+#define OLOG_EVENT_BYTES  2u
 
 #endif

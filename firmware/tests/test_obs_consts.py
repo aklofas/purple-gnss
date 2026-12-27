@@ -87,6 +87,25 @@ def test_the_fix_s_values_are_the_model_s():
     assert table("FIX_IONO_DEFAULT") == [*fix.IONO_DEFAULT.alpha, *fix.IONO_DEFAULT.beta]
 
 
+def test_the_log_s_values_are_the_model_s():
+    d = {
+        name: int(value.rstrip("u"), 0)
+        for name, value in defined().items()
+        if name.startswith("OLOG_")
+    }
+    assert d.pop("OLOG_SYNC") == obslog.SYNC == 0xA5
+    assert d.pop("OLOG_FORMAT") == obslog.FORMAT
+    assert d.pop("OLOG_OVERHEAD") == obslog.OVERHEAD == len(obslog.frame(1, b""))
+    for kind in ("HEADER", "EPOCH", "BLOCK", "FIX", "EVENT"):
+        assert d.pop(f"OLOG_REC_{kind}") == getattr(obslog, f"REC_{kind}")
+    sizes = {"HEADER": obslog.HEADER, "EPOCH": obslog.EPOCH, "CELL": obslog.OBSERVATION,
+             "BLOCK": obslog.BLOCK, "FIX": obslog.FIX, "EVENT": obslog.EVENT}  # fmt: skip
+    for name, dtype in sizes.items():
+        assert d.pop(f"OLOG_{name}_BYTES") == dtype.itemsize
+    assert d == {}
+    assert obslog.epoch_dtype(3).itemsize == obslog.EPOCH.itemsize + 3 * obslog.OBSERVATION.itemsize
+
+
 def test_the_parity_masks_are_the_table_s():
     text = HEADER.read_text()
     masks = [int(m, 16) for m in re.findall(r"0x([0-9A-F]{6})u", text.split("NAV_PARITY_TAPS")[1])]

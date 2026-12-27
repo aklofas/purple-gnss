@@ -33,8 +33,10 @@ def test_no_fused_multiply_add_in_the_core_s_objects():
     for obj in objects:
         text = _disassembly(obj)
         # the arithmetic is there to be read: double products and sums (the decode has one
-        # comparison in doubles, a product and a quotient)
-        assert "vmul.f64" in text and ("vadd.f64" in text or obj.stem == "nav"), obj.name
+        # comparison in doubles, a product and a quotient; the log has none: it writes a
+        # double's bits)
+        if obj.stem != "olog":
+            assert "vmul.f64" in text and ("vadd.f64" in text or obj.stem == "nav"), obj.name
         assert FUSED.search(text) is None, f"{obj.name}: {FUSED.search(text)[0]}"
 
 
@@ -45,10 +47,12 @@ def test_an_update_moves_no_structure_through_the_c_library():
     # decoder's and the store's, and a decoder that starts over clears its twenty counts;
     # a data set from outside is copied in, once a satellite. The observations take a
     # result and a carrier word, at every dump, without one; a set clears what it works
-    # with and an epoch is copied out, at most once a strobe
+    # with and an epoch is copied out, at most once a strobe. The log writes its bytes
+    # one by one
     moves = {
         "loop": {(".text.loop_init", "memset")},
         "eph": {(".text.eph_init", "memset"), (".text.eph_load", "memcpy")},
+        "olog": set(),
     }
     per_dump = (".text.obs_dump", ".text.obs_turns_word", ".text.hold", ".text.pilot", ".text.until")
     for obj in _core_objects():
@@ -72,7 +76,8 @@ def test_an_update_moves_no_structure_through_the_c_library():
             assert not [call for call in calls if call[0].startswith(per_dump)], calls
         else:
             assert calls == moves[obj.stem], (obj.name, calls)
-        assert f".text.{obj.stem}_{'update' if obj.stem == 'loop' else 'init'}" in sections
+        entry = {"loop": "update", "olog": "epoch"}.get(obj.stem, "init")
+        assert f".text.{obj.stem}_{entry}" in sections
 
 
 def test_the_detector_sees_one(tmp_path):
