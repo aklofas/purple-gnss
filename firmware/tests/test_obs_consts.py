@@ -11,7 +11,7 @@ from pyrx.signalspec import SIGNALS
 
 import corelib
 import obslib
-from fpgamodel import nav, obslog, store
+from fpgamodel import fix, nav, obslog, store
 from fpgamodel import obs as rules
 from fpgamodel.loop import GAP_LIMIT
 
@@ -62,6 +62,29 @@ def test_a_signal_has_one_code_for_the_loops_the_observations_and_the_log():
         assert int(d[f"OBS_CHIPS_{name}"].rstrip("u")) == chips
         assert rules.code_units(name) == 4 * chips << 32
     assert list(rules.SYSTEMS) == sorted(rules.SYSTEMS, key=obslog.SIGNAL_CODES.get)
+
+
+def test_the_fix_s_values_are_the_model_s():
+    d, text = defined(), HEADER.read_text()
+    assert [int(d[f"FIX_{name}"]) for name in ("OK", "FEW", "GDOP", "RESIDUAL", "DIVERGED")] == [
+        fix.FIX_OK, fix.FIX_FEW, fix.FIX_GDOP, fix.FIX_RESIDUAL, fix.FIX_DIVERGED,
+    ]  # fmt: skip
+    assert float.fromhex(d["FIX_MASK"]) == fix.MASK and float(d["FIX_MAX_GDOP"]) == fix.FIX_MAX_GDOP
+    assert float.fromhex(d["FIX_F_REL"].strip("()")) == fix.F_REL < 0.0
+    assert float.fromhex(d["FIX_LAMBDA_L1"]) == fix.LAMBDA_L1
+    assert int(d["FIX_SIGNAL_GALILEO"].rstrip("u")) == obslog.SIGNAL_CODES["E1"]
+    assert int(d["FIX_MAX_PRN"].rstrip("u")) == fix.MAX_PRN
+
+    def table(name: str) -> list[float]:
+        return [
+            float(v)
+            for v in re.search(rf"{name}\[\d+\] = \{{([^}}]+)\}}", text)[1].split(",")
+            if v.strip()
+        ]
+
+    assert table("FIX_URA_BOUNDS") == list(fix.URA_BOUNDS)
+    assert table("FIX_CHI2") == list(fix._CHI2[:32])
+    assert table("FIX_IONO_DEFAULT") == [*fix.IONO_DEFAULT.alpha, *fix.IONO_DEFAULT.beta]
 
 
 def test_the_parity_masks_are_the_table_s():

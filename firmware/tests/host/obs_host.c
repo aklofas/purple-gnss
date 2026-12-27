@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "eph.h"
+#include "fix.h"
 #include "nav.h"
 #include "obs.h"
 
@@ -24,6 +25,8 @@ const uint32_t obs_host_sizeof_obs_latch_set = sizeof(struct obs_latch_set);
 const uint32_t obs_host_sizeof_obs_sampled = sizeof(struct obs_sampled);
 const uint32_t obs_host_sizeof_obs_cell = sizeof(struct obs_cell);
 const uint32_t obs_host_sizeof_obs_epoch = sizeof(struct obs_epoch);
+const uint32_t obs_host_sizeof_fix_state = sizeof(struct fix_state);
+const uint32_t obs_host_sizeof_fix = sizeof(struct fix);
 const uint32_t obs_host_slots = OBS_SLOTS;
 const uint32_t obs_host_queue = OBS_QUEUE;
 
@@ -47,4 +50,15 @@ int obs_host_clock(const struct obs_rx *rx, struct obs_clock *clock, int32_t *sl
     *slot = rx->clock_slot;
     *skipped = rx->skipped;
     return rx->has_clock;
+}
+
+/* What a fix left the next: the passes of the last call, and 1 with the last fix's
+   position when there is one. */
+int obs_host_fix_state(const struct fix_state *state, double *position, uint32_t *passes)
+{
+    position[0] = state->position[0];
+    position[1] = state->position[1];
+    position[2] = state->position[2];
+    *passes = state->passes;
+    return state->has_position;
 }
