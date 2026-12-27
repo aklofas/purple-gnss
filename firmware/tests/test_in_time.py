@@ -511,15 +511,27 @@ def test_a_repeat_on_the_last_tick_is_not_in_time(late, in_time):
     assert svc.verdicts == [(K, 1, in_time, allowed(1000) + late)]
 
 
-def test_programming_a_slot_drops_the_commits_that_wait_for_a_check():
+def test_programming_a_slot_tells_the_commits_that_wait_for_a_check_as_not_shown():
     core, svc = serving()
-    e = idle(core, svc)
-    core.land(K)
-    serve(core, svc, e + 500)
+    for _ in range(2):
+        e = idle(core, svc, at=core.clock + 3000)
+        core.land(K)
+        serve(core, svc, e + 500)
+    assert svc.verdicts == []
     del core.regs[R.ch(K, R.CH_CTRL)]  # disabled, as a slot is before it is programmed
     cfg = slot_cfg([0, 0], code_len=64, integ=1)
     assert svc.lib.link_slot_program(K, byref(cfg)) == OK
-    assert settle(core, svc) == []
+    # no check covered them, and none will: the slot's counts begin again. The handler
+    # hears of each once, in their order
+    told = [(K, 1, 0, 500 + SERVICE), (K, 2, 0, 500 + SERVICE)]
+    assert svc.verdicts == told
+    assert settle(core, svc) == told
+    # and of the commits after the programming as ever
+    e = idle(core, svc, at=core.clock + 3000)
+    core.count[K] = 0
+    core.land(K)
+    serve(core, svc, e + 500)
+    assert [v[:2] for v in settle(core, svc)] == [(K, 1), (K, 2), (K, 1)]
 
 
 def spoil_counters(core: Core) -> None:
