@@ -9,8 +9,10 @@ from conftest import FIRMWARE
 from pyrx import bitsync, lnav
 from pyrx.signalspec import SIGNALS
 
+import corelib
 import obslib
-from fpgamodel import nav, store
+from fpgamodel import nav, obslog, store
+from fpgamodel import obs as rules
 from fpgamodel.loop import GAP_LIMIT
 
 GENERATOR = FIRMWARE / "tools" / "gen_obs_consts.py"
@@ -37,6 +39,29 @@ def test_the_values_are_the_model_s():
     assert int(d["NAV_PREAMBLE"].rstrip("u"), 16) == int("".join(map(str, lnav.PREAMBLE)), 2)
     assert int(d["NAV_EV_RESTART"].rstrip("u")) == nav.NAV_EV_RESTART
     assert int(d["EVT_DATA_SET"]) == store.EVT_DATA_SET
+
+
+def test_the_observations_values_are_the_model_s():
+    d = defined()
+    assert int(d["OBS_HISTORY"].rstrip("u")) == rules.HISTORY == 16
+    assert int(d["OBS_TRAVEL_MS"]) == rules.TRAVEL_MS and int(d["OBS_AGREE_MS"]) == rules.AGREE_MS
+    assert float(d["OBS_TURN_LIMIT"]) == rules.TURN_LIMIT
+    # a value no short decimal names is written by its bits
+    assert float.fromhex(d["OBS_M_PER_MS"]) == rules.M_PER_MS == 299792.458
+    assert float.fromhex(d["OBS_NEAR_WRAP"]) == rules.NEAR_WRAP
+    assert int(d["OBS_CAUSE_NAMED"].rstrip("u")) == rules.CAUSE_NAMED
+    assert int(d["OBS_NO_WEEK"].rstrip("u"), 16) == obslog.NO_WEEK
+    assert int(d["OBS_FLAG_PHASE"]) == obslog.FLAG_PHASE
+    assert int(d["EVT_SET_LATE"]) == rules.EVT_SET_LATE
+
+
+def test_a_signal_has_one_code_for_the_loops_the_observations_and_the_log():
+    d = defined()
+    for name, chips in (("L1CA", 1023), ("L5", 10230), ("E5A", 10230)):
+        assert corelib.SIGNALS[name] == obslog.SIGNAL_CODES[name]
+        assert int(d[f"OBS_CHIPS_{name}"].rstrip("u")) == chips
+        assert rules.code_units(name) == 4 * chips << 32
+    assert list(rules.SYSTEMS) == sorted(rules.SYSTEMS, key=obslog.SIGNAL_CODES.get)
 
 
 def test_the_parity_masks_are_the_table_s():

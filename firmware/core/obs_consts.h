@@ -56,4 +56,50 @@ static const uint8_t NAV_PARITY_D29[6] = {1, 0, 1, 0, 0, 1};
 #define EVT_SEQ_REPEAT  7
 #define EVT_DATA_SET    8
 
+/* The observations. */
+#define OBS_TRAVEL_MS       68 /* the travel time that sets the clock */
+#define OBS_AGREE_MS        25 /* transmit times this close agree */
+#define OBS_AGREE_MIN       3u /* and this many in agreement outvote the others */
+#define OBS_HISTORY         16u /* results back for which a slot keeps its state */
+#define OBS_GRID_NS         1000 /* an L5 pilot's distance from its L1 slot's periods, at most */
+#define OBS_SYNC_STANDS     10u /* coherent sums after which a pilot's sync has stood */
+#define OBS_E5A_TRAVEL_MS   22 /* the least travel time an E5a pilot's time is chosen with */
+#define OBS_E5A_SPAN_MS     100 /* and the ms of travel times above it */
+#define OBS_TURN_LIMIT      0.25 /* cycles of residual past which a count of turns is not believed */
+#define OBS_START_DUMPS     2000 /* dumps of a track whose phases carry the lost-lock bit */
+#define OBS_FADE_DUMPS      50u /* held dumps that are a fade */
+#define OBS_FADE_SPAN_DUMPS 500 /* within this many dumps */
+#define OBS_COAST_RETURN    20 /* dumps after a coasted sum that carry it */
+#define OBS_NEAR_WRAP       0x1.6666666666666p-2 /* 0.35, cycles: a sum's phase error this large is near the wrap */
+#define OBS_PLI_LOCKED      0.25 /* a lock window is locked from this value on */
+#define OBS_WEEK_MS         INT64_C(604800000)
+#define OBS_M_PER_MS        0x1.24c41d4fdf3b6p+18 /* 299792.458, the speed of light in m/ms */
+#define OBS_LLI_SLIP        1
+#define OBS_LLI_HALF_CYCLE  2
+#define OBS_FLAG_PHASE      4 /* a cell's flags beside the two above: a phase is given */
+#define OBS_FLAG_LOST       8 /* the dump under way was lost */
+#define OBS_NO_WEEK         0xFFFFu /* an epoch's week while none is known */
+#define OBS_NO_SLOT         0xFFu /* an event's slot when it is no slot's */
+
+/* Why a phase carries the lost-lock bit. */
+#define OBS_CAUSE_FIRST    1u
+#define OBS_CAUSE_START    2u
+#define OBS_CAUSE_WINDOW   4u
+#define OBS_CAUSE_FADE     8u
+#define OBS_CAUSE_COAST    16u
+#define OBS_CAUSE_WRAP     32u
+#define OBS_CAUSE_POLARITY 64u
+#define OBS_CAUSE_GAP      128u
+#define OBS_CAUSE_LATE     256u
+#define OBS_CAUSE_TURNS    512u
+#define OBS_CAUSE_NAMED    1024u
+
+/* The signals, in the order of the loops' and of the log's codes. */
+#define OBS_CHIPS_L1CA       1023u /* chips of a code period */
+#define OBS_PHASE_ALIGN_L1CA 0.0 /* cycles added to a phase */
+#define OBS_CHIPS_L5         10230u /* chips of a code period */
+#define OBS_PHASE_ALIGN_L5   -0.25 /* cycles added to a phase */
+#define OBS_CHIPS_E5A        10230u /* chips of a code period */
+#define OBS_PHASE_ALIGN_E5A  -0.25 /* cycles added to a phase */
+
 #endif

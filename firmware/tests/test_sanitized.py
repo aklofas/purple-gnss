@@ -82,9 +82,10 @@ def test_the_core_runs_clean_under_the_sanitizers():
     assert "runtime error" not in run.stderr and "AddressSanitizer" not in run.stderr
 
 
-def test_the_decode_and_the_store_pass_under_the_sanitizers():
-    # the host tests of the two once more on the sanitized build: a field read past a
-    # word, a bit past the ring or a satellite past the store's places stops the run
+def test_the_receiver_s_rules_pass_under_the_sanitizers():
+    # the host tests of the decode, the store and the observations once more on the
+    # sanitized build: a field read past a word, a bit past the ring, a satellite past
+    # the store's places, a slot past the receiver's or a sum past 64 bits stops the run
     if os.environ.get("OBS_LIB"):
         return  # this is the sanitizer's own run
     runtime = _sanitizer_runtime()
@@ -97,7 +98,7 @@ def test_the_decode_and_the_store_pass_under_the_sanitizers():
     )  # fmt: skip
     assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-3000:]
     passed = re.search(r"(\d+) passed", run.stdout)
-    assert passed and int(passed[1]) >= 190 and "skipped" not in run.stdout, run.stdout[-500:]
+    assert passed and int(passed[1]) >= 310 and "skipped" not in run.stdout, run.stdout[-500:]
     assert "runtime error" not in run.stderr and "AddressSanitizer" not in run.stderr
 
 
