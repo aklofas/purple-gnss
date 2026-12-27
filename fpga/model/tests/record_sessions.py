@@ -2,6 +2,7 @@
 again on the model channel, with a measurement strobe on the session's samples.
 
     python fpga/model/tests/record_sessions.py OUT [--only NAME ...] [--workers N]
+    python fpga/model/tests/record_sessions.py OUT --logs
 
 A session is a set at a grid (`parked-1s`, `parked-100ms`, `drive-1s`, `drive-100ms`).
 Its strobes run free at the grid's interval, the first one interval into the slice, until
@@ -10,6 +11,12 @@ on a strobe falls where the clock reads a multiple of the interval. Which strobe
 is read off the streams of record; one short run of the L1 C/A tracks to that strobe gives
 its latches and with them the clock; a run of every track then gives the latches of every
 strobe. Each run is checked to give the dumps of the track's stream of record again.
+
+With `--logs` nothing is recorded: the session files in OUT are run through the rules and
+each one's log is written beside it, the log of record a receiver in another language is
+held to. The warm session (`parked-1s-warm`) is made there too: the cold `parked-1s`
+session with the flag that says its receiver starts with data sets, which are the ones
+the cold session's log holds as blocks.
 
 Needs `PYRX_CAPTURES`. The sample codes (4.3 GB for both sets) are written to `--work`
 (default `OUT/work`, removed at the end; a folder given is kept and used again).
@@ -23,15 +30,17 @@ import shutil
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 
-from fpgamodel import session, stream
+from fpgamodel import obslog, session, stream
 from fpgamodel.channel import Measurement
 from fpgamodel.loop import track_model
 from fpgamodel.nav import NAV_EV_TAG, Decoder
 from fpgamodel.obs import WEEK_MS
+from fpgamodel.store import DataSet, Store
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.append(str(REPO / "pyrx" / "tests"))  # the sets' table and the baseline files
@@ -45,6 +54,8 @@ from freeze_streams import quantize
 
 GRIDS = {"1s": 1000, "100ms": 100}
 NAMES = tuple(f"{set_name}-{grid}" for set_name in freeze_set.SETS for grid in GRIDS)
+COLD, WARM = "parked-1s", "parked-1s-warm"
+OF_RECORD = (*NAMES, WARM)  # the cold session before the warm one, which needs its log
 RECORD = "loops/record"
 FROZEN = "loops/frozen"
 P = round(FS / 1000)  # samples a millisecond
@@ -53,9 +64,9 @@ RINEX = {"L1CA": "G1C", "L5": "G5Q", "E5A": "E5Q"}
 
 def parse(name: str) -> tuple[str, int]:
     """(Set, grid in ms) of a session's name."""
-    set_name, _, grid = name.partition("-")
-    if name not in NAMES:
+    if name not in OF_RECORD:
         raise ValueError(f"{name} is no session of the sets")
+    set_name, grid = name.split("-")[:2]
     return set_name, GRIDS[grid]
 
 
@@ -74,6 +85,33 @@ def streams_of(set_name: str) -> dict[str, tuple[stream.Header, np.ndarray]]:
 def session_file(name: str) -> Path:
     """Where a session of record is kept."""
     return captures() / RECORD / "sessions" / f"{name}.session"
+
+
+def log_file(name: str) -> Path:
+    """Where a session's log of record is kept."""
+    return captures() / RECORD / "logs" / f"{name}.log"
+
+
+def data_sets(log: bytes) -> tuple[DataSet, ...]:
+    """The data sets a receiver holds after the blocks of a log, in the order it came to
+    hold them."""
+    store = Store()
+    for _, block in obslog.blocks(obslog.parse(log)[0]):
+        store.block(block)
+    return tuple(store.current.values())
+
+
+def log_of(name: str, folder: Path | None = None) -> bytes:
+    """The model's log of a session: of the session file in `folder`, or of the session
+    of record. A warm session starts with the data sets of the cold one's log, which is
+    read from the same place."""
+    at = (lambda n, kind: folder / f"{n}.{kind}") if folder else None
+    header, sets = session.read(at(name, "session") if at else session_file(name))
+    warm = ()
+    if header.warm:
+        warm = data_sets((at(COLD, "log") if at else log_file(COLD)).read_bytes())
+    records = session.run(header, sets, streams_of(parse(name)[0]), warm)
+    return session.log(header, records)
 
 
 def frozen_tracks(set_name: str) -> dict:
@@ -223,13 +261,37 @@ def record(name: str, work: Path, run) -> tuple[session.Header, list[session.Lat
     return header, sets
 
 
+def write_logs(out: Path, names) -> None:
+    """Write the log of each session file in `out` beside it, the warm session first
+    made from the cold one."""
+    for name in names:
+        parse(name)
+        if name == WARM:
+            header, sets = session.read(out / f"{COLD}.session")
+            session.write(out / f"{WARM}.session", replace(header, warm=True), sets)
+        log = log_of(name, out)
+        (out / f"{name}.log").write_bytes(log)
+        records = obslog.parse(log)[0]
+        kinds = [kind for kind, _ in records]
+        fixes = sum(f.status == 0 for f in obslog.fixes(records))
+        print(
+            f"{name}: {len(log)} bytes, {kinds.count(obslog.REC_EPOCH)} epochs, "
+            f"{kinds.count(obslog.REC_BLOCK)} blocks, {fixes} fixes, "
+            f"{kinds.count(obslog.REC_EVENT)} events",
+            flush=True,
+        )
+
+
 def main(argv=None) -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("out", type=Path)
     p.add_argument("--workers", type=int, default=min(16, os.cpu_count() or 1))
     p.add_argument("--only", nargs="+", default=None, metavar="NAME", help="these sessions only")
     p.add_argument("--work", type=Path, default=None, help="a folder of sample codes to keep")
+    p.add_argument("--logs", action="store_true", help="write the logs of the sessions in OUT")
     args = p.parse_args(argv)
+    if args.logs:
+        return write_logs(args.out, OF_RECORD if args.only is None else args.only)
     names = list(NAMES if args.only is None else args.only)
     for name in names:
         parse(name)

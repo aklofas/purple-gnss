@@ -34,7 +34,7 @@ import numpy as np
 from pyrx.observables import _Segment, code_starts
 from pyrx.signalspec import SIGNALS
 
-from fpgamodel import stream
+from fpgamodel import obslog, regmap, stream
 from fpgamodel.channel import Measurement, nco_step
 from fpgamodel.fix import FixState, solve
 from fpgamodel.loop import (
@@ -57,6 +57,7 @@ from fpgamodel.obs import (
     code_time,
     code_units,
 )
+from fpgamodel.obslog import REC_BLOCK, REC_EPOCH, REC_EVENT, REC_FIX
 from fpgamodel.store import DataSet, Store
 
 MAGIC = b"PGSN"
@@ -64,8 +65,6 @@ VERSION = 1
 WINDOW_DUMPS = 1000  # a lock window of `pyrx`'s loops, counted from a track's first dump
 SUM_DUMPS = 20  # a pilot's coherent sum
 
-# The kinds of record a receiver logs (1 is the log's header)
-REC_EPOCH, REC_BLOCK, REC_FIX, REC_EVENT = 2, 3, 4, 5
 
 HEADER = np.dtype(
     [
@@ -277,6 +276,15 @@ def run(
     as the decode gives each, `REC_EVENT` with (code, slot or -1), `REC_EPOCH` with the
     epoch, and after each epoch `REC_FIX` with its fix."""
     return _run(header, sets, streams, warm)[1]
+
+
+def log(header: Header, records, identity: int = regmap.VERSION_ALL) -> bytes:
+    """The receiver's log of a session's records (`run`'s): the log's header with the
+    identity word of the image, then each record's frame."""
+    head = obslog.LogHeader(
+        identity, header.fs_num, header.fs_den, header.grid_ms, len(header.tracks)
+    )
+    return obslog.pack([(obslog.REC_HEADER, head), *records])
 
 
 def clock_of(header: Header, sets: list[LatchSet], streams: dict) -> Clock | None:
