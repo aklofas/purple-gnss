@@ -50,7 +50,11 @@ endif
 # SET_READ=1 reads a measurement set at each strobe and BULK=1 writes a playback memory
 # beside the service; STANDIN=0 leaves out the stand-in for a loop's arithmetic. LOOPS=1
 # runs the core's tracking loops in the stand-in's place, every slot's on an excerpt of
-# EXCERPT_DUMPS dumps of a stream of record, kept in flash.
+# EXCERPT_DUMPS dumps of a stream of record, kept in flash. OBS=1 runs the core's
+# observation chain beside them on a session of record, kept in flash too, with OBS_HZ
+# observations a second (1, 2, 5 or 10): it needs LOOPS=1 and SET_READ=1, the strobe then
+# comes every hundred code periods as the session's does, and the loops' excerpts are
+# shorter by default so that both fit.
 KERNEL ?= 0
 ifeq ($(filter 0 1,$(KERNEL)),)
 $(error KERNEL is 0 or 1, not '$(KERNEL)')
@@ -64,7 +68,23 @@ LOOPS ?= 0
 ifeq ($(filter 0 1,$(LOOPS)),)
 $(error LOOPS is 0 or 1, not '$(LOOPS)')
 endif
+OBS ?= 0
+ifeq ($(filter 0 1,$(OBS)),)
+$(error OBS is 0 or 1, not '$(OBS)')
+endif
+OBS_HZ ?= 10
+ifeq ($(filter 1 2 5 10,$(OBS_HZ)),)
+$(error OBS_HZ is 1, 2, 5 or 10, not '$(OBS_HZ)')
+endif
+ifeq ($(OBS),1)
+ifneq ($(LOOPS) $(SET_READ),1 1)
+$(error OBS=1 needs LOOPS=1 and SET_READ=1)
+endif
+endif
 EXCERPT_DUMPS ?= 6900
+ifeq ($(OBS) $(origin EXCERPT_DUMPS),1 file)
+EXCERPT_DUMPS = 1000
+endif
 
 CC = arm-none-eabi-gcc
 SIZE = arm-none-eabi-size
@@ -81,7 +101,10 @@ CFLAGS = $(ARCH) -O2 -g -std=c11 -Wall -Wextra -Werror -ffp-contract=off \
          -DBOARD_CLOCK_PLL=$(if $(filter pll,$(CLOCK)),1,0) \
          -DOSPI_MOVER_DMA=$(if $(filter dma,$(MOVER)),1,0)
 SERVICE_CFLAGS = -DSERVICE_SECONDS=$(SECONDS) -DSERVICE_SET_READ=$(SET_READ) \
-                 -DSERVICE_BULK=$(BULK) -DSERVICE_STANDIN=$(STANDIN) -DSERVICE_LOOPS=$(LOOPS)
+                 -DSERVICE_BULK=$(BULK) -DSERVICE_STANDIN=$(STANDIN) -DSERVICE_LOOPS=$(LOOPS) \
+                 -DSERVICE_OBS=$(OBS) $(SERVICE_STROBE_$(OBS))
+# with the chain: a strobe every hundred code periods, its set read twice in that time
+SERVICE_STROBE_1 = -DSERVICE_MEAS_SAMPLES=$(PERIOD_SAMPLES)00u -DSERVICE_SET_US=50000u
 KERNEL_CFLAGS = -I$(FREERTOS_KERNEL)/include -I$(FREERTOS_KERNEL)/portable/GCC/$(KERNEL_PORT)
 # Without the compiler's start files: their _start would pull in exit and the C library's
 # streams. A linker warning fails the build.
@@ -109,10 +132,11 @@ stamp = $(shell mkdir -p $(BUILD)/obj; echo "$(2)" | cmp -s - $(BUILD)/$(1) || e
 $(call stamp,options,$(CMSIS_CORE) $(CMSIS_DEVICE) $(FREERTOS_KERNEL) \
     QUAD=$(QUAD) PRESCALER=$(PRESCALER) SSHIFT=$(SSHIFT) IOSPEED=$(IOSPEED) \
     HEADER_ALT=$(HEADER_ALT) PILOT=$(PILOT) CLOCK=$(CLOCK) MOVER=$(MOVER) KERNEL=$(KERNEL) SECONDS=$(SECONDS) \
-    SET_READ=$(SET_READ) BULK=$(BULK) STANDIN=$(STANDIN) LOOPS=$(LOOPS) .)
+    SET_READ=$(SET_READ) BULK=$(BULK) STANDIN=$(STANDIN) LOOPS=$(LOOPS) OBS=$(OBS) .)
 $(call stamp,captures,$(PYRX_CAPTURES))
 $(call stamp,slots,$(PERIOD_SAMPLES))
 $(call stamp,excerpt,$(EXCERPT_DUMPS))
+$(call stamp,session,$(OBS_HZ))
 
 # objects(sources): the object files of a list of sources, one directory for all.
 objects = $(addprefix $(BUILD)/obj/,$(addsuffix .o,$(basename $(notdir $(1)))))
@@ -129,15 +153,18 @@ SERVICE_SHELL_1 = $(TARGET)/service_rtos.c $(KERNEL_SOURCES)
 # With the loops: the glue, and the core's objects, which are built further down with flags
 # of their own and are the ones the replay program links.
 SERVICE_LOOPS_1 = $(TARGET)/service_loops.c
+SERVICE_OBS_1 = $(TARGET)/service_obs.c
 CORE_SOURCES = $(wildcard core/*.c)
 CORE_OBJECTS = $(CORE_SOURCES:core/%.c=$(BUILD)/core/%.o)
 SERVICE_CORE_1 = $(CORE_OBJECTS)
-service_sources = $(TARGET)/service.c $(SERVICE_LOOPS_$(LOOPS)) $(SERVICE_SHELL_$(1)) $(BOARD_SOURCES) $(DEVICE_SOURCES)
+service_sources = $(TARGET)/service.c $(SERVICE_LOOPS_$(LOOPS)) $(SERVICE_OBS_$(OBS)) $(SERVICE_SHELL_$(1)) \
+                  $(BOARD_SOURCES) $(DEVICE_SOURCES)
 $(foreach source,$(DEVICE_SOURCES) $(BOARD_SOURCES),$(eval $(call compile,$(source),)))
 $(foreach program,id playback corrupt,$(eval $(call compile,$(TARGET)/$(program).c,)))
 $(eval $(call compile,$(TARGET)/playback_l5.c,'-DPILOT_DATA_H="data_$(PILOT).h"'))
 $(foreach source,$(TARGET)/service.c $(TARGET)/service_bare.c,$(eval $(call compile,$(source),$$(SERVICE_CFLAGS))))
 $(eval $(call compile,$(TARGET)/service_loops.c,-Icore))
+$(eval $(call compile,$(TARGET)/service_obs.c,-Icore))
 $(eval $(call compile,$(TARGET)/service_rtos.c,$$(SERVICE_CFLAGS) $$(KERNEL_CFLAGS)))
 $(foreach source,$(KERNEL_SOURCES),$(eval $(call compile,$(source),$$(KERNEL_CFLAGS))))
 
@@ -176,6 +203,14 @@ $(call objects,$(TARGET)/service.c): $(BUILD)/service_data.h
 $(BUILD)/excerpt.h: tools/gen_excerpt.py tools/paths.py $(MODEL) $(BUILD)/captures $(BUILD)/excerpt
 	$(PYTHON) tools/gen_excerpt.py $(EXCERPT_DUMPS)
 $(call objects,$(TARGET)/service_loops.c): $(BUILD)/excerpt.h
+
+# With the observation chain it is built with the session excerpt the chain runs on, and
+# beside the header the model's log of that excerpt, which the chain's records are held to
+# (build/session_$(OBS_HZ).olog).
+SESSION = $(PYRX_CAPTURES)/loops/record/sessions/parked-100ms.session
+$(BUILD)/session.h: tools/gen_session.py tools/paths.py $(MODEL) $(BUILD)/captures $(BUILD)/session
+	$(PYTHON) tools/gen_session.py $(SESSION) --hz $(OBS_HZ)
+$(call objects,$(TARGET)/service_obs.c): $(BUILD)/session.h
 
 # The register header is committed; this writes it again from the model's map.
 regs:

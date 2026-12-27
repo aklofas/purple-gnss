@@ -9,12 +9,16 @@
  */
 #include "board.h"
 #include "service.h"
+#include "service_obs.h"
 
 #ifndef SERVICE_IRQ
 #define SERVICE_IRQ 0
 #endif
 #ifndef SERVICE_CHECK_US
 #define SERVICE_CHECK_US 1000u
+#endif
+#ifndef SERVICE_OBS
+#define SERVICE_OBS 0
 #endif
 #define OPTIONS " KERNEL 0x00000000"
 
@@ -51,6 +55,9 @@ int main(void)
                     board_irq_wait((link_ticks)((uint64_t)SERVICE_CHECK_US * board_transport.ticks_per_ms / 1000u));
                 }
                 status = service_pass();
+#if SERVICE_OBS
+                (void)obsx_work();      /* a set's epoch and fix, between two passes */
+#endif
                 if (service_second()) {
                     service_print();
                 }

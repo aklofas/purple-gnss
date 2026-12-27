@@ -153,6 +153,99 @@ def test_loops_that_are_not_on_or_off_are_refused():
     assert run.returncode != 0 and "LOOPS is 0 or 1" in run.stderr
 
 
+OBS_ROW = ("QUAD=1", "CLOCK=pll", "LOOPS=1", "SET_READ=1", "OBS=1")
+
+
+def sections(elf) -> dict[str, int]:
+    """The sizes of a program's sections."""
+    run = subprocess.run(["arm-none-eabi-size", "-A", str(elf)], capture_output=True, text=True, check=True)
+    rows = (line.split() for line in run.stdout.splitlines()[2:])
+    return {row[0]: int(row[1]) for row in rows if len(row) == 3}
+
+
+@pytest.mark.parametrize("hz", [1, 2, 5, 10])
+def test_the_service_builds_with_the_observation_chain(hz, capsys):
+    needs_cross()
+    needs_submodules()
+    needs_record()
+    elf = BUILD / "service.elf"
+    run = make("build/service.elf", "KERNEL=1", *OBS_ROW, f"OBS_HZ={hz}")
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert " OBS=1 " in (BUILD / "options").read_text()
+    names = symbols(elf)
+    assert {"obsx_dump", "obsx_strobe", "obsx_work", "nav_dump", "eph_block", "obs_dump", "obs_epoch_ready",
+            "fix_solve", "olog_epoch", "console_frame", "loop_update", "vTaskStartScheduler"} <= names  # fmt: skip
+    # the excerpt on the grid asked for, and the model's log of it beside the header
+    header = (BUILD / "session.h").read_text()
+    assert f"#define SESSION_INTERVAL_MS {1000 // hz}u\n" in header and "#define SESSION_SLOTS 10\n" in header
+    assert (BUILD / f"session_{hz}.olog").stat().st_mtime >= (BUILD / "session.h").stat().st_mtime - 1
+    # inside the megabyte of flash, with the loops' excerpts cut to 1,000 dumps
+    assert "#define EXCERPT_DUMPS 1000u\n" in (BUILD / "excerpt.h").read_text()
+    size = sections(elf)
+    run = subprocess.run(["arm-none-eabi-nm", "-S", str(elf)], capture_output=True, text=True, check=True)
+    sized = {f[3]: int(f[1], 16) for f in map(str.split, run.stdout.splitlines()) if len(f) == 4}
+    parts = {part: sum(n for name, n in sized.items() if name.startswith(f"session_{part}"))
+             for part in ("l1_", "words_", "marks_", "escapes_", "sets", "slots")}  # fmt: skip
+    with capsys.disabled():
+        print(f"\nservice with the chain, OBS_HZ={hz}: {flash(elf)} bytes of flash of {1024 * 1024}, "
+              f"{size['.bss'] + size['.data']} bytes of the DTCM, {size['.axi']} of the AXI SRAM; "
+              f"the session excerpt {sum(parts.values())}: {parts}")  # fmt: skip
+    # all 30.3 s of the session's ten tracks: the five GPS L1 C/A slots' dumps at four bytes
+    # each, the pilots' word changes and marks, the 303 latch sets
+    assert parts["l1_"] == 4 * 5 * 30_220 and parts["sets"] == 303 * 336 and sum(parts.values()) < 800_000
+    assert flash(elf) < 1024 * 1024 - 32 * 1024
+    # the chain's state, all of it one object, is what the AXI SRAM holds; the rest of what
+    # starts at zero is in the DTCM, with the main stack's room above it
+    found = table(elf)
+    data = {name: address for name, places in found.items() for address, kind in places if kind in "bB"}
+    outside = {name: address for name, address in data.items() if not 0x20000000 <= address < 0x20020000}
+    assert outside == {"x_": 0x24000000} and 100_000 < size[".axi"] < 320 * 1024
+    assert size[".bss"] + size[".data"] < 128 * 1024 - 16 * 1024
+
+
+def test_the_chain_builds_without_a_kernel_and_the_default_build_has_none():
+    needs_cross()
+    needs_submodules()
+    needs_record()
+    run = make("build/service.elf", "KERNEL=0", *OBS_ROW)
+    assert run.returncode == 0, run.stdout + run.stderr
+    names = symbols(BUILD / "service.elf")
+    assert {"obsx_work", "fix_solve"} <= names and "vTaskStartScheduler" not in names
+    run = make("build/service.elf", "KERNEL=0", "QUAD=1", "CLOCK=pll", "LOOPS=1", "SET_READ=1")
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert not symbols(BUILD / "service.elf") & {"obsx_dump", "obsx_work", "fix_solve", "nav_dump", "obs_dump"}
+    assert ".axi" not in sections(BUILD / "service.elf")
+    assert "#define EXCERPT_DUMPS 6900u\n" in (BUILD / "excerpt.h").read_text()
+
+
+def test_with_the_chain_the_strobe_comes_every_hundred_code_periods():
+    needs_cross()
+    needs_submodules()
+    strobe = "-DSERVICE_MEAS_SAMPLES=2400000u -DSERVICE_SET_US=50000u"
+    run = make("-n", "-B", "build/obj/service.o", "build/obj/service_rtos.o", "KERNEL=1", *OBS_ROW, "PERIOD_SAMPLES=24000")
+    assert run.returncode == 0, run.stdout + run.stderr
+    compiled = [line for line in run.stdout.splitlines() if "-c targets/nucleo-h723zg/service" in line]
+    assert len(compiled) == 2 and all(f"-DSERVICE_OBS=1 {strobe} " in line for line in compiled), compiled
+    run = make("-n", "-B", "build/obj/service.o", "KERNEL=1", "LOOPS=1", "SET_READ=1", "PERIOD_SAMPLES=24000")
+    assert run.returncode == 0 and "-DSERVICE_OBS=0 " in run.stdout and "SERVICE_MEAS_SAMPLES" not in run.stdout
+    make("-n", "build/service.elf")  # the stamps of the default options again
+
+
+@pytest.mark.parametrize(
+    "options, reason",
+    [
+        (("OBS=2",), "OBS is 0 or 1"),
+        (("OBS=1",), "OBS=1 needs LOOPS=1 and SET_READ=1"),
+        (("OBS=1", "LOOPS=1"), "OBS=1 needs LOOPS=1 and SET_READ=1"),
+        (("OBS=1", "SET_READ=1"), "OBS=1 needs LOOPS=1 and SET_READ=1"),
+        (("OBS=1", "LOOPS=1", "SET_READ=1", "OBS_HZ=4"), "OBS_HZ is 1, 2, 5 or 10"),
+    ],
+)
+def test_a_chain_that_cannot_be_built_is_refused(options, reason):
+    run = make("build/service.elf", *options)
+    assert run.returncode != 0 and reason in run.stderr
+
+
 def test_a_kernel_that_is_not_one_of_the_two_is_refused():
     run = make("build/service.elf", "KERNEL=2")
     assert run.returncode != 0 and "KERNEL is 0 or 1" in run.stderr

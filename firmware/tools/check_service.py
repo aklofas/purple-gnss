@@ -70,6 +70,11 @@ FORMS = {
     "Q": (W,) * 4,  # second, requests done, failed, ended by a moved counter
     "X": (W,) * 9,  # second, ticks, longest, updates, compared, differences, restarts, no power, told
     "W": (W,) * 7,  # slot, count, the excerpt's dump, the loop's two words, the excerpt's
+    # the observation chain since the setup: second, dumps, sets, epochs, fixes, records
+    # queued and dropped, excerpts started over, lost dumps and late commits told
+    "O": (W,) * 10,
+    # second, then ticks, count and longest of a decode, a slot's rules, an epoch, a fix
+    "OT": (W,) * 13,
     "END": (W,),
 }
 WORD = re.compile(r"0x[0-9A-F]{8}")
@@ -267,6 +272,8 @@ def _judge(text, period, slots, row, cache, jobs) -> tuple[list[str], list[str]]
             m_lines.append(v)
         elif kind == "W":
             once(w_lines, v[0], v[1:], line)
+        elif kind in ("O", "OT"):
+            pass  # the observation chain's: check_obs.py holds its records to the model's log
         else:
             once({"T": t, "L": l, "Q": q, "X": x}[kind], v[0], v[1:], line)
     if fields(lines[-1])[1] != [seconds]:

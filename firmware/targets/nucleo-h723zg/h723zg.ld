@@ -1,6 +1,7 @@
 /* STM32H723ZG. The program runs from flash; data, zeroed data and the stack are in the DTCM,
    which the data cache does not cover and the MDMA reaches through the core's own port, so a
-   buffer handed to it needs no cache maintenance. The AXI SRAM is left unused. */
+   buffer handed to it needs no cache maintenance. The AXI SRAM holds the state of the
+   service program's observation chain and nothing else. */
 ENTRY(Reset_Handler)
 
 MEMORY
@@ -46,6 +47,14 @@ SECTIONS
         . = ALIGN(4);
         _edata = .;
     } > DTCM AT > FLASH
+
+    /* The observation chain's state is larger than what the DTCM has left. Only the
+       processor reads and writes it, and the chain clears it at its setup: the start code
+       clears .bss alone. */
+    .axi (NOLOAD) :
+    {
+        *service_obs.o(.bss*)
+    } > AXI
 
     .bss (NOLOAD) :
     {
