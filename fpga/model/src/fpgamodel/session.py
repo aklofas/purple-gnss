@@ -36,6 +36,7 @@ from pyrx.signalspec import SIGNALS
 
 from fpgamodel import stream
 from fpgamodel.channel import Measurement, nco_step
+from fpgamodel.fix import FixState, solve
 from fpgamodel.loop import (
     ENDED_LOCK,
     ENDED_NO,
@@ -274,7 +275,7 @@ def run(
     slot the set holds is given its records up to the dump under way at the strobe. The
     records of the log, in order, as (kind, content): `REC_BLOCK` with (slot, the block)
     as the decode gives each, `REC_EVENT` with (code, slot or -1), `REC_EPOCH` with the
-    epoch."""
+    epoch, and after each epoch `REC_FIX` with its fix."""
     return _run(header, sets, streams, warm)[1]
 
 
@@ -290,6 +291,7 @@ def _run(header, sets, streams, warm) -> tuple[Receiver, list[tuple[int, object]
     rx = Receiver(header.fs_num, header.fs_den, header.grid_ms, *slots(header), store)
     tracks = [_Track(slot, *streams[name]) for slot, (name, _) in enumerate(header.tracks)]
     samples = Extender(48)
+    fix_state = FixState()
     out: list[tuple[int, object]] = []
     for latch_set in sets:
         sample = samples.take(latch_set.sample)
@@ -307,6 +309,7 @@ def _run(header, sets, streams, warm) -> tuple[Receiver, list[tuple[int, object]
         out += [(REC_EVENT, event) for event in events]
         if epoch is not None:
             out.append((REC_EPOCH, epoch))
+            out.append((REC_FIX, solve(fix_state, epoch, store)))
     return rx, out
 
 
