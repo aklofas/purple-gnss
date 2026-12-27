@@ -76,8 +76,14 @@ void link_service_reset(const struct link_session *s)
     }
 }
 
+static void tell(uint32_t k, const struct verdict *v, int in_time);
+
 void link_service_slot_programmed_(int k, uint32_t period_samples)
 {
+    /* the commits that wait for a check are of the steps before: no check will cover them */
+    for (uint32_t i = 0; cfg_ && i < n_verdicts_[k]; i++) {
+        tell((uint32_t)k, &verdicts_[k][i], 0);
+    }
     have_last_[k] = 0;
     /* a pair sent again after the programming would replace the steps just written */
     uncovered_[k] = 0;

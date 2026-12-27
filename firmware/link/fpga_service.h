@@ -117,7 +117,8 @@ int link_set_step(struct link_set_job *j);
    slot, with the dumps lost before it, and returns the step pair to commit and the code
    period that the pair gives, in whole samples (rounded down or to the nearest). `verdict` is told later, once per commit,
    whether the commit was shown to be in time, and how long after the evidence its frame
-   finished. Both are called from inside link_service_pass. */
+   finished. Both are called from inside link_service_pass; `verdict` also from a slot's
+   programming, which tells the slot's commits that still wait for a check, as not shown. */
 struct link_handler {
     void *ctx;
     void (*dump)(void *ctx, int k, const struct link_dump *d, uint32_t lost,
