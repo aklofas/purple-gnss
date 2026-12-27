@@ -98,20 +98,15 @@ def same(f: Fix, sol) -> None:
 
 
 @cache
-def records(name: str, warm: bool = False):
+def records(name: str):
     header, sets = session.read(record_sessions.session_file(name))
     streams = record_sessions.streams_of(record_sessions.parse(name)[0])
-    return session.run(header, sets, streams, warm_sets() if warm else ())
+    return session.run(header, sets, streams, warm_sets() if header.warm else ())
 
 
-@cache
 def warm_sets() -> tuple:
-    """The data sets the cold parked session ends with, from its blocks."""
-    store = Store()
-    for kind, content in records("parked-1s"):
-        if kind == session.REC_BLOCK:
-            store.block(content[1])
-    return tuple(store.current.values())
+    """The data sets the warm session starts with: those of the cold one's log."""
+    return record_sessions.data_sets(record_sessions.log_file(record_sessions.COLD).read_bytes())
 
 
 def against_pyrx(recs, warm=()) -> tuple[int, int]:
@@ -148,16 +143,11 @@ def test_a_parked_session_s_fixes_are_pyrx_s(captures, name, counts):
 
 
 @needs_captures
-def test_a_warm_session_fixes_from_its_first_epoch_with_four_slots(captures):
-    # the cold session's epochs with the data sets it ends with: its slots are tagged at
-    # its first epoch, and the sets name the week the cold session waits five epochs for
-    recs = records("parked-1s", warm=True)
+def test_the_warm_session_fixes_from_its_first_epoch(captures):
+    # its seven slots are tagged at its first epoch, and the sets it starts with name the
+    # week; five satellites are above the mask
+    recs = records(record_sessions.WARM)
     assert against_pyrx(recs, warm_sets()) == (18, 18)
-    cold = [c for kind, c in records("parked-1s") if kind == session.REC_EPOCH]
-    warm = [c for kind, c in recs if kind == session.REC_EPOCH]
-    assert [e.week for e in cold[:6]] == [None] * 5 + [2190]
-    assert {e.week for e in warm} == {2190}
-    assert [(e.ms, e.cells) for e in warm] == [(e.ms, e.cells) for e in cold]
     fixes = [c for kind, c in recs if kind == session.REC_FIX]
     assert {tuple(prns(f)) for f in fixes} == {(4, 16, 18, 26, 31)}
 
