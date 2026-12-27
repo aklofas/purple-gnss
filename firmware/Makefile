@@ -230,6 +230,15 @@ $(BUILD)/replay_m7.elf: $(QEMU_OBJECTS) $(CORE_OBJECTS) $(QEMU_TARGET)/an500.ld
 	    -Wl,-Map=$(BUILD)/replay_m7.map -lm -o $@
 replay-m7: $(BUILD)/replay_m7.elf
 
+# The session program: a whole session through the core on the same machine, its log
+# written out for the comparison with the model's.
+SESSION_OBJECTS = $(BUILD)/qemu/session.o $(BUILD)/qemu/startup.o
+$(BUILD)/session_m7.elf: $(SESSION_OBJECTS) $(CORE_OBJECTS) $(QEMU_TARGET)/an500.ld
+	$(CC) $(SESSION_OBJECTS) $(CORE_OBJECTS) $(ARCH) -T $(QEMU_TARGET)/an500.ld -nostartfiles \
+	    --specs=nano.specs -Wl,--gc-sections -Wl,--fatal-warnings \
+	    -Wl,-Map=$(BUILD)/session_m7.map -lm -o $@
+session-m7: $(BUILD)/session_m7.elf
+
 # The header of the signals' constants and secondary codes is committed; this writes it
 # again from pyrx's signal specifications.
 secondary:
@@ -256,5 +265,5 @@ clean:
 
 -include $(wildcard $(BUILD)/obj/*.d $(BUILD)/core/*.d $(BUILD)/qemu/*.d)
 
-.PHONY: all paths third-party-check data regs host-lib host-lib-sanitize core-lib core-lib-sanitize core-objects replay-m7 secondary clean \
+.PHONY: all paths third-party-check data regs host-lib host-lib-sanitize core-lib core-lib-sanitize core-objects replay-m7 session-m7 secondary clean \
         flash-id flash-playback flash-playback-l5 flash-corrupt flash-service reset
