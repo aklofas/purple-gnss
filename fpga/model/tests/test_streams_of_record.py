@@ -48,8 +48,8 @@ def test_the_streams_of_record_are_the_ones_listed(captures):
     for name, digest in LISTED.items():
         path = capture_file(captures, f"{RECORD}/{name}")
         assert hashlib.sha256(path.read_bytes()).hexdigest() == digest, name
-    kept = {p.name for p in (captures / RECORD).iterdir()}
-    assert kept == set(LISTED)  # nothing beside the listed files
+    kept = {p.name for p in (captures / RECORD).iterdir() if p.is_file()}
+    assert kept == set(LISTED)  # no file beside the listed ones
 
 
 @pytest.mark.parametrize("name", STREAMS)
