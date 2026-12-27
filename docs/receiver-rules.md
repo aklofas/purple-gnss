@@ -123,6 +123,17 @@ one that fails is dropped alone. A pair of headers that contradicts the tag drop
 channel gives no observation before its tag, where `pyrx` carries the time back to the
 channel's first bit.
 
+The receiver also checks every word of 30 bits as it ends, 0.6 s after it began, and keeps
+a chain of the words that pass parity. A subframe's first word that passes and begins with
+the preamble, in either polarity, reads the data polarity and begins the chain or carries
+it on. A later word that passes carries it on, and a word that fails breaks it until the
+next first word that passes. A slip of half a cycle turns the bits from one bit on, and
+the parity of a word whose bits are turned from any of them on fails, whatever the data;
+the two bits before a word are part of its check, so a slip between two words fails the
+second. While the chain stands, the polarity it read still holds. At the naming of a
+frame the chain is formed from the words received since the first of the two headers, so
+it stands with the second header's two words at least.
+
 ## The receiver clock, and channels that contradict each other
 
 **From a recording** (`prepare`, `_time0`, `_agreeing`, `agreement`). A recording has one
@@ -287,17 +298,26 @@ its pseudorange, Doppler, C/N0 and flag bits. An L1 C/A phase whose half cycle i
 written, with the half-cycle bit.
 
 **In a receiver that runs.** A phase is given when the channel's last closed lock window
-was locked. An L1 C/A channel must also have its tag, and a block must have decoded that
-ends after the channel's last event; a pilot must have its time. An event is a dump at
-which the fade mark is up (the next section's) or the close of a window that is not
-locked, and events before the tag count as well.
+was locked. An L1 C/A channel must also have its tag, and a word of the chain must have
+ended after the channel's last event; a pilot must have its time. An event is a dump at
+which the integrator is held while the fade mark is up (the next section's) or the close
+of a window that is not locked. An event before the frame was named is settled by the
+words it was named on.
 
 So no observation waits for its window: a phase inside a window that then closes unlocked
 has been given, and the next phase carries the lost-lock bit. And the receiver gives no
-phase whose half cycle is open, where `pyrx` writes it with the half-cycle bit. One case
-escapes the rule: a slip of half a cycle with no event before it shows only when the next
-block comes with the other polarity, up to 6 s after phases have gone out half a cycle
-off. The lost-lock bit is set then, on the first phase after that block.
+phase whose half cycle is open, where `pyrx` writes it with the half-cycle bit. A word
+ends at most 0.6 s after an event, so that is the wait where the data is whole; where the
+chain is broken the wait lasts to the end of the next subframe's first word that passes,
+6.6 s at most where the next one does.
+
+Three cases escape the rule, and each ends at the next subframe's first word that passes,
+which reads the polarity anew: the lost-lock bit is set on the first phase after it, and
+the phases since the slip have gone out half a cycle off. A slip with no event before it
+is not looked for. A slip in the second half of the last bit of the word an event falls
+in leaves that word's parity whole and fails the next word's, and the event is then
+settled by a word in which the slip does not show. And a word whose bits are noise passes
+parity once in 64 times.
 
 ## The two flags
 
@@ -315,10 +335,10 @@ on the first phase it gives after a cause.
 | A first observation | all | the channel's first observation (`_Segment.at`) | the channel's first phase given |
 | The start of a track | all | the dump's time stamp is `T_LOCK` (2 s) or less after the track's first | a phase in the first 2 s of the loop's run |
 | A window without phase lock | all | the window of any dump after the previous phase's, the current one included, is not locked or has no value | a lock window closed not locked since the previous phase given |
-| A fade | `G1C` | a scanned dump has the fade mark (`_faded`): the integrator was held at `FADE_SLIP` (0.050 s, 50 dumps) or more of the dumps of the `FADE_SPAN` (0.5 s, 500 dumps) that ends with it | the same mark, from `fading` |
+| A fade | `G1C` | a scanned dump has the fade mark (`_faded`): the integrator was held at `FADE_SLIP` (0.050 s, 50 dumps) or more of the dumps of the `FADE_SPAN` (0.5 s, 500 dumps) that ends with it | a dump held (`fading`) while the same mark is up, since the previous phase given |
 | A coasted sum | `G5Q`, `E5Q`, `E1C` | a scanned dump completes a coasted sum or is one of the `COAST_RETURN` (20) dumps after one (`_coasting`) | the same mark, from `LOOP_EV_COAST` |
 | A sum near the wrap | `G5Q`, `E5Q`, `E1C` | a scanned dump completes a sum the loop took at a phase error of `NEAR_WRAP` (0.35 cycle) or more (`_near_wrap`) | the same mark, from `phase_error` of a sum taken |
-| A change of data polarity | `G1C` | a subframe begun after the previous observation, at this dump or before, has another polarity than the one in force at that observation (`_carrier_state`) | a block decoded with the other polarity |
+| A change of data polarity | `G1C` | a subframe begun after the previous observation, at this dump or before, has another polarity than the one in force at that observation (`_carrier_state`) | a subframe's first word read the other polarity |
 | Lost dumps, a late commit | all | none: a recording loses no dump | `LOOP_EV_GAP` or `LOOP_EV_LATE` since the previous phase given |
 | The turn count's check | all | none | the remainder past a quarter of a cycle |
 | A time named again | all | none | the tag, the clock or a pilot's time was named again |
@@ -379,13 +399,23 @@ receivers contribute at an epoch:
   has no value in `pyrx`).
 - **An open half cycle.** `pyrx` writes the L1 C/A phase with the half-cycle bit. The
   receiver withholds it, and the lost-lock bit that `pyrx` put on an earlier phase lands
-  on the first phase the receiver gives.
+  on the first phase the receiver gives. The two also hold it open over different
+  stretches. `pyrx` looks both ways from the subframes that decoded: back to the first
+  held dump of a fade, before its mark is up, and on to the last dump a fade marks, or to
+  the track's end after the last subframe. The receiver holds it open from a fade's held
+  dumps under the mark, or the close of an unlocked window, to the next word of the chain.
+  So it gives phases that `pyrx` writes with the bit, and withholds some that `pyrx`
+  writes plain.
+- **The fade mark.** It stays up for as long as the last 500 dumps hold 50 held ones, up
+  to 0.45 s after the last held dump, and `pyrx` sets the lost-lock bit on every phase
+  that follows a dump with the mark. The receiver sets the bit once, on the first phase it
+  gives after the held dumps.
 - **A channel's first phase.** It comes later in the receiver than in `pyrx`; each carries
   the lost-lock bit.
 - **A slip of half a cycle with no event before it.** `pyrx` knows the polarity of the
   next subframe and sets the half-cycle bit on the phases in between. The receiver has
-  given them when the next block shows the change, and sets the lost-lock bit on the first
-  phase after it.
+  given them when the next subframe's first word shows the change, and sets the lost-lock
+  bit on the first phase after it.
 - **A pilot's time.** `pyrx` gives a GPS L5 segment its time for all of its dumps after
   the sync, or no time at all where a code start contradicts it. The receiver names the
   time at the first strobe at which the sync has stood and the L1 C/A channel has its tag,

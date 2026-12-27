@@ -15,6 +15,10 @@ pinned:
 - `half-cycle`: the receiver withholds an L1 phase whose half cycle is open, where `pyrx`
   gives it with bit 1 or, knowing the subframes to come, as it is; and the slip bit that
   the two then put on different phases;
+- `fade-flag`: both give an L1 phase and only `pyrx`'s carries the slip bit, its fade flag
+  having been up since its phase before. The flag stays up for as long as the last 500
+  epochs hold 50 held ones; the receiver's event is the fade's held dumps, and its bit is
+  on the first phase after them;
 - `first-phase`: the receiver's first phase of a slot carries the bit, `pyrx`'s first
   came earlier;
 - `other`, which is empty.
@@ -27,6 +31,7 @@ import freeze_set
 import numpy as np
 import pytest
 import record_sessions
+from pyrx._obsquality import _faded
 from pyrx.gpstime import C_LIGHT
 from pyrx.observables import PLI_LOCKED, code_starts
 
@@ -52,24 +57,27 @@ TABLE = {
         "E5A": {"cells": 1302, "phases": 1302, "same": 1274, "before": 713, "window-tail": 21, "first-phase": 7},
     },
     "drive-1s": {
-        "L1CA": {"cells": 152, "phases": 146, "same": 138, "before": 80, "half-cycle": 6, "window-tail": 4, "first-phase": 4},
+        "L1CA": {"cells": 152, "phases": 152, "same": 145, "before": 80, "window-tail": 4, "first-phase": 3},
         "L5": {"cells": 79, "phases": 79, "same": 75, "before": 37, "window-tail": 2, "first-phase": 2},
         "E5A": {"cells": 280, "phases": 280, "same": 267, "before": 126, "window-tail": 6, "first-phase": 7},
     },
     "drive-100ms": {
-        "L1CA": {"cells": 1552, "phases": 1492, "same": 1448, "before": 788, "half-cycle": 60, "window-tail": 40, "first-phase": 4},
+        "L1CA": {"cells": 1552, "phases": 1542, "same": 1496, "before": 788, "half-cycle": 11, "fade-flag": 2, "window-tail": 40, "first-phase": 3},
         "L5": {"cells": 806, "phases": 806, "same": 784, "before": 364, "window-tail": 20, "first-phase": 2},
         "E5A": {"cells": 2863, "phases": 2863, "same": 2796, "before": 1232, "window-tail": 60, "first-phase": 7},
     },
 }  # fmt: skip
 
 
-def classify(a, c, lock: np.ndarray, k: int, earlier_differs: bool, started: bool) -> str:
+def classify(
+    a, c, lock: np.ndarray, k: int, earlier_differs: bool, started: bool, flag: bool = False
+) -> str:
     """The class of a cell the two sides do not give alike. `a` is `pyrx`'s (pseudorange,
     phase, Doppler, C/N0, indicator) or None, `c` the rules' cell or None, `lock` the
     track's lock value by epoch, `k` the epoch under way; `earlier_differs` says that
     the phases before this one were not given at the same epochs, `started` that the
-    rules have given a cell of this slot before."""
+    rules have given a cell of this slot before, `flag` that `pyrx`'s fade flag was up at
+    an epoch from its phase before to this one."""
     if a is None or (c is None and started):
         return "other"
     if c is None:
@@ -91,6 +99,8 @@ def classify(a, c, lock: np.ndarray, k: int, earlier_differs: bool, started: boo
             return "first-phase"
         if earlier_differs:
             return "half-cycle"
+        if flag and c.lli == 0:
+            return "fade-flag"
     return "other"
 
 
@@ -116,6 +126,8 @@ def compared(name: str):
         count = counts.setdefault(signal, Counter())
         starts = code_starts(tr)
         a_last = c_last = None  # the epoch of each side's last phase
+        faded = _faded(tr) if signal == "L1CA" else None
+        a_last_k = 0  # the epoch number of pyrx's last phase
         started = False
         times = sorted(ms for s, g, ms in set(cells) | set(mine) if (s, g) == (sat, code))
         for ms in times:
@@ -140,12 +152,13 @@ def compared(name: str):
             if same:
                 count["same"] += 1
             else:
-                kind = classify(a, c, tr.phase_lock, k, a_last != c_last, started)
+                flag = faded is not None and bool(faded[a_last_k:k].any())
+                kind = classify(a, c, tr.phase_lock, k, a_last != c_last, started, flag)
                 count[kind] += 1
                 if kind == "other":
                     other.append((track, ms, a, c))
             if a is not None and not np.isnan(a[1]):
-                a_last = ms
+                a_last, a_last_k = ms, k
             if c is not None and c.phase is not None:
                 c_last = ms
             started = started or c is not None
@@ -200,4 +213,8 @@ def test_the_classes_by_made_cells():
     )
     assert classify(given, Cell(2.0, LLI_SLIP, 4), lock, 1500, True, False) == "half-cycle"
     assert classify(given, Cell(2.0, LLI_SLIP, 4), lock, 1500, False, False) == "other"
+    slipped = (1.0, 2.0, 3.0, 4.0, 1)
+    assert classify(slipped, Cell(2.0, 0), lock, 1500, False, False, True) == "fade-flag"
+    assert classify(slipped, Cell(2.0, 0), lock, 1500, False, False, False) == "other"
+    assert classify(given, Cell(2.0, LLI_SLIP, 4), lock, 1500, False, False, True) == "other"
     assert classify(given, Cell(None, 0), lock, 1500, False, False) == "other"
