@@ -1,6 +1,8 @@
 """The data sets a running receiver keeps (`fpgamodel.store`): how a set is assembled, which
 one is current, when it may be used, and the week the satellites name."""
 
+from dataclasses import replace
+
 import baseline
 import handmade
 import pytest
@@ -216,6 +218,20 @@ def test_a_loaded_set_that_cannot_be_used_is_kept_and_not_used():
     assert ("G", 4) in st.current and st.usable("G", 4, WEEK, 28800.0 + 7201.0) is None
 
 
+def test_the_fit_table_ends_at_its_last_issue_number():
+    # a set from outside can carry an issue number of more than ten bits, which no
+    # satellite sends: it has the six hours of every number outside the table's ranges
+    ds = loaded()
+    for iodc, hours in ((1023, 26), (1024, 6)):
+        eph = replace(ds.eph, iodc=iodc, fit=1)
+        st = Store()
+        st.load(DataSet(eph, ds.tow1, ds.week))
+        half = hours * 1800
+        assert _fit_hours(eph) == hours and store.fit_half(eph) == half
+        assert st.usable("G", 4, WEEK, eph.toe + half) is not None
+        assert st.usable("G", 4, WEEK, eph.toe + half + 1) is None
+
+
 def test_a_decoded_repeat_of_a_loaded_set_is_no_new_set():
     st = Store()
     st.load(loaded())
@@ -289,6 +305,13 @@ def test_two_slots_that_name_another_week_name_none():
     assert st.week(28800.0) is None
     st.block(sf1(27, 142))
     assert st.week(28800.0) == full_week(142)
+    # the week after is another week like any other: no two numbers are near enough
+    st = Store()
+    st.block(sf1(4, 142))
+    st.block(sf1(9, 143))
+    assert st.week(28800.0) is None
+    st.block(sf1(16, 142))
+    assert st.week(28800.0) is None
 
 
 def test_weeks_named_on_either_side_of_the_end_of_a_week_agree():
@@ -298,6 +321,22 @@ def test_weeks_named_on_either_side_of_the_end_of_a_week_agree():
     st.block(sf1(16, 143, 4))
     assert st.week(WEEK_S - 1.0) == full_week(142)
     assert st.week(0.0) == full_week(143) and st.week(40.0) == full_week(143)
+
+
+def test_half_a_week_from_a_subframe_1_is_before_it():
+    # a time is dated in the half week on either side of the subframe 1 that names the
+    # week; exactly half a week away it is taken as before the subframe
+    week, half = full_week(142), WEEK_S // 2
+    st = Store()
+    st.block(sf1(4, 142, 4))  # begins 18 s into week 142
+    assert st.weeks(float(18 + half - 1)) == {("G", 4): week}
+    assert st.weeks(float(18 + half)) == {("G", 4): week - 1}
+    assert st.week(float(18 + half - 1)) == week and st.week(float(18 + half)) == week - 1
+    st = Store()
+    st.block(sf1(4, 142, half // 6 + 4))  # begins 18 s past the middle of week 142
+    assert st.weeks(18.0) == {("G", 4): week}
+    assert st.weeks(17.0) == {("G", 4): week + 1}
+    assert st.week(18.0) == week and st.week(17.0) == week + 1
 
 
 # The reference tracks
