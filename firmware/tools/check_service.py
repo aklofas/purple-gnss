@@ -48,6 +48,7 @@ from pathlib import Path
 import numpy as np
 
 import schedule
+from console import text_of
 from fpgamodel.channel import Channel
 from paths import BUILD
 
@@ -382,7 +383,7 @@ def main(argv: list[str] | None = None) -> int:
     period, slots = read_slots(args.slots)
     row = Row(tuple(args.options), args.seconds, args.set_read, args.bulk, args.standin, args.build_id,
               args.channels, args.loops)  # fmt: skip
-    verdict = judge(args.log.read_text(errors="replace"), period, slots, row, cache=args.cache)
+    verdict = judge(text_of(args.log.read_bytes()), period, slots, row, cache=args.cache)
     print("\n".join([*verdict.reasons, verdict.line()]))
     return verdict.status
 

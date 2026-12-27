@@ -1,4 +1,6 @@
-"""Read the Nucleo's console for N seconds into a file: readcon.py SECONDS FILE."""
+"""Read the Nucleo's console for N seconds into a file: readcon.py SECONDS FILE. The file
+holds the bytes as they came: the records of the receiver's log stay whole between the
+lines, and a reader takes them out before it reads text (console.text_of)."""
 
 import sys
 import time
@@ -13,4 +15,4 @@ with serial.Serial(console_port(), 115200, timeout=0.2) as s:
     buf, end = b"", time.time() + float(sys.argv[1])
     while time.time() < end:
         buf += s.read(4096)
-Path(sys.argv[2]).write_text(buf.decode(errors="replace"))
+Path(sys.argv[2]).write_bytes(buf)

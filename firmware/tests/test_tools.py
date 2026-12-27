@@ -280,6 +280,66 @@ def test_an_identity_console_passes():
     assert console.judge("\n".join(id_console()), 3.0)
 
 
+def spliced(lines: list[str]) -> bytes:
+    """A console's lines with records of the receiver's log between them, as a program
+    that writes both sends them: a record or a line whole, each record after a line's
+    end."""
+    from fpgamodel import obslog
+    from fpgamodel.obs import Cell, EpochRecord
+
+    cell = Cell("G", 10, "L1CA", 2.1e7, 0x0A0D0A0D / 7.0, -1234.5, 45.0, 1, 2, False)
+    records = [
+        obslog.frame(obslog.REC_EVENT, obslog.encode(obslog.REC_EVENT, (3, -1))),
+        obslog.frame(
+            obslog.REC_EPOCH,
+            obslog.encode(obslog.REC_EPOCH, EpochRecord(0x0A0A, 0x0D0A0D0A, 2573, 2400, (cell,) * 3)),
+        ),
+    ]
+    assert all(b"\n" in r and not r.isascii() for r in records[1:])
+    out = b""
+    for i, line in enumerate(lines):
+        out += line.encode() + b"\r\n" + (records[i % 2] if i % 3 == 0 else b"")
+    return out
+
+
+def test_an_identity_console_with_records_between_its_lines_passes():
+    capture = spliced(id_console())
+    assert console.text_of(capture).splitlines() == id_console()
+    assert console.judge(console.text_of(capture), 3.0)
+    # taken as text whole, the records' bytes are lines of their own and parts of lines
+    assert not console.judge(capture.decode(errors="replace"), 3.0)
+
+
+def test_the_console_is_saved_as_its_bytes(tmp_path):
+    # the saved capture keeps the records whole for the log's readers: nothing is decoded
+    capture = spliced(id_console()) + b"\xff\xfe tail"
+    (tmp_path / "serial.py").write_text(
+        "import os\n"
+        "class Serial:\n"
+        "    def __init__(self, port, baud, timeout): self.left = open(os.environ['CAPTURE'], 'rb').read()\n"
+        "    def __enter__(self): return self\n"
+        "    def __exit__(self, *a): pass\n"
+        "    def reset_input_buffer(self): pass\n"
+        "    def read(self, n):\n"
+        "        out, self.left = self.left[:100], self.left[100:]\n"
+        "        return out\n"
+    )
+    (tmp_path / "capture.bin").write_bytes(capture)
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join([str(tmp_path), os.environ.get("PYTHONPATH", "")]),
+        "PORT": "none",
+        "CAPTURE": str(tmp_path / "capture.bin"),
+    }
+    saved = tmp_path / "console.log"
+    run = subprocess.run(
+        [sys.executable, str(FIRMWARE / "tools" / "readcon.py"), "0.3", str(saved)],
+        env=env, capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    assert run.returncode == 0, run.stderr
+    assert saved.read_bytes() == capture
+
+
 @pytest.mark.parametrize("name", ["PB_ADDR ", "LINK_STATUS2"])
 def test_an_identity_console_with_a_missing_report_fails(name):
     lines = id_console()
@@ -788,6 +848,14 @@ def test_the_service_checker_s_exit_status(tmp_path, monkeypatch, capsys):
         assert check_service.main(args) == status
         assert capsys.readouterr().out.splitlines()[-1].startswith(last)
     assert (tmp_path / "cache").is_dir()
+    # a saved console with records of the receiver's log between its lines reads the same
+    log.write_bytes(spliced(service_console()))
+    assert check_service.main(args) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "HOLDS"
+    marked_too = spliced(marked(service_console(), 1, 14))
+    log.write_bytes(marked_too)
+    assert check_service.main(args) == 1
+    capsys.readouterr()
 
 
 ROW_SCRIPTS = ("bench.sh", "bench_l5.sh", "service_row.sh", "matrix.sh", "load.sh")
