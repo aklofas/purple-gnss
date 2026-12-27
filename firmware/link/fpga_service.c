@@ -411,7 +411,9 @@ static link_ticks allowed_ticks(uint32_t period)
    the commit after a dump is under way, the steps in effect are those of the pair sent
    last, or, if that one has not landed yet, of the pair before it, which has: it went out
    before the dump before this one was taken. The smaller period of the two is the time
-   there is; the pair being committed is not among them. */
+   there is; the pair being committed is not among them. A pair whose frame did not go
+   out whole may never land, and then the pair before it stays in effect: the two are kept
+   as one, by the smaller period, until a later pair has gone out. */
 static uint32_t period_of(uint32_t k)
 {
     if (n_periods_[k] < 2u) {
@@ -713,11 +715,15 @@ static int serve(uint32_t k)
     v->allowed = allowed_ticks(period_of(k));
     v->latency = v->have_evidence ? finished - v->evidence : 0u;
     v->in_time = !marked && status == LINK_OK && v->have_evidence && v->latency < v->allowed;
-    /* the pair just sent is the newest from here on */
-    periods_[k][1] = periods_[k][0];
-    periods_[k][0] = period;
-    if (n_periods_[k] < 2u) {
-        n_periods_[k]++;
+    if (status == LINK_OK) {
+        /* the pair just sent is the newest from here on */
+        periods_[k][1] = periods_[k][0];
+        periods_[k][0] = period;
+        if (n_periods_[k] < 2u) {
+            n_periods_[k]++;
+        }
+    } else if (n_periods_[k] && period < periods_[k][0]) {
+        periods_[k][0] = period;   /* a repeat may land it yet; the newest known stays too */
     }
     if (link_transport_->now() - start > longest_service_) {
         longest_service_ = link_transport_->now() - start;
