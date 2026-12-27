@@ -119,6 +119,7 @@ class Decoder:
     def __init__(self, prn: int):
         self.prn = prn
         self.last: int | None = None  # the last dump taken
+        self.block: Block | None = None  # the block that decoded at the dump under way
         self._start_over(BIT_START)
 
     def _start_over(self, start: int) -> None:
@@ -139,7 +140,6 @@ class Decoder:
         self.inverted = False
         self.tag_dump = 0
         self.tag_ms = 0
-        self.block: Block | None = None
         self.chain = False  # the chain of words stands
         self.chain_end = -1
 
