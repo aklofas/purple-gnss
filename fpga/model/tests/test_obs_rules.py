@@ -3,6 +3,7 @@ steps and strobes made by hand: when a slot gives an observation and a phase, wh
 set the lost-lock bit, the clock, the pilots' times, and sets that come out of order."""
 
 from dataclasses import replace
+from math import nextafter
 
 import handmade
 import pytest
@@ -10,7 +11,7 @@ from pyrx.ephemeris import Ephemeris
 from pyrx.observables import NEAR_WRAP
 
 from fpgamodel import obs
-from fpgamodel.loop import EV_WINDOW
+from fpgamodel.loop import EV_COAST, EV_SUM, EV_WINDOW
 from fpgamodel.obs import (
     AGREE_MS,
     CAUSE_COAST,
@@ -211,6 +212,18 @@ def test_a_fade_is_fifty_held_dumps_in_five_hundred(held, flagged):
     c = cell(at_dump(rig, 13_801))
     assert c.phase is not None and (c.causes, c.lli) == (CAUSE_FADE, LLI_SLIP)
     assert cell(at_dump(rig, 13_802)).causes == 0
+
+
+@pytest.mark.parametrize("last, flagged", [(13_799, True), (13_800, False)])
+def test_the_five_hundred_dumps_end_with_the_held_dump(last, flagged):
+    # forty-nine held dumps from 13,300 on and a fiftieth: 500 dumps after the first, the
+    # first is no longer one of them
+    rig = rig_l1(held={13_300, *range(13_600, 13_648), last})
+    c = cell(at_dump(rig, last + 1))
+    if flagged:
+        assert c.phase is None and c.lli == LLI_HALF_CYCLE
+    else:
+        assert c.phase is not None and (c.causes, c.lli) == (0, 0)
 
 
 def test_a_fade_is_an_event_at_its_held_dumps():
@@ -432,6 +445,27 @@ def test_times_at_the_limit_of_agreement():
         assert [c.prn for c in epoch.cells] == kept
 
 
+def test_times_at_the_limit_of_agreement_by_units():
+    # two times 25 ms apart agree; a unit of the code phase further apart they do not, and
+    # a unit nearer they do
+    for codes, agree in (({0: 0, 1: 0}, True), ({0: 0, 1: 1}, False), ({0: 1, 1: 0}, True)):
+        rig = Rig({0: ("L1CA", 4), 1: ("L1CA", 9)})
+        rig.load(0, *l1())
+        navs = handmade.nav_steps(N, [(TAG_AT, TAG_DUMP, TAG_MS + 25)], BLOCKS, prn=9)
+        rig.load(1, handmade.results(N), navs)
+        epoch = at_dump(rig, 12_500, code=codes)
+        assert (epoch is not None) == agree and (rig.rx.clock is not None) == agree, codes
+
+
+def test_a_fourth_channel_half_a_week_off():
+    # the three that agree lie on both sides of the time half a week from its own
+    rig = three(extra={3: ("L1CA", 27)})
+    navs = handmade.nav_steps(N, [(TAG_AT, TAG_DUMP, TAG_MS + WEEK_MS // 2)], BLOCKS, prn=27)
+    rig.load(3, handmade.results(N), navs)
+    assert [c.prn for c in at_dump(rig, 12_500).cells] == [4, 9, 16]
+    assert rig.events == [(EVT_TAG_DROPPED, 3), (EVT_CLOCK_SET, -1)]
+
+
 def test_two_tagged_channels_that_disagree_give_nothing():
     rig = Rig({0: ("L1CA", 4), 1: ("L1CA", 9)})
     rig.load(0, *l1())
@@ -519,6 +553,28 @@ def test_a_reset_clock_is_a_slip_on_an_l1_slot_that_stays():
     assert rig.rx.clock_slot == 3 and rig.rx.clock.ms == TAG_MS + 10_201 + TRAVEL_MS
 
 
+def test_a_clock_set_anew_from_a_slot_that_was_dropped_once_stays():
+    # slot 0 is outvoted and then tagged again as the others are; slot 1, which set the
+    # clock, is then tagged anew six seconds off, and the clock is set from slot 0
+    slots = {slot: ("L1CA", prn) for slot, prn in enumerate((4, 9, 16, 27))}
+    tags = {
+        0: [(TAG_AT, TAG_DUMP, TAG_MS + 6_000), (15_000, TAG_DUMP, TAG_MS)],
+        1: [(TAG_AT, TAG_DUMP, TAG_MS), (20_000, TAG_DUMP, TAG_MS + 6_000)],
+    }
+    rig = Rig(slots)
+    for slot, (_, prn) in slots.items():
+        tagged = tags.get(slot, [(TAG_AT, TAG_DUMP, TAG_MS)])
+        rig.load(slot, handmade.results(N), handmade.nav_steps(N, tagged, BLOCKS, prn=prn))
+    assert [c.prn for c in at_dump(rig, 12_500).cells] == [9, 16, 27]
+    assert rig.events == [(EVT_TAG_DROPPED, 0), (EVT_CLOCK_SET, -1)] and rig.rx.clock_slot == 1
+    assert [c.prn for c in at_dump(rig, 15_001).cells] == [4, 9, 16, 27]
+    rig.events.clear()
+    assert [c.prn for c in at_dump(rig, 20_001).cells] == [4, 16, 27]
+    assert rig.events == [(EVT_TAG_DROPPED, 1), (EVT_CLOCK_RESET, -1)] and rig.rx.clock_slot == 0
+    assert [c.causes for c in at_dump(rig, 20_002).cells] == [0, 0, 0]
+    assert len(rig.events) == 2 and rig.rx.clock_slot == 0
+
+
 # The week
 
 
@@ -536,6 +592,19 @@ def test_an_epoch_carries_the_week_the_store_names():
     assert at_dump(rig, 12_501).week is None
     store.load(data_set(4, 2190, TAG_MS // 1000))
     assert at_dump(rig, 12_502).week == 2190
+
+
+def test_the_week_half_a_week_from_a_subframe_by_the_millisecond():
+    # the receiver reads 100,008.000 s at dump 12,732, half a week to the millisecond
+    # before the subframe that named week 2189, and is in that week; a millisecond earlier
+    # it is less than half a week after the subframe, in the week that follows
+    store = Store()
+    rig = Rig({0: ("L1CA", 4)}, store=store)
+    rig.load(0, *l1())
+    store.load(data_set(4, 2189, 100_008 + 302_400))
+    before, on = at_dump(rig, 12_731), at_dump(rig, 12_732)
+    assert (before.ms, on.ms) == (100_007_999, 100_008_000)
+    assert (before.week, on.week) == (2190, 2189)
 
 
 def test_a_slot_whose_week_is_outvoted_gives_nothing():
@@ -582,6 +651,11 @@ def test_an_l5_pilot_takes_its_time_from_its_l1_slot():
     c = cell(rig.strobe(12_500 * P + 9_000), "L5")
     assert c.pseudorange == pytest.approx((TRAVEL_MS - 0.375) * M_PER_MS, abs=1e-6)
     assert c.phase == -(101.0 + 12_500 / 8 + 0.5) - 0.25  # the sync's polarity is inverted
+    # and its slot may be the one below its L1 slot's
+    rig = Rig({0: ("L5", 4), 1: ("L1CA", 4)}, {0: 1})
+    rig.load(1, *l1())
+    rig.load(0, handmade.results(N, "L5", syncs=[(1_500, 1_480, 1)]), None)
+    assert [c.signal for c in at_dump(rig, 12_500).cells] == ["L1CA", "L5"]
 
 
 def test_an_l5_pilot_is_named_within_a_microsecond_of_the_grid():
@@ -602,6 +676,20 @@ def test_an_l5_pilot_is_named_within_a_microsecond_of_the_grid():
             want = TRAVEL_MS * M_PER_MS - late * 299.792458
             assert cell(epoch, "L5").pseudorange == pytest.approx(want, abs=1e-3)
     assert limit * 1_000_000 <= GRID_NS * U5 < (limit + 1) * 1_000_000
+
+
+def test_an_l5_pilot_whose_period_begins_with_its_l1_slots_next():
+    # the L1 slot is one of its units short of a period, which is ten of the pilot's: the
+    # pilot is named up to a microsecond into the period that begins there
+    limit = GRID_NS * U5 // 1_000_000
+    for code, named in ((limit - 10, True), (limit - 9, False)):
+        rig = with_pilot("L5")
+        epoch = at_dump(rig, 12_500, code={0: U1 - 1, 1: code})
+        assert ([c.signal for c in epoch.cells] == ["L1CA", "L5"]) == named, code
+        assert cell(epoch).pseudorange == pytest.approx(TRAVEL_MS * M_PER_MS, abs=1e-6)
+        if named:
+            want = TRAVEL_MS * M_PER_MS - 299.792458
+            assert cell(epoch, "L5").pseudorange == pytest.approx(want, abs=1e-3)
 
 
 def test_a_later_strobe_that_contradicts_ends_the_pilots_cells():
@@ -697,6 +785,28 @@ def test_a_new_sync_of_an_l5_pilot_keeps_its_time_and_is_a_slip():
     assert cell(at_dump(rig, new + 1), "L5").causes == 0
 
 
+def test_a_new_sync_without_a_drop_has_to_stand_again():
+    rig = with_pilot("L5", syncs=[(1_500, 1_480, 1), (12_400, 12_380, 1)])
+    assert cell(at_dump(rig, 12_390), "L5").causes == CAUSE_FIRST
+    # the tenth sum of the new sync completes at dump 12,599
+    for k in (12_500, 12_599):
+        assert [c.signal for c in at_dump(rig, k).cells] == ["L1CA"], k
+    assert cell(at_dump(rig, 12_600), "L5").causes == CAUSE_NAMED
+
+
+def test_sums_after_a_dropped_sync_do_not_make_it_stand():
+    # a sync dropped after three sums, and results that go on carrying sums as no loop's
+    # do: they are no sums of a sync
+    results = handmade.results(N, "E5A", syncs=[(12_000, 11_990, 1)], dropped={12_049})
+    for d in range(12_069, 12_400, 20):
+        results[d] = replace(results[d], events=results[d].events | EV_SUM | EV_COAST)
+    rig = Rig({0: ("L1CA", 4), 1: ("E5A", 13)})
+    rig.load(0, *l1())
+    rig.load(1, results, None)
+    for k in (12_100, 12_300, 12_400):
+        assert [c.signal for c in at_dump(rig, k).cells] == ["L1CA"], k
+
+
 @pytest.mark.parametrize(
     "ahead, travel", [(0, 68), (46, 22), (47, 121), (-53, 121), (-54, 122 - 100)]
 )
@@ -720,6 +830,12 @@ def test_an_e5a_time_at_the_edges_of_its_window_by_units():
         assert c.pseudorange == pytest.approx(travel * M_PER_MS, abs=1.0)
         # one unit short of 122 ms is 122 ms in binary64: the window is kept in integers
         assert 22 * M_PER_MS <= c.pseudorange <= 122 * M_PER_MS
+    # with 23 ms at code phase 0, a period that is a unit under way and one that is all
+    # but a unit of a millisecond under way are in the window still
+    for code, travel in ((1, 23.0), (U5 - 1, 22.0)):
+        rig = with_pilot("E5A", 13, syncs=[(1_500, origin + 1, 1)])
+        c = cell(at_dump(rig, 12_500, code={1: code}), "E5A", 13)
+        assert c.pseudorange == pytest.approx(travel * M_PER_MS, abs=1.0)
 
 
 def test_a_coasted_sum_and_the_twenty_dumps_after_it():
@@ -801,12 +917,21 @@ def test_the_state_of_the_strobes_dump_is_used_whatever_came_after():
     assert rig.events == [(EVT_CLOCK_SET, -1)] + [(EVT_SET_LATE, -1)] * 3
     rig, got = run(HISTORY)
     assert got[0] is None
+    # sixteen results are kept: a set fifteen behind gives its epoch, one sixteen behind
+    # is late
+    rig = rig_l1()
+    assert cell(at_dump(rig, 12_600, more=15)).causes == 0
+    assert at_dump(rig, 12_700, more=16) is None
+    assert rig.events == [(EVT_CLOCK_SET, -1), (EVT_SET_LATE, -1)]
 
 
 def test_a_strobe_whose_dump_has_not_been_served_is_refused():
     rig = rig_l1()
     with pytest.raises(ValueError, match="not been served"):
         rig.rx.strobe(rig.seq + 1, 13_000 * P, {0: Sampled(13_000, 0, 0.0)})
+    # the dump before a slot's first is one whose state is not kept: such a set is late
+    rx = Receiver(24_000_000, 1, 1, {0: ("L1CA", 4)}, {})
+    assert rx.strobe(1, 0, {0: Sampled(-1, 0, 0.0)}) == (None, [(EVT_SET_LATE, -1)])
 
 
 def unbroken(**kw):
@@ -844,6 +969,30 @@ def test_counters_across_their_ends():
         assert (a.ms, a.week) == ((WEEK_MS - 532 + i) % WEEK_MS, 2190 + (i >= 532))
 
 
+def test_sets_at_the_limits_of_their_counters():
+    # a sequence 2^31 - 1 on has gone on by that many; 2^31 on is a step back
+    rig = rig_l1()
+    rig.events.clear()
+    assert cell(at_dump(rig, 12_501, seq=rig.seq + 2**31 - 1)).causes == 0
+    assert rig.events == [(EVT_SET_SKIPPED, -1)] and rig.rx.skipped == 2**31 - 2
+    assert at_dump(rig, 12_502, seq=rig.seq + 2**31) is None
+    assert rig.events[1:] == [(EVT_SEQ_REPEAT, -1)]
+    # a sample count goes on by up to 2^47: here by the last whole millisecond under it
+    rig = rig_l1()
+    rig.events.clear()
+    on = (2**47 // P) * P
+    assert 2**46 < on < 2**47 < on + P
+    rig.origin += on - P
+    epoch = at_dump(rig, 12_501)
+    assert epoch.sample == on + 12_500 * P and rig.events == []
+    assert epoch.ms == (TAG_MS + 7_768 + on // P) % WEEK_MS
+    # a set on the sample count of the one before is no set
+    rig = rig_l1()
+    assert rig.strobe(12_500 * P) is None
+    assert rig.events == [(EVT_CLOCK_SET, -1), (EVT_SEQ_REPEAT, -1)]
+    assert cell(at_dump(rig, 12_501)).causes == 0
+
+
 # What a receiver refuses
 
 
@@ -860,6 +1009,21 @@ def test_slots_that_cannot_be():
         Receiver(24_000_000, 1, 1000, {0: ("E1", 4)}, {})
     with pytest.raises(KeyError):
         rx.dump(5, handmade.results(1)[0], None)
+
+
+def test_a_result_numbered_zero_is_no_dumps_and_one_out_of_order_is_refused():
+    rig = rig_l1()
+    assert cell(at_dump(rig, 12_600)).causes == 0
+    last = rig.results[0][12_600]
+    # a skipped first dump's result carries the number 0: nothing of it is taken
+    rig.rx.dump(
+        0, replace(last, epoch=0, events=EV_WINDOW, phase_lock=0.0, ended=handmade.ENDED_LOCK)
+    )
+    for again in (12_600, 12_599):
+        with pytest.raises(ValueError, match="after that of dump 12600"):
+            rig.rx.dump(0, rig.results[0][again])
+    c = cell(at_dump(rig, 12_601))
+    assert c.phase is not None and c.causes == 0
 
 
 def test_a_window_event_is_what_closes_a_window():
@@ -883,6 +1047,16 @@ def test_a_window_without_a_lock_value_is_not_locked():
     assert c.phase is None and c.lli == LLI_HALF_CYCLE
 
 
+def test_a_window_at_a_quarter_is_locked():
+    for value, locked in ((0.25, True), (nextafter(0.25, 0.0), False)):
+        results = handmade.results(N)
+        results[12_999] = replace(results[12_999], phase_lock=value)
+        rig = Rig({0: ("L1CA", 4)})
+        rig.load(0, results, l1()[1])
+        assert cell(at_dump(rig, 12_999)).phase is not None
+        assert (cell(at_dump(rig, 13_000)).phase is not None) == locked
+
+
 def test_a_word_that_ends_with_the_event_does_not_settle_it():
     # windows that close at the dumps 800, 1,800, ...: one closes unlocked at 16,800, the
     # last dump of a word, and the word that ends at 17,400 is the first after it
@@ -894,3 +1068,47 @@ def test_a_word_that_ends_with_the_event_does_not_settle_it():
         assert c.phase is None and c.lli == LLI_HALF_CYCLE, k
     assert cell(at_dump(rig, 17_401)).lli == 0  # settled; the window of 17,800 gives lock
     assert cell(at_dump(rig, 17_801)).causes == CAUSE_WINDOW
+
+
+# A slot's first dumps, and the numbers of the causes and the events
+
+
+def early(lock):
+    """An L1 slot as no loop and no decode start one: its first result closes a window
+    with the lock value `lock`, and the decode's first step carries a tag."""
+    results = handmade.results(N)
+    results[0] = replace(results[0], events=EV_WINDOW, phase_lock=lock, lock_valid=True)
+    rig = Rig({0: ("L1CA", 4)})
+    rig.load(0, results, handmade.nav_steps(N, [(0, 0, TAG_MS)]))
+    return rig
+
+
+def test_a_slot_that_has_just_started_carries_no_mark():
+    rig = early(0.9)
+    # the state before the first result has neither the tag nor the lock
+    assert at_dump(rig, 0) is None and rig.rx.clock is None and rig.rx.clock_slot is None
+    causes = [cell(at_dump(rig, k)).causes for k in (1, 2, 3)]
+    assert causes == [CAUSE_FIRST | CAUSE_START, CAUSE_START, CAUSE_START]
+    assert rig.events == [(EVT_CLOCK_SET, -1)]
+
+
+def test_an_event_at_a_slots_first_dump_is_an_event():
+    # the window that closes unlocked at dump 0 waits for the word that ends with dump 600
+    rig = early(0.1)
+    for k, lli in ((1, LLI_HALF_CYCLE), (600, LLI_HALF_CYCLE), (601, 0)):
+        c = cell(at_dump(rig, k))
+        assert c.phase is None and c.lli == lli, k
+    assert cell(at_dump(rig, 1_000)).causes == CAUSE_FIRST | CAUSE_START
+
+
+def test_the_causes_and_the_events_by_number():
+    causes = (
+        CAUSE_FIRST, CAUSE_START, CAUSE_WINDOW, CAUSE_FADE, CAUSE_COAST, CAUSE_WRAP,
+        CAUSE_POLARITY, CAUSE_GAP, CAUSE_LATE, CAUSE_TURNS, CAUSE_NAMED,
+    )  # fmt: skip
+    assert causes == (1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024)
+    events = (
+        EVT_TRACK_END, EVT_TAG_DROPPED, EVT_CLOCK_SET, EVT_CLOCK_RESET,
+        EVT_SET_SKIPPED, EVT_SET_LATE, EVT_SEQ_REPEAT,
+    )  # fmt: skip
+    assert events == (1, 2, 3, 4, 5, 6, 7)
