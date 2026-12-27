@@ -1,7 +1,7 @@
 /* The constants a running receiver's rules are built with. Written by
-   tools/gen_obs_consts.py from the model (fpgamodel.nav, fpgamodel.store, fpgamodel.obs)
-   and from pyrx where the model takes them from there. Do not edit: change the model and
-   generate again. */
+   tools/gen_obs_consts.py from the model (fpgamodel.nav, fpgamodel.store, fpgamodel.obs,
+   fpgamodel.fix) and from pyrx where the model takes them from there. Do not edit: change
+   the model and generate again. */
 #ifndef OBS_CONSTS_H
 #define OBS_CONSTS_H
 
@@ -98,8 +98,67 @@ static const uint8_t NAV_PARITY_D29[6] = {1, 0, 1, 0, 0, 1};
 #define OBS_CHIPS_L1CA       1023u /* chips of a code period */
 #define OBS_PHASE_ALIGN_L1CA 0.0 /* cycles added to a phase */
 #define OBS_CHIPS_L5         10230u /* chips of a code period */
-#define OBS_PHASE_ALIGN_L5   -0.25 /* cycles added to a phase */
+#define OBS_PHASE_ALIGN_L5   (-0.25) /* cycles added to a phase */
 #define OBS_CHIPS_E5A        10230u /* chips of a code period */
-#define OBS_PHASE_ALIGN_E5A  -0.25 /* cycles added to a phase */
+#define OBS_PHASE_ALIGN_E5A  (-0.25) /* cycles added to a phase */
+
+/* A fix's status. */
+#define FIX_OK       0
+#define FIX_FEW      1
+#define FIX_GDOP     2
+#define FIX_RESIDUAL 3
+#define FIX_DIVERGED 4
+
+/* The fix. */
+#define FIX_SIGNAL_GPS     0u /* a system's signal on 1575.42 MHz, by the log's code */
+#define FIX_SIGNAL_GALILEO 3u
+#define FIX_MAX_PRN        32u /* a system's satellites used are a word of 32 bits */
+#define FIX_MAX_ITER       10u /* steps of an iteration, at most */
+#define FIX_MAX_GDOP       30.0 /* the GDOP over which a geometry gives no fix */
+#define FIX_MASK           0x1.0c152382d7365p-2 /* 0.2617993877991494, rad, 15 degrees: no satellite under this elevation */
+#define FIX_CONVERGED_POS  0x1.a36e2eb1c432dp-14 /* 0.0001, m: a step under it ends the position's iteration */
+#define FIX_CONVERGED_VEL  0x1.0c6f7a0b5ed8dp-20 /* 1e-06, m/s: and the velocity's */
+#define FIX_ON_EARTH       6000000.0 /* m from the center, past which an estimate has a sky */
+#define FIX_KEPLER_ITER    10u /* steps of Kepler's equation */
+#define FIX_KEPLER_LIMIT   0x1.19799812dea11p-40 /* 1e-12, rad: a last step that is not under it means no position */
+#define FIX_GEODETIC_ITER  8u /* rounds of the latitude's iteration */
+#define FIX_DT             0x1.0624dd2f1a9fcp-11 /* 0.0005, s to each side of the central differences */
+#define FIX_C_LIGHT        299792458.0 /* m/s */
+#define FIX_OMEGA_E        0x1.31da7d7cb8d5bp-14 /* 7.2921151467e-05, rad/s, the Earth's rotation */
+#define FIX_MU_GPS         398600500000000.0 /* m^3/s^2 */
+#define FIX_MU_GAL         398600441800000.0 /* m^3/s^2 */
+#define FIX_F_REL          (-0x1.e87deae177a99p-32) /* -4.442807633e-10, s/sqrt(m), the relativistic term of a GPS clock */
+#define FIX_F_REL_GAL      (-0x1.e87de88bcafd0p-32) /* -4.442807309e-10, and of a Galileo clock */
+#define FIX_LAMBDA_L1      0x1.85b8b06a70079p-3 /* 0.19029367279836487, m, the wavelength on 1575.42 MHz */
+#define FIX_WGS84_A        6378137.0 /* m */
+#define FIX_WGS84_E2       0x1.b6b90f1fe94f0p-8 /* 0.0066943799901413165, the ellipsoid's eccentricity squared */
+#define FIX_HUMIDITY       0x1.6666666666666p-1 /* 0.7, of the standard atmosphere */
+#define FIX_ERR_CODE       0x1.3333333333333p-2 /* 0.3, m: the terms of a pseudorange's variance */
+#define FIX_ERR_CBIAS      0x1.3333333333333p-2 /* 0.3, m */
+#define FIX_ERR_BRDCI      0.5 /* of the ionosphere's delay */
+#define FIX_ERR_SAAS       0x1.3333333333333p-2 /* 0.3, m */
+#define FIX_MIN_EL_WEIGHT  0x1.657184ae74487p-4 /* 0.08726646259971647, rad: the elevation's term is that of this one below it */
+#define FIX_CN0_SIGMA      1.5 /* m at the reference C/N0 */
+#define FIX_CN0_REF        45.0 /* dB-Hz */
+
+/* The accuracy a data set's index names, m. */
+static const double FIX_URA_BOUNDS[15] = {
+    2.4, 3.4, 4.85, 6.85, 9.65, 13.65, 24.0, 48.0,
+    96.0, 192.0, 384.0, 768.0, 1536.0, 3072.0, 6144.0,
+};
+
+/* The limit of the residuals' weighted squares, by the satellites over the unknowns less one. */
+static const double FIX_CHI2[32] = {
+    10.8, 13.8, 16.3, 18.5, 20.5, 22.5, 24.3, 26.1,
+    27.9, 29.6, 31.3, 32.9, 34.5, 36.1, 37.7, 39.3,
+    40.8, 42.3, 43.8, 45.3, 46.8, 48.3, 49.7, 51.2,
+    52.6, 54.1, 55.5, 56.9, 58.3, 59.7, 61.1, 62.5,
+};
+
+/* The ionosphere parameters while the store has none: four of the amplitude, four of the period. */
+static const double FIX_IONO_DEFAULT[8] = {
+    1.118e-08, -7.451e-09, -5.961e-08, 1.192e-07,
+    116700.0, -229400.0, -131100.0, 1049000.0,
+};
 
 #endif

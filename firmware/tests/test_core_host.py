@@ -113,8 +113,8 @@ def test_the_state_has_a_fixed_size(core):
 def test_the_core_includes_only_what_it_may():
     allowed = {"stdint.h", "stddef.h", "stdbool.h", "string.h", "math.h"}
     sources = sorted((FIRMWARE / "core").glob("*.[ch]"))
-    headers = {"loop.h", "loop_codes.h", "nav.h", "eph.h", "obs.h", "obs_consts.h"}
-    assert {p.name for p in sources} == headers | {"loop.c", "nav.c", "eph.c", "obs.c"}
+    headers = {"loop.h", "loop_codes.h", "nav.h", "eph.h", "obs.h", "fix.h", "obs_consts.h"}
+    assert {p.name for p in sources} == headers | {"loop.c", "nav.c", "eph.c", "obs.c", "fix.c"}
     for path in sources:
         text = path.read_text()
         assert set(re.findall(r"#\s*include\s*<([^>]+)>", text)) <= allowed, path.name

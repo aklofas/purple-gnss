@@ -6,9 +6,10 @@ C/N0 term on the receiver's own C/N0), written so that another language can repe
 operation for operation. The sequence:
 
 - The satellites. Of each system the cells of its signal on 1575.42 MHz (`FIX_SIGNAL`), in
-  the epoch's order, a satellite's first cell alone; a satellite needs a finite
-  pseudorange P, a data set the store gives for the epoch's time (`Store.usable`: health,
-  accuracy and the fit interval are the store's business) and a position. The time of
+  the epoch's order, a satellite's first cell alone; a satellite needs a PRN of 1 to
+  `MAX_PRN` (its bit among the satellites used), a finite pseudorange P, a data set the
+  store gives for the epoch's time (`Store.usable`: health, accuracy and the fit interval
+  are the store's business) and a position. The time of
   transmission is `t = tow - P / c`, less the clock polynomial at `t`; there the position,
   the clock with the relativistic term, and the velocity and the clock's drift as central
   differences over 1 ms (`satellite`). Without a week there is no satellite.
@@ -95,6 +96,7 @@ FIX_SIGNAL = {"G": "L1CA", "E": "E1"}
 FIX_MASK_DEG = ELEVATION_MASK
 FIX_MAX_GDOP = MAX_GDOP
 FIX_MAX_ITER = MAX_ITER
+MAX_PRN = 32  # a system's satellites used are a mask of 32 bits
 KEPLER_ITER = 10
 KEPLER_LIMIT = 1e-12  # rad
 GEODETIC_ITER = 8
@@ -286,9 +288,10 @@ def saastamoinen(lat: float, height: float, el: float) -> float:
 
 def variance(ura: int, el: float, dion: float, cn0: float) -> float:
     """A pseudorange's variance (m^2): RTKLIB's single-point variance and the term of the
-    C/N0, which a C/N0 that is not a number does not get."""
+    C/N0, which a C/N0 that is not a number does not get. An accuracy index below zero,
+    which no decoded set has, counts as zero."""
     s = sin(max(el, _MIN_EL_WEIGHT))
-    bound = URA_BOUNDS[min(ura, 14)]
+    bound = URA_BOUNDS[min(max(ura, 0), 14)]
     iono = _ERR_BRDCI * dion
     trop = _ERR_SAAS / (sin(el) + 0.1)
     var = (
@@ -493,7 +496,7 @@ def _satellites(epoch: EpochRecord, store: Store, tow: float) -> list[_Sat]:
         if FIX_SIGNAL.get(cell.system) != cell.signal or (cell.system, cell.prn) in taken:
             continue
         taken.add((cell.system, cell.prn))
-        if epoch.week is None or not isfinite(cell.pseudorange):
+        if epoch.week is None or not isfinite(cell.pseudorange) or not 1 <= cell.prn <= MAX_PRN:
             continue
         eph = store.usable(cell.system, cell.prn, epoch.week, tow)
         if eph is None:

@@ -1,10 +1,10 @@
 """gen_obs_consts.py [FILE]: write the header of the constants a running receiver's rules
 are built with.
 
-The navigation data decode's, the data set store's and the observations', from the model
-(fpgamodel.nav, fpgamodel.store, fpgamodel.obs, fpgamodel.obslog) and from pyrx where the
-model takes them from there. The header is committed (default FILE:
-firmware/core/obs_consts.h); a test regenerates it and compares.
+The navigation data decode's, the data set store's, the observations' and the fix's, from
+the model (fpgamodel.nav, fpgamodel.store, fpgamodel.obs, fpgamodel.obslog, fpgamodel.fix)
+and from pyrx where the model takes them from there. The header is committed (default
+FILE: firmware/core/obs_consts.h); a test regenerates it and compares.
 """
 
 import sys
@@ -14,16 +14,17 @@ from pyrx import bitsync, gpstime, lnav, orbits
 from pyrx._obstime import AGREE_MIN
 from pyrx.signalspec import SIGNALS
 
-from fpgamodel import nav, obs, obslog, store
+from fpgamodel import fix, nav, obs, obslog, store
 
 HEADER = Path(__file__).resolve().parents[1] / "core" / "obs_consts.h"
 DATA_BITS = 24  # of a word's 30, before its six parity bits
+CHI2_ROWS = 32  # of the table of limits: for as many satellites over the unknowns
 
 TOP = """\
 /* The constants a running receiver's rules are built with. Written by
-   tools/gen_obs_consts.py from the model (fpgamodel.nav, fpgamodel.store, fpgamodel.obs)
-   and from pyrx where the model takes them from there. Do not edit: change the model and
-   generate again. */
+   tools/gen_obs_consts.py from the model (fpgamodel.nav, fpgamodel.store, fpgamodel.obs,
+   fpgamodel.fix) and from pyrx where the model takes them from there. Do not edit: change
+   the model and generate again. */
 #ifndef OBS_CONSTS_H
 #define OBS_CONSTS_H
 
@@ -69,9 +70,9 @@ def real(value: float) -> tuple[str, str]:
     """A binary64 constant as C text and a note: one that a short decimal does not name
     exactly is written in hexadecimal, bit for bit, with its decimal beside it."""
     value = float(value)
-    if value == round(value * 1024) / 1024:
-        return repr(value), ""
-    return value.hex(), f"{value!r}, "
+    short = value == round(value * 1024) / 1024
+    text = repr(value) if short else value.hex()
+    return (f"({text})" if value < 0 else text), ("" if short else f"{value!r}, ")
 
 
 def observations() -> str:
@@ -121,6 +122,71 @@ def observations() -> str:
         rows.append((f"OBS_CHIPS_{name}", f"{spec.code_length}u", "chips of a code period"))
         rows.append(measure(f"PHASE_ALIGN_{name}", spec.phase_align, "cycles added to a phase"))
     return text + defines("The signals, in the order of the loops' and of the log's codes.", rows)
+
+
+def table(name: str, values, per_line: int, note: str) -> str:
+    """A table of binary64 constants under a comment."""
+    texts = [repr(float(v)) for v in values]  # a decimal names its nearest binary64
+    lines = [", ".join(texts[i : i + per_line]) for i in range(0, len(texts), per_line)]
+    return (
+        f"\n/* {note} */\n"
+        f"static const double {name}[{len(texts)}] = {{\n    " + ",\n    ".join(lines) + ",\n};\n"
+    )
+
+
+def fixes() -> str:
+    def measure(name: str, value: float, note: str):
+        text, decimal = real(value)
+        return (f"FIX_{name}", text, decimal + note)
+
+    statuses = ("OK", "FEW", "GDOP", "RESIDUAL", "DIVERGED")
+    text = defines(
+        "A fix's status.",
+        [(f"FIX_{name}", str(getattr(fix, f"FIX_{name}")), "") for name in statuses],
+    )
+    g, e = (obslog.SIGNAL_CODES[fix.FIX_SIGNAL[system]] for system in ("G", "E"))
+    rows = [
+        ("FIX_SIGNAL_GPS", f"{g}u", "a system's signal on 1575.42 MHz, by the log's code"),
+        ("FIX_SIGNAL_GALILEO", f"{e}u", ""),
+        ("FIX_MAX_PRN", f"{fix.MAX_PRN}u", "a system's satellites used are a word of 32 bits"),
+        ("FIX_MAX_ITER", f"{fix.FIX_MAX_ITER}u", "steps of an iteration, at most"),
+        measure("MAX_GDOP", fix.FIX_MAX_GDOP, "the GDOP over which a geometry gives no fix"),
+        measure("MASK", fix.MASK, f"rad, {fix.FIX_MASK_DEG:g} degrees: no satellite under this elevation"),
+        measure("CONVERGED_POS", fix._CONVERGED_POS, "m: a step under it ends the position's iteration"),
+        measure("CONVERGED_VEL", fix._CONVERGED_VEL, "m/s: and the velocity's"),
+        measure("ON_EARTH", fix._ON_EARTH, "m from the center, past which an estimate has a sky"),
+        ("FIX_KEPLER_ITER", f"{fix.KEPLER_ITER}u", "steps of Kepler's equation"),
+        measure("KEPLER_LIMIT", fix.KEPLER_LIMIT, "rad: a last step that is not under it means no position"),
+        ("FIX_GEODETIC_ITER", f"{fix.GEODETIC_ITER}u", "rounds of the latitude's iteration"),
+        measure("DT", fix._DT, "s to each side of the central differences"),
+        measure("C_LIGHT", fix.C_LIGHT, "m/s"),
+        measure("OMEGA_E", fix.OMEGA_E, "rad/s, the Earth's rotation"),
+        measure("MU_GPS", fix.MU_GPS, "m^3/s^2"),
+        measure("MU_GAL", fix.MU_GAL, "m^3/s^2"),
+        measure("F_REL", fix.F_REL, "s/sqrt(m), the relativistic term of a GPS clock"),
+        measure("F_REL_GAL", fix.F_REL_GAL, "and of a Galileo clock"),
+        measure("LAMBDA_L1", fix.LAMBDA_L1, "m, the wavelength on 1575.42 MHz"),
+        measure("WGS84_A", fix.WGS84_A, "m"),
+        measure("WGS84_E2", fix.WGS84_E2, "the ellipsoid's eccentricity squared"),
+        measure("HUMIDITY", fix.HUMIDITY, "of the standard atmosphere"),
+        measure("ERR_CODE", fix._ERR_CODE, "m: the terms of a pseudorange's variance"),
+        measure("ERR_CBIAS", fix._ERR_CBIAS, "m"),
+        measure("ERR_BRDCI", fix._ERR_BRDCI, "of the ionosphere's delay"),
+        measure("ERR_SAAS", fix._ERR_SAAS, "m"),
+        measure("MIN_EL_WEIGHT", fix._MIN_EL_WEIGHT, "rad: the elevation's term is that of this one below it"),
+        measure("CN0_SIGMA", fix.CN0_SIGMA, "m at the reference C/N0"),
+        measure("CN0_REF", fix.CN0_REF, "dB-Hz"),
+    ]  # fmt: skip
+    text += defines("The fix.", rows)
+    text += table("FIX_URA_BOUNDS", fix.URA_BOUNDS, 8, "The accuracy a data set's index names, m.")
+    text += table(
+        "FIX_CHI2", fix._CHI2[:CHI2_ROWS], 8,
+        "The limit of the residuals' weighted squares, by the satellites over the unknowns less one.",
+    )  # fmt: skip
+    return text + table(
+        "FIX_IONO_DEFAULT", (*fix.IONO_DEFAULT.alpha, *fix.IONO_DEFAULT.beta), 4,
+        "The ionosphere parameters while the store has none: four of the amplitude, four of the period.",
+    )  # fmt: skip
 
 
 def header() -> str:
@@ -174,7 +240,7 @@ def header() -> str:
         [(f"EVT_{name}", str(getattr(obs, f"EVT_{name}")), "") for name in events]
         + [("EVT_DATA_SET", str(store.EVT_DATA_SET), "")],
     )
-    return text + observations() + BOTTOM
+    return text + observations() + fixes() + BOTTOM
 
 
 if __name__ == "__main__":

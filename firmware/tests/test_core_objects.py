@@ -61,9 +61,11 @@ def test_an_update_moves_no_structure_through_the_c_library():
             for section, body in zip(sections[1::2], sections[2::2])
             for m in re.finditer(r"R_ARM_THM_(?:CALL|JUMP24)\s+(mem\w+)", body)
         }
-        if obj.stem == "nav":
-            # where the compiler places the start over is its choice: no copy anywhere
-            assert (".text.nav_init", "memset") in calls and {name for _, name in calls} == {"memset"}, calls
+        if obj.stem in ("nav", "fix"):
+            # where the compiler places the start over, or the fix's clearing of a matrix,
+            # is its choice: no copy anywhere
+            assert (f".text.{obj.stem}_init", "memset") in calls
+            assert {name for _, name in calls} == {"memset"}, calls
         elif obj.stem == "obs":
             assert ".text.obs_dump" in sections and ".text.obs_turns_word" in sections
             assert (".text.obs_init", "memset") in calls

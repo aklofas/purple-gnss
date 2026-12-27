@@ -3,6 +3,7 @@ skies made by hand, the fixes that cannot be had, and the forms its arithmetic k
 
 import ast
 import inspect
+from dataclasses import replace
 from functools import cache
 from math import cos, isfinite, pi, radians, sin, sqrt
 
@@ -310,6 +311,37 @@ def test_health_and_the_fit_interval_reach_the_fix_through_the_store():
         store.load(fix_cases.data_set(e))
     f = solve(FixState(), epoch, store)
     assert prns(f) == sorted(e.prn for e in sets[1:])
+
+
+def test_a_satellite_needs_a_bit_among_those_used():
+    # Galileo's PRNs go on to 36; a system's satellites used are a mask of 32 bits
+    sets, (e,) = fix_cases.CASES["two-systems-4-2"]()
+    last = sets[-1]
+    assert (last.system, fix.MAX_PRN) == ("E", 32)
+    cells = tuple(
+        replace(c, prn=33) if (c.system, c.prn) == ("E", last.prn) else c for c in e.cells
+    )
+    store = Store()
+    for s in (*sets[:-1], replace(last, prn=33)):
+        store.load(fix_cases.data_set(s))
+    assert store.usable("E", 33, WEEK, float(TOW)) is not None
+    f = solve(FixState(), replace(e, cells=cells), store)
+    right(f, {"G": CLOCK, "E": E_CLOCK})
+    assert (len(prns(f)), f.used["E"].bit_count()) == (4, 1)
+
+
+def test_an_accuracy_index_below_zero_counts_as_zero():
+    # no decoded set has one (the field is four bits); a set from outside might
+    def fixed(ura: int) -> list[float]:
+        sets, (e,) = fix_cases.CASES["noisy"]()
+        store = Store()
+        for s in sets:
+            store.load(fix_cases.data_set(replace(s, ura=ura)))
+        f = solve(FixState(), e, store)
+        assert f.status == FIX_OK
+        return numbers(f)
+
+    assert fixed(-1) == fixed(0) != fixed(3)
 
 
 def test_an_epoch_without_a_week_has_no_fix():

@@ -1,11 +1,11 @@
 """A running receiver's rules in the core, built for the host, against the model.
 
-The navigation data decode, the data set store and the observations are the model's
-(`fpgamodel.nav`, `fpgamodel.store`, `fpgamodel.obs`) in C. The model's own cases on
-prompts, blocks and results made by hand run here once more with the core beside the
-model: every dump, block, set and question goes to both, each answer of the core's must be
-the model's in every field, a double by its bits, and the case's own assertions are then
-made of what the core gave. The reference tracks' prompts likewise, as integers. Two
+The navigation data decode, the data set store, the observations and the fix are the
+model's (`fpgamodel.nav`, `fpgamodel.store`, `fpgamodel.obs`, `fpgamodel.fix`) in C. The
+model's own cases on prompts, blocks, results and skies made by hand run here once more
+with the core beside the model: every dump, block, set, epoch and question goes to both,
+each answer of the core's must be the model's in every field, a double by its bits, and
+the case's own assertions are then made of what the core gave. The reference tracks' prompts likewise, as integers. Two
 builds are held to it, as the loops' are: the one that does not optimize and the one with
 -O2; a third, built under the sanitizers, runs this file once more (`test_sanitized.py`).
 """
@@ -22,6 +22,7 @@ import baseline
 import handmade
 import numpy as np
 import pytest
+import test_fix
 import test_nav
 import test_obs_latch
 import test_obs_rules
@@ -32,7 +33,7 @@ from pyrx.gpstime import WEEK_S
 
 import corelib
 import obslib
-from fpgamodel import nav, store
+from fpgamodel import fix, nav, store
 from fpgamodel import obs as rules
 from fpgamodel.channel import Measurement, nco_step
 from fpgamodel.loop import EV_COAST, EV_SUM, GAP_LIMIT
@@ -53,6 +54,8 @@ NAV_BYTES = 8200  # sizeof(struct nav)
 STORE_BYTES = 20808  # sizeof(struct eph_store)
 RX_BYTES = 88712  # sizeof(struct obs_rx) with its 32 slots
 RULES, LATCHES = 54, 16  # the model's cases on the observations and on the latches
+FIX_BYTES = 4896  # sizeof(struct fix_state) with its 32 satellites
+FIXES = 21  # the model's cases on the fix that need no recording
 FROZEN = "loops/frozen"
 PLAIN = ("events", "phase", "tagged", "inverted", "tag_dump", "tag_ms", "chain_end")
 BLOCK = ("prn", "first_dump", "sf_id", "tow_count", "d29", "d30")
@@ -323,7 +326,51 @@ def code_units(signal: str) -> int:
     return got
 
 
-PAIRS = (Decoder, Store, Receiver, Extender, Clock, Turns)
+def same_fix(got: fix.Fix, want: fix.Fix) -> bool:
+    plain = ("ms", "week", "status", "used")
+    if any(getattr(got, name) != getattr(want, name) for name in plain):
+        return False
+    if list(got.clock) != list(want.clock):
+        return False
+    return [x.hex() for x in test_fix.numbers(got)] == [x.hex() for x in test_fix.numbers(want)]
+
+
+class FixState:
+    """The model's state of the fix and the core's: what each fix leaves the next is the
+    same on both sides."""
+
+    obs: obslib.Obs
+    solved = 0  # the fixes compared
+
+    def __init__(self):
+        self.model, self.core = fix.FixState(), obslib.FixState(self.obs)
+
+    @property
+    def position(self):
+        got, want = self.core.position, self.model.position
+        assert (got is None) == (want is None)
+        assert got is None or [x.hex() for x in got] == [x.hex() for x in want]
+        return got
+
+    @property
+    def passes(self) -> int:
+        assert self.core.passes == self.model.passes
+        return self.core.passes
+
+
+def solve(state: FixState, epoch, sets: Store) -> fix.Fix:
+    """An epoch's fix by the model and by the core, from the same state with the same
+    store: the core's fix is the model's in every field and bit, and is the one given."""
+    want = fix.solve(state.model, epoch, sets.model)
+    got = obslib.solve(state.core, epoch, sets.core)
+    assert same_fix(got, want), (got, want)
+    assert state.passes == state.model.passes
+    assert state.position == state.core.position  # the property holds it to the model's
+    FixState.solved += 1
+    return got
+
+
+PAIRS = (Decoder, Store, Receiver, Extender, Clock, Turns, FixState)
 
 
 @pytest.fixture(autouse=True, params=BUILDS)
@@ -347,6 +394,8 @@ def obs(request, monkeypatch) -> obslib.Obs:
         ("code_units", code_units),
     ):
         monkeypatch.setattr(test_obs_latch, name, pair)
+    for name, pair in (("Store", Store), ("FixState", FixState), ("solve", solve)):
+        monkeypatch.setattr(test_fix, name, pair)
     return library
 
 
@@ -365,7 +414,11 @@ def _by_hand(module, prefix: str) -> dict:
 DECODE_CASES, STORE_CASES = _by_hand(test_nav, "the_decode"), _by_hand(test_store, "the_store")
 RULES_CASES = _by_hand(test_obs_rules, "the_rules")
 LATCH_CASES = _by_hand(test_obs_latch, "the_latches")
-globals().update(DECODE_CASES | STORE_CASES | RULES_CASES | LATCH_CASES)
+# one of the fix's cases puts a store of its own making in the model's place, which the
+# core has no equal of: its two skies are run below
+FIX_CASES = _by_hand(test_fix, "the_fix")
+del FIX_CASES["test_the_fix_health_and_the_fit_interval_reach_the_fix_through_the_store"]
+globals().update(DECODE_CASES | STORE_CASES | RULES_CASES | LATCH_CASES | FIX_CASES)
 
 
 def test_the_model_s_cases_are_run():
@@ -382,6 +435,10 @@ def test_the_model_s_cases_are_run():
     RULES_CASES["test_the_rules_sets_out_of_order"]()
     LATCH_CASES["test_the_latches_two_strobes_in_one_period_and_many_periods_apart"]()
     assert Receiver.strobes == strobes + 7 and Turns.counted == counted + 3
+    assert len(FIX_CASES) == FIXES
+    solved = FixState.solved
+    FIX_CASES["test_the_fix_a_fix_that_cannot_be_had"]()
+    assert FixState.solved == solved + 7
 
 
 # The structures
@@ -392,6 +449,7 @@ def test_the_sizes_of_the_structures(obs):
     print(sizes)
     assert sizes["nav"] == NAV_BYTES and sizes["eph_store"] == STORE_BYTES
     assert sizes["obs_rx"] == RX_BYTES and obs.slots == 32
+    assert sizes["fix_state"] == FIX_BYTES
     for name, mirror in obslib.MIRRORS.items():
         assert sizes[name] == ctypes.sizeof(mirror), name
     assert sizes["obs_epoch"] == ctypes.sizeof(obs.Epoch)
@@ -1447,3 +1505,229 @@ def test_the_turns_of_a_stream_of_record_in_the_core(name):
     counted = Turns.counted
     test_obs_latch.test_the_turns_of_a_stream_of_record(name, Path(os.environ["PYRX_CAPTURES"]))
     assert Turns.counted > counted + 100
+
+
+# The fix
+
+
+def test_health_and_the_fit_interval_reach_the_fix(obs):
+    sets, _ = test_fix.fix_cases.CASES["unhealthy"]()
+    (f,), _ = test_fix.run("unhealthy")
+    test_fix.right(f)
+    assert test_fix.prns(f) == sorted(e.prn for e in sets if e.health == 0)
+    (f,), _ = test_fix.run("past-its-fit")
+    test_fix.no_fix(f, fix.FIX_FEW)
+
+
+def test_an_epoch_as_full_as_the_build(obs):
+    # ten satellites, each with a second cell and a cell of another signal, and more
+    # second cells up to the build's count: the fix is that of the ten
+    cases = test_fix.fix_cases
+    sets = cases.sky(10)
+    first = [cases.cell(e, cases.TOW) for e in sets]
+    pilots = [replace(c, signal="L5", pseudorange=c.pseudorange + 9.0) for c in first]
+    again = [replace(c, pseudorange=c.pseudorange + 50.0) for c in first]
+    cells = [c for group in zip(first, pilots, again, strict=True) for c in group]
+    cells = (cells + again)[: obs.slots]
+    assert len(cells) == obs.slots == 32
+    held = Store()
+    for e in sets:
+        held.load(cases.data_set(e))
+    f = solve(FixState(), cases.epoch(cells), held)
+    test_fix.right(f)
+    assert len(test_fix.prns(f)) == 10
+    with pytest.raises(ValueError):  # one cell more than the build holds
+        obslib.solve(obslib.FixState(obs), cases.epoch([*cells, first[0]]), held.core)
+
+
+def test_a_fix_keeps_its_seed_through_an_epoch_without_one(obs):
+    fixes, _ = test_fix.run("moving")
+    state, held = FixState(), Store()
+    sets, epochs = test_fix.fix_cases.CASES["moving"]()
+    for e in sets:
+        held.load(test_fix.fix_cases.data_set(e))
+    assert same_fix(solve(state, epochs[0], held), fixes[0])
+    seed = state.position
+    few = replace(epochs[1], cells=epochs[1].cells[:3])
+    test_fix.no_fix(solve(state, few, held), fix.FIX_FEW)
+    assert state.position == seed and state.passes == 0
+    assert same_fix(solve(state, epochs[1], held), fixes[1])
+
+
+def test_a_pseudorange_that_is_no_number_is_no_satellite(obs):
+    # nor is the satellite's second cell then taken: its first cell alone counts
+    cases = test_fix.fix_cases
+    sets, (e,) = cases.CASES["six"]()
+    held = Store()
+    for s in sets:
+        held.load(cases.data_set(s))
+    first = e.cells[0]
+    for bad in (nan, inf, -inf):
+        cells = (replace(first, pseudorange=bad), first, *e.cells[1:])
+        f = solve(FixState(), replace(e, cells=cells), held)
+        test_fix.right(f)
+        assert test_fix.prns(f) == sorted(s.prn for s in sets[1:])
+
+
+def evening():
+    """Six satellites whose sets are of the end of a week, seen 100 s into the next week:
+    twenty past five of the local afternoon, when the ionosphere's delay has its cosine
+    term. (The epoch, the data sets.)"""
+    cases = test_fix.fix_cases
+    toe, tow = float(WEEK_S - 100), 100.0
+    sets = [
+        replace(s, toe=toe, toc=toe, omega0=s.omega0 + fix.OMEGA_E * (toe - cases.TOW))
+        for s in cases.sky(6)
+    ]
+    cells = [cases.cell(s, tow) for s in sets]
+    return cases.epoch(cells, tow, cases.WEEK + 1), [
+        DataSet(s, int(toe) - 18, cases.WEEK) for s in sets
+    ]
+
+
+def test_a_fix_across_the_week_s_end(obs):
+    epoch, sets = evening()
+    held = Store()
+    for ds in sets:
+        held.load(ds)
+    f = solve(FixState(), epoch, held)
+    test_fix.right(f)
+    assert len(test_fix.prns(f)) == 6 and (f.ms, f.week) == (100_000, test_fix.WEEK + 1)
+
+
+def test_the_store_s_ionosphere_parameters_reach_the_fix(obs):
+    epoch, sets = evening()
+
+    def fixed(alpha=None, beta=None) -> list[float]:
+        held = Store()
+        for ds in sets:
+            held.load(ds)
+        if alpha is not None:
+            fields = {"page_sv_id": 56}
+            fields.update({f"alpha{i}": v for i, v in enumerate(alpha)})
+            fields.update({f"beta{i}": v for i, v in enumerate(beta)})
+            assert held.block(test_store.block(4, test_store.COUNT + 5, fields)) == 0
+            assert held.core.iono() == held.model.iono() is not None
+        f = solve(FixState(), epoch, held)
+        assert f.status == fix.FIX_OK
+        return test_fix.numbers(f)
+
+    none, zeros = fixed(), (0.0, 0.0, 0.0, 0.0)
+    assert fixed(zeros, zeros) == none  # a page of zeros is no parameters
+    usual = fixed((20 * 2**-30, 0.0, 0.0, 0.0), (45 * 2.0**11, 0.0, 0.0, 0.0))
+    assert usual != none
+    # an amplitude below zero counts as zero, a period under 72,000 s as that
+    flat = fixed((-(2**-30), 0.0, 0.0, 0.0), (45 * 2.0**11, 0.0, 0.0, 0.0))
+    short = fixed((20 * 2**-30, 0.0, 0.0, 0.0), (2.0**11, 0.0, 0.0, 0.0))
+    assert flat != usual and short != usual and flat != short
+    assert fixed(zeros, (2.0**11, 0.0, 0.0, 0.0)) == flat
+
+
+@pytest.mark.parametrize("height", [12_000.0, -50.0, -150.0])
+def test_a_receiver_off_the_ground(obs, height):
+    # over 10 km and under -100 m the standard atmosphere gives no delay, and between
+    # -100 m and the ellipsoid the delay of height zero
+    cases = test_fix.fix_cases
+    x = cases.RX * (1.0 + (height - 300.0) / float(np.sqrt(cases.RX @ cases.RX)))
+    sets = cases.sky(6)
+    held = Store()
+    for s in sets:
+        held.load(cases.data_set(s))
+    f = solve(FixState(), cases.epoch([cases.cell(s, cases.TOW, x=x) for s in sets]), held)
+    assert f.status == fix.FIX_OK and test_fix.off(f.position, x) < 1e-5
+    assert abs(fix.geodetic(f.position)[2] - height) < 2.0
+
+
+def held_of(sets) -> Store:
+    held = Store()
+    for s in sets:
+        held.load(test_fix.fix_cases.data_set(s))
+    return held
+
+
+def test_the_limit_of_the_residuals(obs):
+    # one pseudorange of six off by more and more: the fix stands up to a limit
+    cases = test_fix.fix_cases
+    sets, (e,) = cases.CASES["six"]()
+    held, statuses = held_of(sets), []
+    for d in np.arange(20.0, 30.0, 0.25).tolist():
+        off = replace(e.cells[2], pseudorange=e.cells[2].pseudorange + d)
+        f = solve(FixState(), replace(e, cells=(*e.cells[:2], off, *e.cells[3:])), held)
+        statuses.append(f.status)
+    assert sorted(set(statuses)) == [fix.FIX_OK, fix.FIX_RESIDUAL]
+    assert statuses == sorted(statuses)
+
+
+def test_the_limit_of_the_geometry(obs):
+    # five satellites in a patch of the sky that is wider and wider
+    cases, statuses = test_fix.fix_cases, []
+    for spread in np.arange(14.0, 16.01, 0.1).tolist():
+        sets, (e,) = cases.bunched(spread)
+        statuses.append(solve(FixState(), e, held_of(sets)).status)
+    assert sorted(set(statuses)) == [fix.FIX_OK, fix.FIX_GDOP]
+    assert statuses == sorted(statuses, reverse=True)
+
+
+def test_a_receiver_at_rest_with_a_clock_that_keeps_time(obs):
+    # the first pass of the velocity is then the last
+    cases = test_fix.fix_cases
+    sets = cases.sky(6)
+    cells = [cases.cell(s, cases.TOW, v=np.zeros(3), drift=0.0) for s in sets]
+    f = solve(FixState(), cases.epoch(cells), held_of(sets))
+    assert f.status == fix.FIX_OK and test_fix.off(f.position, cases.RX) < 1e-5
+    assert max(abs(v) for v in (*f.velocity, f.drift)) < 1e-9
+
+
+@pytest.mark.filterwarnings("ignore:invalid value:RuntimeWarning")
+@pytest.mark.parametrize("bad", [nan, inf])
+def test_a_doppler_that_is_no_number_leaves_no_fix(obs, bad):
+    cases = test_fix.fix_cases
+    sets, (e,) = cases.CASES["six"]()
+    cells = (e.cells[0], replace(e.cells[1], doppler=bad), *e.cells[2:])
+    test_fix.no_fix(solve(FixState(), replace(e, cells=cells), held_of(sets)), fix.FIX_DIVERGED)
+
+
+def test_a_clock_with_a_square_term(obs):
+    cases = test_fix.fix_cases
+    tow = cases.TOW + 7000
+    sets = [replace(s, af2=s.prn * 1e-10) for s in cases.sky(8)]
+    f = solve(FixState(), cases.epoch([cases.cell(s, tow) for s in sets], tow), held_of(sets))
+    test_fix.right(f)
+    assert len(test_fix.prns(f)) == 6  # two have set by then
+
+
+def test_orbits_at_the_edge_of_settling(obs):
+    # a data set that says an eccentricity of 0.98: at some mean anomalies the last step
+    # of Kepler's equation decides whether there is a satellite
+    cases = test_fix.fix_cases
+    sets, (e,) = cases.CASES["six"]()
+    seen = set()
+    for m0 in np.arange(-0.4, 0.4, 0.004).tolist():
+        bad = cases.eph(sets[2].prn, sets[2].omega0, m0, e=0.98)
+        f = solve(FixState(), e, held_of([*sets[:2], bad, *sets[3:]]))
+        seen.add((f.status, len(test_fix.prns(f))))
+    assert seen == {(fix.FIX_OK, 5), (fix.FIX_RESIDUAL, 0), (fix.FIX_DIVERGED, 0)}
+
+
+@pytest.mark.parametrize("latitude", [80.0, -80.0])
+def test_a_receiver_far_north_and_far_south(obs, latitude):
+    # where the ionosphere's pierce points are at the model's bound of latitude
+    cases = test_fix.fix_cases
+    lat, lon = np.radians(latitude), np.radians(-100.0)
+    n = fix.WGS84_A / np.sqrt(1.0 - fix.WGS84_E2 * np.sin(lat) ** 2)
+    x = np.array(
+        [
+            (n + 300.0) * np.cos(lat) * np.cos(lon),
+            (n + 300.0) * np.cos(lat) * np.sin(lon),
+            (n * (1.0 - fix.WGS84_E2) + 300.0) * np.sin(lat),
+        ]
+    )
+    up = sorted(
+        ((cases.seen(cases.eph(1, o, m), x=x)[1], o, m) for _, _, o, m in cases.CANDIDATES),
+        reverse=True,
+    )
+    up = [u for u in up if u[0] > np.radians(15.0)]
+    sets = [cases.eph(3 + 2 * k, o, m) for k, (_, o, m) in enumerate(up[:: len(up) // 8][:8])]
+    f = solve(FixState(), cases.epoch([cases.cell(s, cases.TOW, x=x) for s in sets]), held_of(sets))
+    assert f.status == fix.FIX_OK and test_fix.off(f.position, x) < 1e-5
+    assert len(test_fix.prns(f)) == 8

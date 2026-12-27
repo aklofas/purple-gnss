@@ -5,7 +5,8 @@
 this side and the methods of the model's class (`fpgamodel.nav.Decoder`,
 `fpgamodel.store.Store`, `fpgamodel.obs.Receiver`), giving the model's Python values, so
 that a build is compared with the model call for call. `Counter`, `Clock` and `Turns` are
-the pieces of the observations the model has by those names.
+the pieces of the observations the model has by those names; `FixState` and `solve` are
+the fix (`fpgamodel.fix`).
 """
 
 import ctypes
@@ -34,6 +35,7 @@ from pyrx.lnav import SUBFRAME_BITS, WORD_BITS
 import corelib
 from fpgamodel import obs as model
 from fpgamodel.channel import Measurement
+from fpgamodel.fix import FIX_SIGNAL, Fix
 from fpgamodel.loop import StepResult
 from fpgamodel.nav import Block, NavStep
 from fpgamodel.obs import Cell, EpochRecord, Sampled
@@ -139,12 +141,20 @@ def _per_slot(slots: int) -> tuple[type, type]:
     return EpochC, LatchSetC
 
 
+class FixC(Structure):
+    _fields_ = [
+        ("ms", c_uint32), ("week", c_uint16), ("status", c_uint8),
+        ("used", c_uint32 * len(FIX_SIGNAL)), ("position", c_double * 3),
+        ("clock", c_double * len(FIX_SIGNAL)), ("velocity", c_double * 3), ("drift", c_double),
+    ]  # fmt: skip
+
+
 MIRRORS = {
     "nav_block": BlockC, "nav_step": Step, "eph_set": Set, "eph_iono": Iono,
     "obs_clock": ClockC, "obs_counter": CounterC, "obs_config": Config,
-    "obs_slot_config": SlotConfig, "obs_sampled": SampledC, "obs_cell": CellC,
+    "obs_slot_config": SlotConfig, "obs_sampled": SampledC, "obs_cell": CellC, "fix": FixC,
 }  # fmt: skip
-STATES = ("nav", "eph_store", "obs_rx", "obs_turns", "obs_epoch", "obs_latch_set")
+STATES = ("nav", "eph_store", "obs_rx", "obs_turns", "obs_epoch", "obs_latch_set", "fix_state")
 SIGNAL_NAMES = {code: name for name, code in SIGNAL_CODES.items()}
 OBS_NONE, OBS_EVENT, OBS_EPOCH = 0, 1, 2
 
@@ -240,6 +250,26 @@ def epoch_of(c) -> EpochRecord:
     return EpochRecord(c.seq, c.sample, c.ms, None if c.week == NO_WEEK else c.week, cells)
 
 
+def epoch_c(obs: "Obs", e: EpochRecord):
+    """The core's epoch of the model's."""
+    c = obs.Epoch(e.seq, e.sample, e.ms, NO_WEEK if e.week is None else e.week, len(e.cells))
+    for o, cell in zip(c.cell, e.cells, strict=False):
+        o.system, o.prn, o.signal = ord(cell.system), cell.prn, SIGNAL_CODES[cell.signal]
+        o.pseudorange, o.doppler, o.cn0 = cell.pseudorange, cell.doppler, cell.cn0
+        o.phase = 0.0 if cell.phase is None else cell.phase
+        o.flags = cell.lli | (0 if cell.phase is None else FLAG_PHASE) | (FLAG_LOST * cell.lost)
+        o.causes = cell.causes
+    return c
+
+
+def fix_of(c: FixC) -> Fix:
+    """The model's fix of the core's, as the log's reader gives one."""
+    used = {s: m for s, m in zip(FIX_SIGNAL, c.used, strict=True) if m}
+    clock = {s: v for s, v in zip(FIX_SIGNAL, c.clock, strict=True) if s in used}
+    week = None if c.week == NO_WEEK else c.week
+    return Fix(c.ms, week, c.status, used, tuple(c.position), clock, tuple(c.velocity), c.drift)
+
+
 def event_of(word: int) -> tuple[int, int]:
     """An event as the model gives it: (EVT_ code, slot or -1)."""
     slot = word >> 8 & 0xFF
@@ -327,6 +357,11 @@ class Obs:
             c_void_p, POINTER(ClockC), POINTER(c_int32), POINTER(c_uint64),
         ]  # fmt: skip
         lib.obs_host_clock.restype = c_int
+        lib.fix_init.argtypes, lib.fix_init.restype = [c_void_p], None
+        lib.fix_solve.argtypes = [c_void_p, POINTER(self.Epoch), c_void_p, POINTER(FixC)]
+        lib.fix_solve.restype = c_int
+        lib.obs_host_fix_state.argtypes = [c_void_p, POINTER(c_double * 3), POINTER(c_uint32)]
+        lib.obs_host_fix_state.restype = c_int
 
     def sizes(self) -> dict[str, int]:
         """The library's size of each structure: the states', and those this side mirrors."""
@@ -572,3 +607,38 @@ class Receiver:
     @property
     def skipped(self) -> int:
         return self._clock()[2]
+
+
+class FixState:
+    """What one fix leaves the next, as `fpgamodel.fix.FixState`."""
+
+    def __init__(self, obs: Obs):
+        self.obs = obs
+        self.state = ctypes.create_string_buffer(obs.sizes()["fix_state"])
+        obs.lib.fix_init(self.state)
+
+    def _left(self) -> tuple[tuple[float, float, float] | None, int]:
+        position, passes = (c_double * 3)(), c_uint32()
+        has = self.obs.lib.obs_host_fix_state(self.state, byref(position), byref(passes))
+        return (tuple(position) if has else None), passes.value
+
+    @property
+    def position(self) -> tuple[float, float, float] | None:
+        return self._left()[0]
+
+    @property
+    def passes(self) -> int:
+        return self._left()[1]
+
+
+def solve(state: FixState, epoch: EpochRecord, store: Store) -> Fix:
+    """The fix of an epoch with the store's data sets, as `fpgamodel.fix.solve`."""
+    if len(epoch.cells) > state.obs.slots:
+        raise ValueError(f"an epoch of {len(epoch.cells)} cells does not fit the build")
+    out = FixC()
+    status = state.obs.lib.fix_solve(
+        state.state, byref(epoch_c(state.obs, epoch)), store.state, byref(out)
+    )
+    if status != out.status:
+        raise AssertionError(f"the status returned is {status}, the fix's {out.status}")
+    return fix_of(out)
