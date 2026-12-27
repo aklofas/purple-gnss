@@ -198,7 +198,7 @@ host-lib-sanitize: $(BUILD)/liblink_san.so
 # The tracking loops' core as a shared library for the host tests, which hold it to the
 # model's loops field for field: built with the flags of the link's host library, which
 # do not optimize, once more with -O2 added, and under the sanitizers.
-CORE_HOST_SOURCES = $(CORE_SOURCES) tests/host/replay_host.c
+CORE_HOST_SOURCES = $(CORE_SOURCES) tests/host/replay_host.c tests/host/obs_host.c
 $(BUILD)/libcore.so $(BUILD)/libcore_o2.so $(BUILD)/libcore_san.so: $(CORE_HOST_SOURCES) $(wildcard core/*.h)
 	$(HOST_CC) $(HOST_CFLAGS) $(CORE_FLAGS) -Icore -o $@ $(CORE_HOST_SOURCES) -lm
 $(BUILD)/libcore_o2.so: CORE_FLAGS = -O2
