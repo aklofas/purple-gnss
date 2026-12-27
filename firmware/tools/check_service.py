@@ -19,7 +19,9 @@ updates, and since the setup the updates whose words were compared, those that d
 the excerpts started over, the most windows without power; what the loops were told) and a
 W line for a slot's first update whose words were not its excerpt's: such a run holds only
 when no word differed, and its X lines must count every dump handed out, each compared
-while no dump was lost. A slot that was marked is compared through its mark and left out from there
+while no dump was lost; after lost dumps no fewer than the excerpt's length allows, which
+the SERVICE line names (a console from before it did is judged without that bound, and the
+verdict says so). A slot that was marked is compared through its mark and left out from there
 on, and the run DOES NOT HOLD. A CRC or a latch that differs from the model's with no mark
 before it on that slot is an UNMARKED MISMATCH. A log that is not one whole run of the row
 asked for, line for line, gets NO VERDICT. Exit status 0 holds, 1 does not hold, 2 an
@@ -58,7 +60,7 @@ OPTIONS = ("QUAD", "PRESCALER", "SSHIFT", "IOSPEED", "HEADER_ALT", "CLOCK", "MOV
 W = None
 FORMS = {
     "SERVICE": ("period", W, "seconds", W, "set", W, "bulk", W, "standin", W, "loops", W)
-    + ("slots", W, "build", W, "channels", W),
+    + ("slots", W, "build", W, "channels", W, "excerpt", W),
     "C": (W,) * 5,  # slot, CH_START_SAMPLE low and high, code length, input
     "S": (W,) * 6,  # second, slot, count, CRC, dumps lost, marks
     "K": (W,) * 3,  # slot, count, CRC
@@ -184,6 +186,8 @@ def fields(line: str) -> tuple[str, list[int]]:
     """A line's first field and its words; NoVerdict for a line the program does not print."""
     f = line.split()
     form = FORMS.get(f[0])
+    if f[0] == "SERVICE" and len(f) == len(form) - 1:
+        form = form[:-2]  # a program from before the line named the excerpt's length
     if form is None or len(f) != 1 + len(form):
         raise NoVerdict(f"a line that is not the program's, or a torn one: {line}")
     values = []
@@ -235,10 +239,14 @@ def _judge(text, period, slots, row, cache, jobs) -> tuple[list[str], list[str]]
     if kind != "SERVICE":
         raise NoVerdict("no SERVICE line after the OPTIONS line")
     seconds, set_read, loops, n_slots = service[1], service[2], service[5], service[6]
+    excerpt = service[9] if len(service) > 9 else None
     asked = (period, row.seconds, row.set_read, row.bulk, row.standin, row.loops, len(slots), row.build_id,
              row.channels)  # fmt: skip
-    if any(want is not None and got != want for got, want in zip(service, asked, strict=True)):
+    if any(want is not None and got != want for got, want in zip(service[:9], asked, strict=True)):
         raise NoVerdict(f"the SERVICE line is not the row's or the slots': {lines[1]}")
+    if excerpt is not None and bool(excerpt) != bool(loops):
+        raise NoVerdict(f"the SERVICE line names an excerpt of {excerpt} dumps in a run "
+                        f"{'with' if loops else 'without'} the loops")  # fmt: skip
 
     start, s, k_lines, t, l, q, x, w_lines, m_lines = {}, {}, {}, {}, {}, {}, {}, {}, []
     for line in lines[2:-1]:
@@ -334,15 +342,36 @@ def _judge(text, period, slots, row, cache, jobs) -> tuple[list[str], list[str]]
     if set_read and not m_lines:
         reasons.append("no measurement set was read")
     if loops:
-        reasons += _loops(x, w_lines, secs, sum(s[seconds, k][0] for k in range(n_slots)),
-                          sum(s[seconds, k][2] for k in range(n_slots)))  # fmt: skip
+        points = [[(s[sec, k][0], s[sec, k][2]) for sec in secs] for k in range(n_slots)]
+        reasons += _loops(x, w_lines, secs, points, excerpt)
     return mismatches, reasons
 
 
-def _loops(x: dict, w_lines: dict, secs, dumps: int, lost: int) -> list[str]:
+def fewest_compared(points, excerpt: int) -> int:
+    """A lower bound on the updates of one slot's loop whose words were compared, from the
+    slot's count and its lost dumps at each second's end. The comparison stops at an update
+    with dumps lost before it and begins again with the excerpt, every `excerpt` updates:
+    so the updates that can have gone without it are those from the first of a second with
+    a lost dump to the end of the excerpt that second ends in."""
+    total = points[-1][0] - points[-1][1]
+    before = lost_before = through = without = 0
+    for count, lost in points:
+        updates = count - lost
+        if lost > lost_before:
+            end = min(-(-updates // excerpt) * excerpt, total)
+            without += max(0, end - max(before, through))
+            through = max(through, end)
+        before, lost_before = updates, lost
+    return total - without
+
+
+def _loops(x: dict, w_lines: dict, secs, points, excerpt: int | None) -> list[str]:
     """What the loops' lines add to the reasons; NoVerdict for lines that are not one run's.
     A second's line is the ticks in the updates and in the longest one, the updates, and the
-    counts since the setup: updates compared, differences, restarts, windows without power."""
+    counts since the setup: updates compared, differences, restarts, windows without power.
+    `points` are each slot's count and lost dumps at each second's end, `excerpt` the
+    excerpt's length if the console names it."""
+    dumps, lost = (sum(p[-1][i] for p in points) for i in (0, 1))
     for a, b in itertools.pairwise([x[sec] for sec in secs]):
         if any(later < earlier for earlier, later in zip(a[3:7], b[3:7], strict=True)):
             raise NoVerdict("the loops: a count that went back")
@@ -354,6 +383,9 @@ def _loops(x: dict, w_lines: dict, secs, dumps: int, lost: int) -> list[str]:
         raise NoVerdict("the loops' updates are not the dumps handed out, each compared")
     if differences > compared or bool(differences) != bool(w_lines):
         raise NoVerdict("the loops: a word difference without its line, or a line without a difference")
+    fewest = None if excerpt is None else sum(fewest_compared(p, excerpt) for p in points)
+    if fewest is not None and compared < fewest:
+        raise NoVerdict(f"the loops: {compared} updates compared, and no fewer than {fewest} can have been")
     reasons = [
         f"slot {k}: at dump {v[0]} the loop's words 0x{v[2]:08X} 0x{v[3]:08X} are not the excerpt's "
         f"0x{v[4]:08X} 0x{v[5]:08X} (its dump {v[1]})"
@@ -362,6 +394,8 @@ def _loops(x: dict, w_lines: dict, secs, dumps: int, lost: int) -> list[str]:
     first = next((sec for sec in secs if x[sec][4]), None)
     if first is not None:
         reasons.append(f"second {first}: {x[first][4]} words of the loops are not the excerpts'")
+    if lost and fewest is None:
+        reasons.append("the console names no excerpt length: the updates compared are not bounded from below")
     return reasons
 
 

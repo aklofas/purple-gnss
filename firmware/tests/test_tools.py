@@ -538,13 +538,21 @@ def m_line(sec: int, seq: int, k: int, sample: int, latch=None) -> str:
     return " ".join(["M", *map(word, (sec, seq, k, *latch, sample & M32, sample >> 32))])
 
 
-def service_console(seconds: int = 3, set_read: int = 0, loops: int = 0) -> list[str]:
+SEXCERPT = 8  # dumps of an excerpt in the made-up console
+
+
+def service_console(seconds: int = 3, set_read: int = 0, loops: int = 0, excerpt: int | None = -1) -> list[str]:
     """The console of a run that holds: PER_SEC dumps of every slot in each second and, with
-    the set read, one set a second; with the loops, their line a second."""
-    shape = (SPERIOD, seconds, set_read, 0, int(not loops), loops, 4, BUILD_ID, 10)
+    the set read, one set a second; with the loops, their line a second. `excerpt` is the
+    length the SERVICE line names (by default the build's: SEXCERPT with the loops); None
+    for the line of a program from before it named one."""
+    shape = [SPERIOD, seconds, set_read, 0, int(not loops), loops, 4, BUILD_ID, 10]
+    if excerpt is not None:
+        shape.append(SEXCERPT * loops if excerpt == -1 else excerpt)
+    names = check_service.FORMS["SERVICE"][: 2 * len(shape) : 2]
     lines = [
         check_service.options_line(SROW),
-        "SERVICE " +        " ".join(f"{name} {word(v)}" for name, v in zip(check_service.FORMS["SERVICE"][::2], shape, strict=True)),
+        "SERVICE " + " ".join(f"{name} {word(v)}" for name, v in zip(names, shape, strict=True)),
         *(" ".join(["C", *map(word, (s.k, STARTS[s.k], 0, s.code_len, s.input))]) for s in SSLOTS),
     ]
     for sec in range(1, seconds + 1):
@@ -1062,16 +1070,66 @@ def test_a_word_difference_is_never_a_holding_run():
     # with a dump lost the words after it are not compared: the run does not hold for the dump
     lines = marked(good, 0, 23)
     lines = replaced(lines, s_line(3, 0, crc=0xDEADBEEF, marks=1), s_line(3, 0, crc=0xDEADBEEF, gaps=2, marks=1))
-    lines = replaced(lines, x_line(3), x_line(3, updates=4 * PER_SEC - 2, checked=3 * 4 * PER_SEC - 9, events=0x20))
+    lost = x_line(3, updates=4 * PER_SEC - 2, checked=3 * 4 * PER_SEC - 9, events=0x20)
+    lines = replaced(lines, x_line(3), lost)
     v = judge_service(lines, **LOOPS)
     assert v.status == 1 and v.reasons == ["slot 0: marked at dump 23", "slot 0: 2 dumps lost"]
+    # no fewer are compared than the lost dumps allow: slot 0's eight updates of the second
+    # may have gone without (the excerpt is eight dumps), and no other
+    fewest = 3 * 4 * PER_SEC - 2 - 8
+    at_bound = replaced(lines, lost, x_line(3, updates=4 * PER_SEC - 2, checked=fewest, events=0x20))
+    assert judge_service(at_bound, **LOOPS).reasons == v.reasons
+    under = replaced(lines, lost, x_line(3, updates=4 * PER_SEC - 2, checked=fewest - 1, events=0x20))
+    v = judge_service(under, **LOOPS)
+    assert v.no_verdict and v.reasons == [f"the loops: {fewest - 1} updates compared, and no fewer than {fewest} can have been"]
     # the counts are held to one run then too: none goes back, and no more updates are
     # compared than dumps were handed out
-    lost = x_line(3, updates=4 * PER_SEC - 2, checked=3 * 4 * PER_SEC - 9, events=0x20)
     for bad in (x_line(3, updates=4 * PER_SEC - 2, checked=2 * 4 * PER_SEC - 1),
                 x_line(3, updates=4 * PER_SEC - 2, checked=3 * 4 * PER_SEC - 1),
                 x_line(3, updates=4 * PER_SEC - 1, checked=3 * 4 * PER_SEC - 9)):  # fmt: skip
         assert judge_service(replaced(lines, lost, bad), **LOOPS).no_verdict, bad
+
+
+def test_the_fewest_updates_a_slot_s_loop_can_have_compared():
+    fewest = check_service.fewest_compared
+    # (count, dumps lost) at each second's end; excerpts of eight updates
+    assert fewest([(10, 0), (20, 0), (30, 0)], 8) == 30
+    # a dump lost in the second second: its updates 11 to 19 and the excerpt's rest, to 24
+    assert fewest([(10, 0), (20, 1), (30, 1)], 8) == 29 - 14
+    assert fewest([(10, 0), (20, 5), (30, 5)], 8) == 25 - 6  # updates 11 to 15, the rest to 16
+    # the run ends inside that excerpt
+    assert fewest([(10, 0), (20, 1), (22, 1)], 8) == 21 - 11
+    # two seconds with a loss in one excerpt count its updates once
+    assert fewest([(3, 0), (5, 1), (7, 2), (40, 2)], 16) == 38 - 13
+    # dumps gone before the slot's first one
+    assert fewest([(10, 2), (20, 2)], 8) == 18 - 8
+    assert fewest([(10, 2), (20, 2)], 100) == 0
+    # a second without a dump of the slot
+    assert fewest([(10, 0), (10, 0), (30, 0)], 8) == 30
+
+
+def test_a_console_from_before_the_excerpt_s_length_was_named_reads_as_before():
+    old = service_console(loops=1, excerpt=None)
+    assert "excerpt" not in old[1] and "excerpt" in service_console(loops=1)[1]
+    assert judge_service(old, **LOOPS).line() == "HOLDS"
+    assert judge_service(service_console(excerpt=None)).line() == "HOLDS"
+    # with a dump lost the bound cannot be computed, and the verdict says so
+    lines = marked(old, 0, 23)
+    lines = replaced(lines, s_line(3, 0, crc=0xDEADBEEF, marks=1), s_line(3, 0, crc=0xDEADBEEF, gaps=2, marks=1))
+    for checked in (3 * 4 * PER_SEC - 9, 2 * 4 * PER_SEC):
+        v = judge_service(replaced(lines, x_line(3), x_line(3, updates=4 * PER_SEC - 2, checked=checked, events=0x20)),
+                          **LOOPS)  # fmt: skip
+        assert v.status == 1 and v.reasons == [
+            "slot 0: marked at dump 23", "slot 0: 2 dumps lost",
+            "the console names no excerpt length: the updates compared are not bounded from below",
+        ]  # fmt: skip
+
+
+def test_the_excerpt_s_length_is_a_loops_build_s():
+    assert judge_service(service_console(loops=1, excerpt=0), **LOOPS).no_verdict
+    assert judge_service(service_console(excerpt=8)).no_verdict
+    v = judge_service(service_console(excerpt=8))
+    assert v.reasons == ["the SERVICE line names an excerpt of 8 dumps in a run without the loops"]
 
 
 def test_the_service_checker_takes_the_loops_from_its_command_line(tmp_path, monkeypatch, capsys):

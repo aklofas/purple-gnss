@@ -4,6 +4,7 @@ read. Each slot runs a loop of the core on an excerpt of a stream of record, dum
 and compares the loop's step words with the excerpt's; the step words the program commits
 stay its schedule's."""
 
+import random
 import re
 import sys
 
@@ -167,6 +168,56 @@ def test_a_lost_dump_goes_to_the_loop_and_stops_the_check_until_the_restart(prog
     # the other slots' checks were never stopped
     _run(p, range(1, 6), slots=(0, 2))
     assert _x(p.second())["checked"] == 27
+
+
+def test_the_service_line_names_the_excerpt_s_length(program):
+    for name, loops, length in (("loops", 1, EXCERPT), ("default", 0, 0)):
+        kind, values = check_service.fields(program(name, loops=loops).first[0])
+        assert kind == "SERVICE" and values[-1] == length
+
+
+def _one_slot(p, seconds, rng) -> tuple[list[tuple[int, int]], int]:
+    """Slot 1 alone through seconds of made-up dumps with losses drawn by `rng`: its count
+    and lost dumps at each second's end as the S lines give them, and the updates the
+    program compared."""
+    count, points, checked = 0, [], 0
+    for _ in range(seconds):
+        for _ in range(rng.randrange(1, EXCERPT + 12)):
+            lost = rng.choice((0,) * 150 + (1, 1, 2, 5))
+            # the program counts the dumps gone before a slot's first one itself
+            p.dump(1, count + lost + 1, lost=lost if count else 0)
+            count += lost + 1
+        lines = _lines(p.second())
+        (s,) = (v for v in lines["S"] if v[1] == 1)
+        points.append((s[2], s[4]))
+        checked = dict(zip(X, lines["X"][0], strict=True))["checked"]
+    return points, checked
+
+
+def test_the_program_compares_no_fewer_updates_than_the_checker_s_bound(program):
+    rng = random.Random(7)
+    slack, lossy = [], 0
+    for _ in range(150):
+        points, checked = _one_slot(program(), rng.randrange(1, SECONDS + 1), rng)
+        slack.append(checked - check_service.fewest_compared(points, EXCERPT))
+        lossy += points[-1][1] > 0
+        assert points[-1][1] or slack[-1] == 0  # without a lost dump every update is compared
+    # never under the bound, in runs that lost dumps and in runs that lost none
+    assert min(slack) == 0 and max(slack) > 0 and 50 < lossy < 140, (sorted(slack), lossy)
+    # the bound is reached with the dumps lost where they cost the most: a second's first
+    # update, and with it the first of each excerpt begun in the second
+    p = program()
+    _run(p, range(1, 8), slots=(1,))
+    p.second()
+    p.dump(1, 9, lost=1)
+    _run(p, range(10, EXCERPT + 2), slots=(1,))
+    p.dump(1, EXCERPT + 4, lost=2)
+    _run(p, range(EXCERPT + 5, EXCERPT + 20), slots=(1,))
+    lines = _lines(p.second())
+    points = [(7, 0), (EXCERPT + 19, 3)]
+    assert [(v[2], v[4]) for v in lines["S"] if v[1] == 1] == points[1:]
+    assert dict(zip(X, lines["X"][0], strict=True))["checked"] == 7
+    assert check_service.fewest_compared(points, EXCERPT) == 7
 
 
 def test_dumps_gone_before_a_slot_s_first_are_lost_dumps_to_its_loop(program):

@@ -89,6 +89,11 @@ void loops_dump(int slot, const struct link_dump *d, uint32_t lost)
     }
 }
 
+uint32_t loops_excerpt_dumps(void)
+{
+    return EXCERPT_DUMPS;
+}
+
 void loops_verdict(int slot, int in_time)
 {
     if (!in_time && slot_[slot].started) {
