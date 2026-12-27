@@ -1,8 +1,9 @@
 """gen_obs_consts.py [FILE]: write the header of the constants a running receiver's rules
 are built with.
 
-The navigation data decode's, the data set store's, the observations' and the fix's, from
-the model (fpgamodel.nav, fpgamodel.store, fpgamodel.obs, fpgamodel.obslog, fpgamodel.fix)
+The navigation data decode's, the data set store's, the observations', the fix's and the
+log's, from the model (fpgamodel.nav, fpgamodel.store, fpgamodel.obs, fpgamodel.fix,
+fpgamodel.obslog)
 and from pyrx where the model takes them from there. The header is committed (default
 FILE: firmware/core/obs_consts.h); a test regenerates it and compares.
 """
@@ -23,8 +24,8 @@ CHI2_ROWS = 32  # of the table of limits: for as many satellites over the unknow
 TOP = """\
 /* The constants a running receiver's rules are built with. Written by
    tools/gen_obs_consts.py from the model (fpgamodel.nav, fpgamodel.store, fpgamodel.obs,
-   fpgamodel.fix) and from pyrx where the model takes them from there. Do not edit: change
-   the model and generate again. */
+   fpgamodel.fix, fpgamodel.obslog) and from pyrx where the model takes them from there.
+   Do not edit: change the model and generate again. */
 #ifndef OBS_CONSTS_H
 #define OBS_CONSTS_H
 
@@ -189,6 +190,26 @@ def fixes() -> str:
     )  # fmt: skip
 
 
+def logs() -> str:
+    kinds = ("HEADER", "EPOCH", "BLOCK", "FIX", "EVENT")
+    payloads = (
+        ("HEADER", obslog.HEADER, "the bytes of a record's payload"),
+        ("EPOCH", obslog.EPOCH, "before its cells"),
+        ("CELL", obslog.OBSERVATION, ""),
+        ("BLOCK", obslog.BLOCK, ""),
+        ("FIX", obslog.FIX, ""),
+        ("EVENT", obslog.EVENT, ""),
+    )
+    rows = [
+        ("OLOG_SYNC", f"0x{obslog.SYNC:02X}u", "a frame's first byte"),
+        ("OLOG_FORMAT", f"{obslog.FORMAT}u", "the format's version, in a log's header"),
+        ("OLOG_OVERHEAD", f"{obslog.OVERHEAD}u", "the bytes of a frame around its payload"),
+    ]
+    rows += [(f"OLOG_REC_{kind}", f"{getattr(obslog, f'REC_{kind}')}u", "") for kind in kinds]
+    rows += [(f"OLOG_{name}_BYTES", f"{dtype.itemsize}u", note) for name, dtype, note in payloads]
+    return defines("The log: a frame, the records' types and their payloads.", rows)
+
+
 def header() -> str:
     preamble = int("".join(str(int(b)) for b in lnav.PREAMBLE), 2)
     text = TOP
@@ -240,7 +261,7 @@ def header() -> str:
         [(f"EVT_{name}", str(getattr(obs, f"EVT_{name}")), "") for name in events]
         + [("EVT_DATA_SET", str(store.EVT_DATA_SET), "")],
     )
-    return text + observations() + fixes() + BOTTOM
+    return text + observations() + fixes() + logs() + BOTTOM
 
 
 if __name__ == "__main__":

@@ -6,7 +6,8 @@ this side and the methods of the model's class (`fpgamodel.nav.Decoder`,
 `fpgamodel.store.Store`, `fpgamodel.obs.Receiver`), giving the model's Python values, so
 that a build is compared with the model call for call. `Counter`, `Clock` and `Turns` are
 the pieces of the observations the model has by those names; `FixState` and `solve` are
-the fix (`fpgamodel.fix`).
+the fix (`fpgamodel.fix`). `frame` is a record of the log as the core writes it, and
+`run_session` a whole session's log (`fpgamodel.obslog`, `fpgamodel.session`).
 """
 
 import ctypes
@@ -19,6 +20,8 @@ from ctypes import (
     c_int,
     c_int32,
     c_int64,
+    c_size_t,
+    c_uint,
     c_uint8,
     c_uint16,
     c_uint32,
@@ -26,6 +29,7 @@ from ctypes import (
     c_void_p,
 )
 from dataclasses import fields
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -34,7 +38,8 @@ from pyrx.lnav import SUBFRAME_BITS, WORD_BITS
 
 import corelib
 from fpgamodel import obs as model
-from fpgamodel.channel import Measurement
+from fpgamodel import obslog, regmap, session, stream
+from fpgamodel.channel import Measurement, nco_step
 from fpgamodel.fix import FIX_SIGNAL, Fix
 from fpgamodel.loop import StepResult
 from fpgamodel.nav import Block, NavStep
@@ -149,10 +154,27 @@ class FixC(Structure):
     ]  # fmt: skip
 
 
+class LogHeaderC(Structure):
+    _fields_ = [
+        ("identity", c_uint32), ("fs_num", c_uint32), ("fs_den", c_uint32),
+        ("interval_ms", c_uint16), ("slots", c_uint8),
+    ]  # fmt: skip
+
+
+class TrackC(Structure):
+    """A session's track: its loop's and its slot's start and what its loop is told."""
+
+    _fields_ = [
+        ("loop", corelib.Config), ("slot", SlotConfig), ("sums", c_void_p), ("lost", c_void_p),
+        ("late", c_void_p), ("n", c_size_t),
+    ]  # fmt: skip
+
+
 MIRRORS = {
     "nav_block": BlockC, "nav_step": Step, "eph_set": Set, "eph_iono": Iono,
     "obs_clock": ClockC, "obs_counter": CounterC, "obs_config": Config,
     "obs_slot_config": SlotConfig, "obs_sampled": SampledC, "obs_cell": CellC, "fix": FixC,
+    "olog_header": LogHeaderC, "session_track": TrackC,
 }  # fmt: skip
 STATES = ("nav", "eph_store", "obs_rx", "obs_turns", "obs_epoch", "obs_latch_set", "fix_state")
 SIGNAL_NAMES = {code: name for name, code in SIGNAL_CODES.items()}
@@ -270,6 +292,15 @@ def fix_of(c: FixC) -> Fix:
     return Fix(c.ms, week, c.status, used, tuple(c.position), clock, tuple(c.velocity), c.drift)
 
 
+def fix_c(f: Fix) -> FixC:
+    """The core's fix of the model's."""
+    c = FixC(f.ms, NO_WEEK if f.week is None else f.week, f.status)
+    c.used[:] = [f.used.get(s, 0) for s in FIX_SIGNAL]
+    c.clock[:] = [f.clock.get(s, 0.0) for s in FIX_SIGNAL]
+    c.position[:], c.velocity[:], c.drift = f.position, f.velocity, f.drift
+    return c
+
+
 def event_of(word: int) -> tuple[int, int]:
     """An event as the model gives it: (EVT_ code, slot or -1)."""
     slot = word >> 8 & 0xFF
@@ -362,6 +393,19 @@ class Obs:
         lib.fix_solve.restype = c_int
         lib.obs_host_fix_state.argtypes = [c_void_p, POINTER(c_double * 3), POINTER(c_uint32)]
         lib.obs_host_fix_state.restype = c_int
+        for name in ("olog_header", "olog_epoch", "olog_fix"):
+            getattr(lib, name).argtypes = [c_void_p, c_size_t, c_void_p]
+        lib.olog_block.argtypes = [c_void_p, c_size_t, c_uint, POINTER(BlockC)]
+        lib.olog_event.argtypes = [c_void_p, c_size_t, c_uint, c_uint]
+        for name in ("olog_header", "olog_epoch", "olog_block", "olog_fix", "olog_event"):
+            getattr(lib, name).restype = c_size_t
+        lib.olog_crc.argtypes, lib.olog_crc.restype = [ctypes.c_char_p, c_size_t], c_uint32
+        lib.session_host_run.argtypes = [
+            POINTER(LogHeaderC), c_void_p, c_void_p, c_size_t, c_void_p, c_size_t, c_void_p,
+            c_size_t,
+        ]  # fmt: skip
+        lib.session_host_run.restype = c_int64
+        self.log_max = c_uint32.in_dll(lib, "obs_host_log_max").value  # the longest frame
 
     def sizes(self) -> dict[str, int]:
         """The library's size of each structure: the states', and those this side mirrors."""
@@ -642,3 +686,86 @@ def solve(state: FixState, epoch: EpochRecord, store: Store) -> Fix:
     if status != out.status:
         raise AssertionError(f"the status returned is {status}, the fix's {out.status}")
     return fix_of(out)
+
+
+GUARD = 0x5A  # what a buffer holds where the core has not written
+
+
+def frame(obs: Obs, kind: int, content, room: int | None = None) -> bytes:
+    """The frame the core writes of a record, given as the model's value (what
+    `fpgamodel.obslog.encode` takes), into a buffer of `room` bytes (the longest frame's
+    when not given); b"" for a frame that does not fit. ValueError when the core wrote a
+    byte past the length it returned."""
+    room = obs.log_max if room is None else room
+    out, lib = (ctypes.c_uint8 * (room + 8))(*([GUARD] * (room + 8))), obs.lib
+    if kind == obslog.REC_HEADER:
+        c = LogHeaderC(
+            content.identity, content.fs_num, content.fs_den, content.interval_ms, content.slots
+        )
+        n = lib.olog_header(out, room, byref(c))
+    elif kind == obslog.REC_EPOCH:
+        n = lib.olog_epoch(out, room, byref(epoch_c(obs, content)))
+    elif kind == obslog.REC_BLOCK:
+        n = lib.olog_block(out, room, content[0], byref(block_c(content[1])))
+    elif kind == obslog.REC_FIX:
+        n = lib.olog_fix(out, room, byref(fix_c(content)))
+    elif kind == obslog.REC_EVENT:
+        code, slot = content
+        n = lib.olog_event(out, room, code, NO_SLOT if slot < 0 else slot)
+    else:
+        raise ValueError(f"no record of type {kind}")
+    if n > room or any(b != GUARD for b in out[n:]):
+        raise ValueError(f"a frame of {n} bytes in a buffer of {room}: written past its end")
+    return bytes(out[:n])
+
+
+def run_session(
+    obs: Obs, header: session.Header, sets, streams, warm=(), identity=regmap.VERSION_ALL, room=None
+) -> bytes:
+    """The log the core writes of a session: what `fpgamodel.session.log` gives of the
+    model's `run` on the same header, latch sets, streams and data sets to start with.
+    Each track's loop runs in C on what its stream's records told a loop. `room` is the
+    buffer's size, when it is not to be the room every record of the session could take.
+    ValueError for a session the core does not take or a log longer than its buffer."""
+    by_slot, partners = session.slots(header)
+    tracks, told = (TrackC * len(header.tracks))(), []
+    for slot, (name, _) in enumerate(header.tracks):
+        h, records = streams[name]
+        if records.dtype != stream.RECORD_V2 or (h.signal, h.prn) != by_slot[slot]:
+            raise ValueError(f"{name}: no stream of this track that tells what a loop was told")
+        ratio = Fraction(h.f_if) / Fraction(h.fs)
+        start = SlotConfig(
+            corelib.SIGNALS[h.signal], h.prn, partners.get(slot, -1),
+            nco_step(h.f_if + h.doppler0, h.fs), ratio.numerator, ratio.denominator,
+            bool(h.skip_first),
+        )  # fmt: skip
+        kept = [
+            np.ascontiguousarray(records[field], dtype=kind)
+            for field, kind in (("sums", np.int32), ("lost", np.uint32), ("late", np.uint8))
+        ]
+        told.append(kept)  # the arrays must live through the call
+        tracks[slot] = TrackC(
+            corelib.config_of(h), start, *(a.ctypes.data for a in kept), len(records)
+        )
+    latched = (obs.LatchSet * len(sets))()
+    for c, latch_set in zip(latched, sets, strict=True):
+        c.seq_raw, c.sample_raw = latch_set.seq, latch_set.sample
+        for slot, m in latch_set.slots.items():
+            c.slot[slot] = LatchC(m.code_frac, m.chip_q, m.carr_phase, m.epoch % 2**32)
+            c.mask |= 1 << slot
+    loaded = (Set * len(warm))(*(set_c(ds) for ds in warm))
+    head = LogHeaderC(identity, header.fs_num, header.fs_den, header.grid_ms, len(header.tracks))
+    # room for every set's epoch, fix and events and for a block a subframe of every track
+    a_set = obs.log_max + 2 * obslog.OVERHEAD + obslog.FIX.itemsize + 10 * (2 * obs.slots + 3)
+    blocks = sum(len(records) // 6000 + 1 for _, records in streams.values())
+    if room is None:
+        room = 64 + len(sets) * a_set + blocks * (2 * obslog.OVERHEAD + obslog.BLOCK.itemsize + 2)
+    out = ctypes.create_string_buffer(room)
+    n = obs.lib.session_host_run(
+        byref(head), tracks, latched, len(sets), loaded, len(warm), out, room
+    )
+    if n < 0:
+        reasons = {-1: "a start the core refuses", -2: "a log longer than its buffer",
+                   -3: "a latch set the receiver does not take"}  # fmt: skip
+        raise ValueError(f"{header.set_name}: {reasons[n]}")
+    return out.raw[:n]
