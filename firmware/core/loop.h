@@ -30,8 +30,9 @@ enum loop_signal { LOOP_L1CA, LOOP_L5, LOOP_E5A };
    through; a step word the running channel cannot take, either a code word whose high
    part is not the one the channel was started with (the channel takes only the low part
    while it runs), or a carrier or a chip rate that no word says, which the model refuses:
-   a carrier at or past the sample rate, a chip rate that is negative or reaches it. */
-enum { LOOP_ENDED_NO, LOOP_ENDED_LOCK, LOOP_ENDED_GAP, LOOP_ENDED_CODE_HIGH };
+   a carrier at or past the sample rate, a chip rate that is negative or reaches it; a
+   dump held a sum larger than a channel's can be. */
+enum { LOOP_ENDED_NO, LOOP_ENDED_LOCK, LOOP_ENDED_GAP, LOOP_ENDED_CODE_HIGH, LOOP_ENDED_SUM };
 
 /* What happened at one dump: a lock window closed; a coherent sum was completed, and the
    loop coasted on it; the secondary code was found, or its sync dropped; dumps were lost
@@ -43,6 +44,7 @@ enum {
 };
 
 #define LOOP_GAP_LIMIT 100u /* lost dumps in a row a loop rides through */
+#define LOOP_SUM_LIMIT (1 << 24) /* the largest size of a channel's sum */
 /* The last prompts a pilot loop keeps to find its secondary code in: the phase lock is
    read off 100 of them, and no secondary code is longer. */
 #define LOOP_RING 100u
@@ -123,7 +125,8 @@ int loop_init(struct loop *l, const struct loop_config *c);
 
 /* Take one dump's sums (ie qe ip qp il ql ipd qpd, each the channel's: at most 2^24 in
    size) with the count of dumps lost before it, and give the result with the words for
-   the next period. A loop that has ended changes nothing and gives its last result again
+   the next period. A dump with a larger sum ends the track, and nothing is taken from
+   it. A loop that has ended changes nothing and gives its last result again
    without its events: every other field is the ending dump's still, `gap`, `symbol` and
    `phase_valid` among them, so `ended` is the field to read first. */
 void loop_update(struct loop *l, const int32_t sums[8], uint32_t lost, struct loop_result *r);

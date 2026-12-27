@@ -325,6 +325,16 @@ def _():
     return Vector("L5", 18, _plain(dumps))
 
 
+# a sum at the channel's limit is taken (the dump counted 10); one count past it ends
+# the track (the dump counted 20)
+@vector("l1-past-limit")
+def _():
+    dumps = scripted.tone(30, size=100_000, turn=0.05)
+    dumps[9] = replace(dumps[9], ie=BIG, qp=-BIG)
+    dumps[19] = replace(dumps[19], ql=-BIG - 1)
+    return _l1(_plain(dumps))
+
+
 # a 20 ms sum whose parts are too large for their squares to be doubles (I = -191,271,811
 # and Q = 275,633,683: the sum of the two squares and their difference, formed of doubles,
 # are both off in the last place). It is the last sum before the second lock window closes,

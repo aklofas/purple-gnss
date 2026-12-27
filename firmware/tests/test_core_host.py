@@ -24,6 +24,7 @@ from fpgamodel.loop import (
     ENDED_CODE_HIGH,
     ENDED_GAP,
     ENDED_LOCK,
+    ENDED_SUM,
     EV_COAST,
     EV_GAP,
     EV_LATE,
@@ -135,7 +136,7 @@ def test_the_host_build_equals_every_vector(build, name):
 
 
 def test_there_are_the_streams_and_the_vectors():
-    assert len(RECORD_STREAMS) == 37 and len(VECTOR_NAMES) == 37
+    assert len(RECORD_STREAMS) == 37 and len(VECTOR_NAMES) == 38
     assert {name.split("-")[1] for name in RECORD_STREAMS} == {"L1CA", "L5", "E5A"}
     assert {name.split("-")[0] for name in VECTOR_NAMES} == {"l1", "l5", "e5a"}
 
@@ -399,11 +400,14 @@ def test_an_ended_pilot_loop_stays_ended(core):
     assert bytes(loop.state) == before
 
 
-@pytest.mark.parametrize("reason", [ENDED_LOCK, ENDED_CODE_HIGH, ENDED_GAP])
+@pytest.mark.parametrize("reason", [ENDED_LOCK, ENDED_CODE_HIGH, ENDED_GAP, ENDED_SUM])
 def test_an_ended_loop_stays_ended(reason, core):
+    past_at = 700 if reason == ENDED_SUM else None
     if reason == ENDED_LOCK:
         # noiseless dumps leave the C/N0 of the start: two bad windows
         start, turn, lost_at = (FS, F_IF, 0.0, 4.0), 0.0, None
+    elif reason == ENDED_SUM:
+        start, turn, lost_at = (FS, F_IF, 0.0, 45.0), 0.0, None
     elif reason == ENDED_CODE_HIGH:
         start, turn, lost_at = (4 * CA_CHIP_RATE, 1.0e6, 20.0, 45.0), -0.6, None
     else:
@@ -412,6 +416,8 @@ def test_an_ended_loop_stays_ended(reason, core):
     loop = corelib.Loop(core, corelib.config("L1CA", 1, *start))
     for k in range(1, 5000):
         sums = [0, 0, round(1000 * cos(k * turn)), round(1000 * sin(k * turn)), 0, 0, 0, 0]
+        if k == past_at:
+            sums[7] = -(2**24) - 1  # a sum past the channel's limit
         lost = GAP_LIMIT + 1 if k == lost_at else 0
         r = loop.update(sums, lost)
         want = model.update(_dump(k if lost_at is None or k < lost_at else k + lost, sums), lost)

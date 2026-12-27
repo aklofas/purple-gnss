@@ -23,6 +23,7 @@ from fpgamodel import stream
 from fpgamodel.loop import (
     ENDED_GAP,
     ENDED_LOCK,
+    ENDED_SUM,
     EV_COAST,
     EV_GAP,
     EV_LATE,
@@ -122,6 +123,8 @@ EXPECTED = {
         {"window": [999], "sync": [1506], "sum": [1526, 1546], "symbol": [1516, 1526, 1536, 1546]},
         None,
     ),
+    # record 9 has sums at the limit, record 19 one a count past it
+    "l1-past-limit": (30, {}, (19, ENDED_SUM)),
     # one sum too large for doubles, the last before the second window closes; that window
     # is bad on phase, the first such
     "l5-sum-power": (

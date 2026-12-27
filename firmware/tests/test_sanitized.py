@@ -78,7 +78,7 @@ def test_the_core_runs_clean_under_the_sanitizers():
     )  # fmt: skip
     assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-3000:]
     counted = re.fullmatch(r"(\d+) files, (\d+) records\n", run.stdout)
-    assert counted and int(counted[1]) == 40 and int(counted[2]) > 100_000, run.stdout
+    assert counted and int(counted[1]) == 41 and int(counted[2]) > 100_000, run.stdout
     assert "runtime error" not in run.stderr and "AddressSanitizer" not in run.stderr
 
 
@@ -104,12 +104,22 @@ def test_the_receiver_s_rules_pass_under_the_sanitizers():
     assert "runtime error" not in run.stderr and "AddressSanitizer" not in run.stderr
 
 
-def test_the_sanitizers_see_an_overflow_in_the_core(tmp_path):
-    # the run above shows nothing unless the build would stop on a fault: a sum of 2^31 - 1
-    # in a pilot's 20 ms sum, far past the channel's 2^24, overflows a product
+def _sanitized(script: str) -> subprocess.CompletedProcess:
+    """A script on the sanitized core: its arguments are the binding's directory and the
+    library."""
     runtime = _sanitizer_runtime()
     library = corelib.library("libcore_san.so", "core-lib-sanitize")
-    script = """
+    env = os.environ | {"LD_PRELOAD": runtime, "ASAN_OPTIONS": "detect_leaks=0"}
+    return subprocess.run(
+        [sys.executable, "-c", script, str(FIRMWARE / "tests" / "host"), str(library)],
+        capture_output=True, text=True, check=False, env=env,
+    )  # fmt: skip
+
+
+def test_sums_far_past_the_channel_s_limit_overflow_nothing():
+    # a sum of 2^31 - 1 in a pilot's 20 ms sum, far past the channel's 2^24, would overflow
+    # a product: the track ends at the first such dump and no product is formed
+    run = _sanitized("""
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
@@ -121,13 +131,33 @@ loop = corelib.Loop(core, corelib.config("L5", 18, 24e6, 0.0, 100.0))
 big = 2**31 - 1
 for k in range(1, 1600):
     chip = int(sec[(k - 1) % len(sec)])
-    loop.update([0, 0, (big if k > 1500 else 1000) * chip, big if k > 1500 else 0, 0, 0, 0, 0])
+    r = loop.update([0, 0, (big if k > 1500 else 1000) * chip, big if k > 1500 else 0, 0, 0, 0, 0])
+    assert (r.ended != 0) == (k > 1500) and r.epoch == min(k, 1500), k
+print("ran through", r.ended)
+""")
+    assert run.returncode == 0 and run.stdout == "ran through 4\n", run.stderr[-2000:]
+    assert "runtime error" not in run.stderr and "AddressSanitizer" not in run.stderr
+
+
+def test_the_sanitizers_see_a_fault_in_the_core():
+    # the runs above show nothing unless the build would stop on a fault: an update given
+    # four sums where it reads eight
+    run = _sanitized("""
+import ctypes
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import corelib
+core = corelib.Core(Path(sys.argv[2]))
+loop = corelib.Loop(core, corelib.config("L1CA", 1, 24e6, 6.0e6, 0.0))
+libc = ctypes.CDLL(None)
+libc.malloc.restype = ctypes.c_void_p
+four = ctypes.cast(libc.malloc(16), ctypes.POINTER(ctypes.c_int32))
+for i in range(4):
+    four[i] = 1000
+result = corelib.Result()
+core.lib.loop_update(loop.state, four, 0, ctypes.byref(result))
 print("ran through")
-"""
-    env = os.environ | {"LD_PRELOAD": runtime, "ASAN_OPTIONS": "detect_leaks=0"}
-    run = subprocess.run(
-        [sys.executable, "-c", script, str(FIRMWARE / "tests" / "host"), str(library)],
-        capture_output=True, text=True, check=False, env=env,
-    )  # fmt: skip
+""")
     assert run.returncode != 0 and "ran through" not in run.stdout
-    assert "signed integer overflow" in run.stderr, run.stderr[-2000:]
+    assert "heap-buffer-overflow" in run.stderr, run.stderr[-2000:]

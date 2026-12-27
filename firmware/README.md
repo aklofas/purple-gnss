@@ -107,9 +107,9 @@ What holds the core to the model:
 
 | Build | Held to | Test |
 | --- | --- | --- |
-| the host's, without optimization and with `-O2` (`make core-lib`) | every field of every result, the doubles bit for bit: the 37 [streams of record](../fpga/README.md#the-arithmetic) (1,422,452 dumps of two recordings), the 37 edge vectors, the limit cases, and dumps made by hand beside the model | `test_core_host.py` |
-| the host's under the address and undefined-behavior sanitizers (`make core-lib-sanitize`) | the edge vectors and a stream of record of each signal, run clean; sums far past the channel's width overflow a product, and the run stops there | `test_sanitized.py` |
-| the Cortex-M7's objects, the ones a board's program links (`make core-objects`), in a replay program on QEMU's `mps2-an500` (`make replay-m7`) | every word, decision and event of every result of all 37 streams and 37 vectors, 1,460,724 dumps; the objects hold no fused multiply-add | `test_core_m7.py`, `test_core_objects.py` |
+| the host's, without optimization and with `-O2` (`make core-lib`) | every field of every result, the doubles bit for bit: the 37 [streams of record](../fpga/README.md#the-arithmetic) (1,422,452 dumps of two recordings), the 38 edge vectors, the limit cases, and dumps made by hand beside the model | `test_core_host.py` |
+| the host's under the address and undefined-behavior sanitizers (`make core-lib-sanitize`) | the edge vectors and a stream of record of each signal, run clean; sums far past the channel's width end the track and overflow nothing; an update given fewer sums than it reads stops the run | `test_sanitized.py` |
+| the Cortex-M7's objects, the ones a board's program links (`make core-objects`), in a replay program on QEMU's `mps2-an500` (`make replay-m7`) | every word, decision and event of every result of all 37 streams and 38 vectors, 1,460,754 dumps; the objects hold no fused multiply-add | `test_core_m7.py`, `test_core_objects.py` |
 | the service program with `LOOPS=1`, on the host and in the co-simulation | the loops' words equal to the excerpts', dump for dump; the restarts; a lost dump and a late commit told to the loop | `test_service_loops.py`, a case of `test_cosim.py` |
 
 On the Cortex-M7 the doubles are not compared: the processor's C library is another one

@@ -19,6 +19,7 @@ from fpgamodel.loop import (
     ENDED_CODE_HIGH,
     ENDED_LOCK,
     ENDED_NO,
+    ENDED_SUM,
     EV_COAST,
     EV_SUM,
     EV_SYMBOL,
@@ -236,12 +237,16 @@ def _state(tracker):
     return state
 
 
-@pytest.mark.parametrize("reason", [ENDED_LOCK, ENDED_CODE_HIGH])
+@pytest.mark.parametrize("reason", [ENDED_LOCK, ENDED_CODE_HIGH, ENDED_SUM])
 def test_an_ended_loop_stays_ended(reason):
     if reason == ENDED_LOCK:
         tracker = Tracker(FS, F_IF, 0.0, cn0=4.0)  # noiseless dumps leave the seed: two bad windows
         dumps = (_dump(k) for k in range(1, 5000))
         last = 2000
+    elif reason == ENDED_SUM:
+        tracker = Tracker(FS, F_IF, 0.0)
+        dumps = (_dump(k, il=2**24 + 1 if k == 701 else 0) for k in range(1, 5000))
+        last = 700
     else:
         tracker = Tracker(4 * CA_CHIP_RATE, 1.0e6, 20.0)
         dumps = (_turning(k, -0.6) for k in range(1, 5000))
