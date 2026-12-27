@@ -471,6 +471,22 @@ def test_a_restart_drops_the_frame_and_the_tag():
         dec.transmit_ms(restart[0])
 
 
+def test_a_block_that_ends_with_the_dump_of_a_restart_is_given():
+    # the bits begin where the windows do, so a block's last bit ends at a window's close.
+    # From the second block's end on every prompt comes one dump late: the edges name
+    # another phase in three windows, and every bit is still read
+    start = BIT_START + 2 * SYNC_WINDOW
+    prompts = handmade.lnav_prompts(handmade.subframes(5044, 4), start % 20, start)
+    late = start + 2 * SUBFRAME_DUMPS
+    prompts[late + 1 :] = prompts[late:-1].copy()
+    _, steps = run(prompts)
+    third = late + 3 * SYNC_WINDOW - 1
+    assert at(steps, NAV_EV_RESTART) == [third] and third == late + SUBFRAME_DUMPS - 1
+    assert steps[third].events == NAV_EV_BLOCK | NAV_EV_RESTART
+    assert steps[third].block.first_dump == late and steps[third].block.tow_count == 5046
+    assert steps[third].phase is None and not steps[third].tagged
+
+
 def test_lost_dumps_count_as_prompts_of_zero():
     frames = handmade.subframes(5044, 4)
     prompts = handmade.lnav_prompts(frames, PHASE, START)
