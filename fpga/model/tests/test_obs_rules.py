@@ -175,12 +175,14 @@ def test_a_window_that_closes_unlocked():
     rig = rig_l1(unlocked={12_999})
     # a phase inside the window that then closes unlocked is given
     assert cell(at_dump(rig, 12_999)).causes == 0
-    for k in (13_000, 13_999, 14_000, 16_800):
+    # the half cycle is open until the word that ends with dump 13,200 has passed, and no
+    # phase is given until a window has closed locked
+    for k, lli in ((13_000, LLI_HALF_CYCLE), (13_200, LLI_HALF_CYCLE), (13_201, 0), (13_999, 0)):
         c = cell(at_dump(rig, k))
-        assert c.phase is None and c.lli == LLI_HALF_CYCLE and c.causes == 0, k
-    c = cell(at_dump(rig, 16_801))  # the next window was locked, and a block has ended
+        assert c.phase is None and c.lli == lli and c.causes == 0, k
+    c = cell(at_dump(rig, 14_000))
     assert c.phase is not None and (c.causes, c.lli) == (CAUSE_WINDOW, LLI_SLIP)
-    assert cell(at_dump(rig, 16_802)).causes == 0
+    assert cell(at_dump(rig, 14_001)).causes == 0
 
 
 def test_no_phase_until_the_first_window_has_closed_locked():
@@ -195,55 +197,97 @@ def test_no_phase_until_the_first_window_has_closed_locked():
 
 @pytest.mark.parametrize("held, flagged", [(50, True), (49, False)])
 def test_a_fade_is_fifty_held_dumps_in_five_hundred(held, flagged):
-    # the held dumps lie under a decoded block's end, so that only the flag acts
-    dumps = set(range(16_300, 16_300 + 2 * held, 2))
+    dumps = set(range(13_300, 13_300 + 2 * held, 2))
     rig = rig_l1(held=dumps)
-    up = 16_300 + 2 * (held - 1)  # the dump with which fifty are held
+    up = 13_300 + 2 * (held - 1)  # the dump with which fifty are held
     assert cell(at_dump(rig, up)).causes == 0
     c = cell(at_dump(rig, up + 1))
     if not flagged:
-        assert (c.causes, c.lli) == (0, 0) and cell(at_dump(rig, 16_900)).causes == 0
+        assert (c.causes, c.lli) == (0, 0) and cell(at_dump(rig, 13_900)).causes == 0
         return
     assert c.phase is None and c.lli == LLI_HALF_CYCLE
-    # the flag stays up while fifty of the last 500 dumps are held, to dump 16,799; the
-    # block that ends with dump 16,800 settles the half cycle
-    assert cell(at_dump(rig, 16_800)).phase is None
-    c = cell(at_dump(rig, 16_801))
+    # the word that ends with dump 13,800 passes: the half cycle is the one read before
+    assert cell(at_dump(rig, 13_800)).phase is None
+    c = cell(at_dump(rig, 13_801))
     assert c.phase is not None and (c.causes, c.lli) == (CAUSE_FADE, LLI_SLIP)
+    assert cell(at_dump(rig, 13_802)).causes == 0
 
 
-def test_no_phase_from_an_event_until_a_block_ends_after_it():
-    rig = rig_l1(held=set(range(17_000, 17_050)))
-    assert cell(at_dump(rig, 17_049)).phase is not None
-    for k in (17_050, 17_549, 20_000, 22_800):
+def test_a_fade_is_an_event_at_its_held_dumps():
+    # fifty held dumps to 13,149: the flag stays up to 13,599, and the word that ends with
+    # dump 13,200 settles the half cycle all the same
+    rig = rig_l1(held=set(range(13_100, 13_150)))
+    assert cell(at_dump(rig, 13_200)).phase is None
+    assert cell(at_dump(rig, 13_201)).causes == CAUSE_FADE
+    # a held dump while the flag is up is an event again; one after it has fallen is not
+    rig = rig_l1(held=set(range(13_100, 13_150)) | {13_400, 14_500})
+    assert cell(at_dump(rig, 13_400)).causes == CAUSE_FADE
+    assert cell(at_dump(rig, 13_401)).phase is None
+    assert cell(at_dump(rig, 13_801)).causes == CAUSE_FADE
+    assert cell(at_dump(rig, 14_501)).causes == 0
+
+
+def test_no_phase_from_an_event_until_a_word_of_the_chain_ends_after_it():
+    rig = rig_l1(held=set(range(18_000, 18_050)))
+    assert cell(at_dump(rig, 18_049)).phase is not None
+    for k in (18_050, 18_300, 18_600):
         assert cell(at_dump(rig, k)).phase is None, k
-    # the flag was last up at 17,499; the block that ends at 22,800 is the first after it
-    assert cell(at_dump(rig, 22_801)).causes == CAUSE_FADE
+    assert cell(at_dump(rig, 18_601)).causes == CAUSE_FADE
 
 
-def test_an_event_before_the_tag_counts():
+def test_a_word_that_fails_after_an_event_leaves_it_open_to_the_next_first_word():
+    # the word that ends with dump 18,600 fails; the words after it pass and settle
+    # nothing; the next subframe's first word ends with dump 23,400
+    navs = handmade.nav_steps(N, [(TAG_AT, TAG_DUMP, TAG_MS)], BLOCKS, fails={18_600})
+    rig = rig_l1(navs=navs, held=set(range(18_000, 18_050)))
+    for k in (18_601, 19_201, 22_801, 23_400):
+        c = cell(at_dump(rig, k))
+        assert c.phase is None and c.lli == LLI_HALF_CYCLE, k
+    assert cell(at_dump(rig, 23_401)).causes == CAUSE_FADE
+
+
+def test_a_word_that_fails_without_an_event_withholds_nothing():
+    navs = handmade.nav_steps(N, [(TAG_AT, TAG_DUMP, TAG_MS)], BLOCKS, fails={14_400})
+    rig = rig_l1(navs=navs)
+    for k in (14_401, 15_000, 17_401):
+        c = cell(at_dump(rig, k))
+        assert c.phase is not None and c.causes == 0, k
+
+
+def test_an_event_after_the_chain_broke_waits_for_the_next_first_word():
+    navs = handmade.nav_steps(N, [(TAG_AT, TAG_DUMP, TAG_MS)], BLOCKS, fails={18_000})
+    rig = rig_l1(navs=navs, unlocked={18_999})
+    assert cell(at_dump(rig, 18_999)).phase is not None
+    assert cell(at_dump(rig, 23_400)).phase is None  # the window of 19,999 closed locked
+    assert cell(at_dump(rig, 23_401)).causes == CAUSE_WINDOW
+
+
+def test_an_event_under_the_words_the_frame_was_named_on_is_settled_by_them():
     rig = Rig({0: ("L1CA", 4)})
-    rig.load(0, *l1(unlocked={11_999}))  # the tag's block ended at dump 10,800
-    c = cell(at_dump(rig, 13_500))
+    rig.load(0, *l1(unlocked={11_999}))  # the tag came with the word that ended at 12,000
+    assert cell(at_dump(rig, 12_999)).phase is None  # no window has closed locked since
+    assert cell(at_dump(rig, 13_000)).causes == CAUSE_FIRST
+
+
+def test_an_event_after_the_tag_waits_for_a_word():
+    rig = Rig({0: ("L1CA", 4)})
+    rig.load(0, *l1(first=11_500, held=set(range(12_510, 12_560))))
+    c = cell(at_dump(rig, 12_580))
     assert c.phase is None and c.lli == LLI_HALF_CYCLE
-    assert cell(at_dump(rig, 16_801)).causes == CAUSE_FIRST
-
-
-def test_an_event_under_the_tags_block_is_settled_by_it():
-    rig = Rig({0: ("L1CA", 4)})
-    rig.load(0, *l1(unlocked={9_999}))
-    assert cell(at_dump(rig, 12_500)).causes == CAUSE_FIRST
+    assert cell(at_dump(rig, 12_601)).causes == CAUSE_FIRST
 
 
 def test_a_change_of_data_polarity():
+    # the block that ends with dump 22,800 is the first of the other polarity: its first
+    # word, which ends with dump 17,400, reads it
     blocks = {d: d >= 22_800 for d in BLOCKS}
     navs = handmade.nav_steps(N, [(TAG_AT, TAG_DUMP, TAG_MS)], blocks)
     rig = rig_l1(navs=navs)
-    before = cell(at_dump(rig, 22_800))
-    after = cell(at_dump(rig, 22_801))
+    before = cell(at_dump(rig, 17_400))
+    after = cell(at_dump(rig, 17_401))
     assert before.causes == 0 and (after.causes, after.lli) == (CAUSE_POLARITY, LLI_SLIP)
     assert after.phase - before.phase == -0.125 - 0.5  # the adr's step, and half a cycle
-    assert cell(at_dump(rig, 22_802)).causes == 0
+    assert cell(at_dump(rig, 17_402)).causes == 0
 
 
 def test_lost_dumps_and_a_late_commit():
@@ -263,7 +307,7 @@ def test_the_full_turn_check():
     # a strobe that gives no phase keeps the cause for the next phase
     rig = rig_l1(unlocked={12_999})
     at_dump(rig, 13_500, residual={0: 0.4})
-    assert cell(at_dump(rig, 16_801)).causes == CAUSE_WINDOW | CAUSE_TURNS
+    assert cell(at_dump(rig, 14_000)).causes == CAUSE_WINDOW | CAUSE_TURNS
 
 
 def test_a_tag_named_again():
@@ -839,13 +883,14 @@ def test_a_window_without_a_lock_value_is_not_locked():
     assert c.phase is None and c.lli == LLI_HALF_CYCLE
 
 
-def test_a_block_that_ends_with_the_event_does_not_settle_it():
+def test_a_word_that_ends_with_the_event_does_not_settle_it():
     # windows that close at the dumps 800, 1,800, ...: one closes unlocked at 16,800, the
-    # last dump of a block, and the block that ends at 22,800 is the first after it
+    # last dump of a word, and the word that ends at 17,400 is the first after it
     rig = Rig({0: ("L1CA", 4)})
     rig.load(0, handmade.results(N - 801, first=801, unlocked={16_800}), l1()[1])
     assert cell(at_dump(rig, 16_800)).causes == CAUSE_FIRST
-    for k in (16_801, 17_801, 22_800):
+    for k in (16_801, 17_400):
         c = cell(at_dump(rig, k))
         assert c.phase is None and c.lli == LLI_HALF_CYCLE, k
-    assert cell(at_dump(rig, 22_801)).causes == CAUSE_WINDOW
+    assert cell(at_dump(rig, 17_401)).lli == 0  # settled; the window of 17,800 gives lock
+    assert cell(at_dump(rig, 17_801)).causes == CAUSE_WINDOW

@@ -48,10 +48,8 @@ from pyrx._obstime import (
     TRAVEL_TIME_NOMINAL,
     agreement,
 )
-from pyrx.bitsync import EPOCHS_PER_BIT
 from pyrx.codes import CA_PERIOD
 from pyrx.gpstime import WEEK_S
-from pyrx.lnav import SUBFRAME_BITS
 from pyrx.observables import T_LOCK
 from pyrx.signalspec import SIGNALS
 from pyrx.tracking import PLI_LOCKED
@@ -84,7 +82,6 @@ TURN_LIMIT = 0.25  # cycles of residual past which the count of turns is not bel
 START_DUMPS = round(T_LOCK / CA_PERIOD)  # dumps of a track whose phases carry the bit
 FADE_DUMPS = round(FADE_SLIP / CA_PERIOD)  # held dumps within FADE_SPAN_DUMPS that are a fade
 FADE_SPAN_DUMPS = round(FADE_SPAN / CA_PERIOD)
-SUBFRAME_DUMPS = SUBFRAME_BITS * EPOCHS_PER_BIT
 WEEK_MS = 1000 * WEEK_S
 M_PER_MS = 299_792.458  # the speed of light in m/ms
 
@@ -269,7 +266,7 @@ class SlotState:
     cn0: float
     lock: bool = False  # the last lock window that closed was locked
     window: int = -1  # the last dump at which a window closed unlocked
-    fade: int = -1  # the last dump with the fade flag up
+    fade: int = -1  # the last held dump with the fade flag up
     coast: int = -1  # the last dump that completed a coasted sum
     wrap: int = -1  # the last dump that completed a sum taken near the wrap
     gap: int = -1  # the last dump with lost dumps before it
@@ -279,7 +276,7 @@ class SlotState:
     tag_dump: int = 0
     tag_ms: int = 0
     tags: int = 0  # how many times a tag came
-    block_end: int = -1  # the last dump of the last decoded block
+    chain_end: int = -1  # the last dump of the last word of the chain of words
     stood: bool = False  # a pilot's sync has stood
     origin: int = 0
     polarity: int = 0
@@ -338,15 +335,13 @@ class SlotRules:
                 self.held.append(n)
             while self.held and self.held[0] <= n - FADE_SPAN_DUMPS:
                 self.held.popleft()
-            if len(self.held) >= FADE_DUMPS:
+            if r.fading and len(self.held) >= FADE_DUMPS:
                 new["fade"] = n
             if nav is not None:
                 new.update(tagged=nav.tagged, inverted=nav.inverted)
-                new.update(tag_dump=nav.tag_dump, tag_ms=nav.tag_ms)
+                new.update(tag_dump=nav.tag_dump, tag_ms=nav.tag_ms, chain_end=nav.chain_end)
                 if nav.events & NAV_EV_TAG:
                     new["tags"] = s.tags + 1
-                if nav.block is not None:
-                    new["block_end"] = nav.block.first_dump + SUBFRAME_DUMPS - 1
         if new:
             self.now = _with(s, **new)
         if r.ended:
@@ -666,9 +661,10 @@ class Receiver:
         rho = pseudorange(travel, part, self.clock.p, sm.code, x.units)
         pilot = x.rules.pilot
         # an L1 phase has its half cycle from the data: after an event that can turn the
-        # loop by one, none is given until a block has been decoded that ended after it
+        # loop by one, none is given until a word has ended after it that the chain of
+        # words from a subframe's first word took in
         event = max(s.window, s.fade)
-        settled = pilot or event < 0 or s.block_end > event
+        settled = pilot or event < 0 or s.chain_end > event
         phase, causes, lli = None, 0, 0
         if s.lock and settled:
             half = s.polarity < 0 if pilot else s.inverted

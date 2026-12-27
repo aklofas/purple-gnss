@@ -157,13 +157,19 @@ def results(
     return out
 
 
-def nav_steps(n: int, tags=(), blocks=None, drops=(), prn: int = 4) -> dict[int, NavStep]:
+def nav_steps(n: int, tags=(), blocks=None, drops=(), prn: int = 4, fails=()) -> dict[int, NavStep]:
     """What a decode gives at the dumps 0 to `n - 1`: `tags` as (dump, tag_dump, tag_ms),
     the dump at which a tag comes and what it names; `blocks` as {dump: inverted}, the
     last dumps of decoded blocks and the data polarity each names; `drops`: dumps at which
-    the tag is dropped. A tag comes with the block that ended 1,200 dumps before it."""
+    the tag is dropped. A tag comes with the block that ended 1,200 dumps before it.
+
+    The words of 30 bits end every 600 dumps, the tag's dump being one such end, and all
+    pass parity but the ones whose last dump is in `fails`. The chain of words stands from
+    the tag; a word that fails breaks it until the next subframe's first word that passes.
+    The polarity a block names is read at the end of its first word."""
     blocks = dict(blocks or {})
     out, tagged, inverted, tag = {}, False, False, (0, 0)
+    words, chain, chain_end = 0, False, -1  # `words`: a dump at which a word ends
     for d in range(n):
         events, block = 0, None
         for at, tag_dump, tag_ms in tags:
@@ -171,12 +177,23 @@ def nav_steps(n: int, tags=(), blocks=None, drops=(), prn: int = 4) -> dict[int,
                 events |= NAV_EV_TAG | NAV_EV_BLOCK
                 tagged, tag = True, (tag_dump, tag_ms)
                 block = Block(prn, d - 7199, 1, 0, 0, 0, None)
+                words, chain, chain_end = d, True, d
+        if tagged and d > words and (d - words) % 600 == 0:
+            if (d - words) % 6000 == 5400:  # the first word of a subframe ends
+                chain = d not in fails
+                if chain:
+                    inverted = blocks.get(d + 5400, inverted)
+            elif d in fails:
+                chain = False
+            if chain:
+                chain_end = d
         if d in blocks and tagged:
             events |= NAV_EV_BLOCK
-            inverted = blocks[d]
             block = Block(prn, d - 5999, 1, 0, 0, 0, None)
         if d in drops:
             events |= NAV_EV_TAG_DROPPED
-            tagged, inverted = False, False
-        out[d] = NavStep(events, 7, tagged, inverted, *(tag if tagged else (0, 0)), block)
+            tagged, inverted, chain, chain_end = False, False, False, -1
+        out[d] = NavStep(
+            events, 7, tagged, inverted, *(tag if tagged else (0, 0)), block, chain_end
+        )
     return out

@@ -10,7 +10,7 @@ import pytest
 from conftest import capture_file
 from pyrx.bitsync import SYNC_WINDOW, TOW_COUNTS
 from pyrx.gpstime import WEEK_S
-from pyrx.lnav import decode_subframe
+from pyrx.lnav import decode_subframe, encode_word
 from pyrx.navdecode import decode_lnav
 from pyrx.observables import transmit_times
 
@@ -176,6 +176,116 @@ def test_a_channel_received_inverted_from_the_start():
     assert dec.transmit_ms(START) == 1000 * (5044 * 6 - 6)
 
 
+WORD = 600  # dumps of a word of 30 bits
+
+
+def test_the_chain_of_words_stands_from_the_frame_s_naming():
+    # until a frame is named no word is known; the pair of headers names one, and the
+    # twelve words behind it all pass: the chain stands to that dump, and from there on
+    # to the last dump of each word as it ends
+    frames = handmade.subframes(5044, 3)
+    _, steps = run(handmade.lnav_prompts(frames, PHASE, START))
+    tag = START + PAIR - 1
+    assert all(s.chain_end == -1 for s in steps[:tag])
+    for n in range(tag, len(steps)):
+        assert steps[n].chain_end == START + (n - START + 1) // WORD * WORD - 1, n
+
+
+def test_a_word_that_fails_parity_breaks_the_chain_to_the_next_first_word():
+    # the fourth word of the third subframe fails. The six words after it pass, and do
+    # not stand: what the loop did inside the failed word is not known until a first
+    # word, with its preamble, says which way the data lies
+    frames = handmade.subframes(5044, 5)
+    _, steps = run(handmade.lnav_prompts(frames, PHASE, START, spoil=(2,)))
+    third, fourth = handmade.first_dump(START, 2), handmade.first_dump(START, 3)
+    held = third + 3 * WORD - 1  # the last dump of the third word
+    assert steps[held].chain_end == held
+    assert all(s.chain_end == held for s in steps[held : fourth + WORD - 1])
+    assert steps[fourth + WORD - 1].chain_end == fourth + WORD - 1
+    assert steps[-1].chain_end == len(steps) - 1
+
+
+def test_a_first_word_that_fails_leaves_the_words_after_it_out_of_the_chain():
+    frames = handmade.subframes(5044, 5)
+    prompts = handmade.lnav_prompts(frames, PHASE, START)
+    third, fourth = handmade.first_dump(START, 2), handmade.first_dump(START, 3)
+    prompts[third + 60 : third + 80] *= -1  # one bit of the preamble
+    _, steps = run(prompts)
+    assert steps[third - 1].chain_end == third - 1
+    assert all(s.chain_end == third - 1 for s in steps[third : fourth + WORD - 1])
+    assert steps[fourth + WORD - 1].chain_end == fourth + WORD - 1
+
+
+def test_a_first_word_needs_its_parity_and_the_preamble():
+    frames = handmade.subframes(5044, 5)
+    third, fourth = handmade.first_dump(START, 2), handmade.first_dump(START, 3)
+    # the preamble whole, a data bit after it turned: the parity fails
+    bits = handmade.lnav_bits(frames)
+    bits[600 + 10] ^= 1
+    _, steps = run(handmade.bit_prompts(bits, START))
+    assert all(s.chain_end == third - 1 for s in steps[third : fourth + WORD - 1])
+    # a bit of the preamble turned and the word encoded anew: the parity passes
+    bits = handmade.lnav_bits(frames)
+    d29, d30 = int(bits[598]), int(bits[599])
+    data = bits[600:624] ^ d30
+    data[3] ^= 1
+    bits[600:630] = encode_word(data, d29, d30)
+    _, steps = run(handmade.bit_prompts(bits, START))
+    assert all(s.chain_end == third - 1 for s in steps[third : fourth + WORD - 1])
+    assert steps[fourth + WORD - 1].chain_end == fourth + WORD - 1
+
+
+@pytest.mark.parametrize("bit", range(30))
+def test_a_turn_of_half_a_cycle_at_any_bit_of_a_word_breaks_the_chain(bit):
+    # the turn begins at bit `bit` of the fifth word of the third subframe: that word
+    # fails parity, or the next one where the turn falls between two words (the two bits
+    # before a word are in its check). No word that ends after the turn stands until the
+    # next subframe's first word, which reads the other polarity
+    frames = handmade.subframes(5044, 5)
+    third, fourth = handmade.first_dump(START, 2), handmade.first_dump(START, 3)
+    turn = third + 4 * WORD + 20 * bit
+    _, steps = run(handmade.lnav_prompts(frames, PHASE, START, invert_from=turn))
+    read = fourth + WORD - 1
+    assert all(s.chain_end < turn for s in steps[:read])
+    assert steps[turn].chain_end == third + 4 * WORD - 1
+    assert not any(s.inverted for s in steps[:read])
+    assert steps[read].chain_end == read and all(s.inverted for s in steps[read:])
+
+
+def test_a_turn_inside_a_bit_breaks_the_chain():
+    frames = handmade.subframes(5044, 5)
+    third, fourth = handmade.first_dump(START, 2), handmade.first_dump(START, 3)
+    for inside in (1, 9, 10, 11, 19):
+        turn = third + 4 * WORD + 20 * 12 + inside
+        _, steps = run(handmade.lnav_prompts(frames, PHASE, START, invert_from=turn))
+        read = fourth + WORD - 1
+        assert all(s.chain_end < turn for s in steps[:read]), inside
+        assert steps[read].chain_end == read and steps[read].inverted, inside
+
+
+def test_a_turn_late_in_a_word_s_last_bit_shows_in_the_next_word():
+    # fifteen prompts of the fifth word's last bit come before the turn: the bit reads as
+    # sent, the word passes and is taken into the chain, and the sixth word fails
+    frames = handmade.subframes(5044, 5)
+    third, fourth = handmade.first_dump(START, 2), handmade.first_dump(START, 3)
+    turn = third + 4 * WORD + 20 * 29 + 15
+    _, steps = run(handmade.lnav_prompts(frames, PHASE, START, invert_from=turn))
+    fifth, read = third + 5 * WORD - 1, fourth + WORD - 1
+    assert all(s.chain_end == fifth for s in steps[fifth:read])
+    assert steps[read].chain_end == read and steps[read].inverted
+
+
+def test_the_polarity_is_read_at_a_subframe_s_first_word():
+    # a turn inside the fourth block: the fifth block's first word reads the polarity,
+    # nine words before that block has decoded
+    frames = handmade.subframes(5044, 6)
+    turn = handmade.first_dump(START, 3) + 2000
+    _, steps = run(handmade.lnav_prompts(frames, PHASE, START, invert_from=turn))
+    read = handmade.first_dump(START, 4) + WORD - 1
+    assert [s.inverted for s in steps[read - 1 : read + 1]] == [False, True]
+    assert at(steps, NAV_EV_BLOCK)[-2] == read + 9 * WORD
+
+
 def test_a_header_pair_that_contradicts_the_tag_drops_it():
     # after three subframes the count jumps by one: the next pair of headers names another
     # time for the frame and the tag goes; the pair after it names a frame again
@@ -186,6 +296,10 @@ def test_a_header_pair_that_contradicts_the_tag_drops_it():
     assert at(steps, NAV_EV_TAG_DROPPED) == [dropped]
     assert at(steps, NAV_EV_TAG) == [START + PAIR - 1, again]
     assert not any(s.tagged for s in steps[dropped:again]) and steps[again].tagged
+    # the chain of words goes with the frame and stands again with the next one
+    assert steps[dropped - 1].chain_end == dropped - 1 - (dropped - START) % WORD
+    assert all(s.chain_end == -1 for s in steps[dropped:again])
+    assert steps[again].chain_end == again
     # the block with the count its place did not require was dropped alone
     assert handmade.first_dump(START, 3) not in [s.block.first_dump for s in steps if s.block]
     assert dec.transmit_ms(handmade.first_dump(START, 4)) == 1000 * (5049 * 6 - 6)
@@ -243,6 +357,7 @@ def test_a_restart_drops_the_frame_and_the_tag():
     dec, steps = run(np.concatenate([prompts[:whole], tail]))
     restart = at(steps, NAV_EV_RESTART)
     assert len(restart) == 1 and steps[restart[0] - 1].tagged and not steps[restart[0]].tagged
+    assert steps[restart[0] - 1].chain_end > 0 and steps[restart[0]].chain_end == -1
     with pytest.raises(ValueError, match="no time tag"):
         dec.transmit_ms(restart[0])
 
@@ -375,6 +490,15 @@ def test_the_bits_the_blocks_and_the_time_are_pyrx_s(name, captures):
         assert np.array_equal(b.bits ^ int(inverted), received)
         again = decode_subframe(b.bits, b.d29, b.d30, b.prn)
         assert (again.sf_id, again.tow_s, again.fields) == (sf.sf_id, sf.tow_s, sf.fields)
+    # a block that decodes ends a standing chain of words, and reads the polarity the
+    # chain read at its first word
+    tag = at(steps, NAV_EV_TAG)
+    for n in at(steps, NAV_EV_BLOCK):
+        if [n] != tag:
+            assert steps[n].chain_end == n
+            # (the first words of the first two blocks were read at the frame's naming)
+            assert n - 9 * WORD < tag[0] or steps[n].inverted == steps[n - 9 * WORD].inverted
+    assert all(s.chain_end <= n for n, s in enumerate(steps))
     # the tag names pyrx's time for every dump
     assert steps[-1].tagged == bool(ln.subframes)
     assert at(steps, NAV_EV_TAG_DROPPED) == []

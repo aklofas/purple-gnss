@@ -30,6 +30,15 @@ The rules, in the order they act ("A bit" and "A frame and a time tag" of the ru
 - A pair of headers that verifies off the frame, or on it with another count, drops the
   frame and the tag; the next pair names a frame again. A block that fails is dropped
   alone.
+- With a frame, every word of 30 bits is checked as it ends, and the words that pass make
+  a chain. A subframe's first word that passes parity and begins with the preamble, in
+  either polarity, reads the data polarity and begins the chain or carries it on; a later
+  word that passes carries it on; a word that fails breaks it until the next first word
+  that passes. A turn of the loop by half a cycle fails the parity of the first word in
+  which a bit reads turned, wherever in the word that bit lies (the two bits before a
+  word are part of its check), so while the chain stands the polarity it read still
+  holds. At the naming of a frame the chain is formed from the words received since the
+  first of the two headers.
 
 More than `GAP_LIMIT` dumps lost in a row end a loop's track, so a decoder that meets such
 a gap starts over at the dump after it.
@@ -47,7 +56,7 @@ from pyrx.bitsync import (
     window_clear,
 )
 from pyrx.gpstime import WEEK_S
-from pyrx.lnav import PREAMBLE, SUBFRAME_BITS, SUBFRAME_S, WORD_BITS
+from pyrx.lnav import PREAMBLE, SUBFRAME_BITS, SUBFRAME_S, WORD_BITS, parity_ok
 
 from fpgamodel.loop import GAP_LIMIT
 
@@ -90,7 +99,9 @@ class NavStep:
     `phase` is the committed bit phase, the dump number modulo 20 at which a bit begins,
     None before one is committed. With `tagged`, the first sample of dump `tag_dump` was
     transmitted `tag_ms` milliseconds into the week, and `inverted` says that the prompt
-    carries the data with its sign turned. `block` is the block that decoded at this dump."""
+    carries the data with its sign turned. `block` is the block that decoded at this dump.
+    `chain_end` is the last dump of the last word taken into the chain of words that pass
+    parity (-1 while the frame has none): the polarity stood at least to there."""
 
     events: int = 0
     phase: int | None = None
@@ -99,6 +110,7 @@ class NavStep:
     tag_dump: int = 0
     tag_ms: int = 0
     block: Block | None = None
+    chain_end: int = -1
 
 
 class Decoder:
@@ -128,6 +140,8 @@ class Decoder:
         self.tag_dump = 0
         self.tag_ms = 0
         self.block: Block | None = None
+        self.chain = False  # the chain of words stands
+        self.chain_end = -1
 
     def dump(self, n: int, prompt_i) -> NavStep:
         """Take the in-phase prompt of dump `n` (a channel's integer sum, or a real one of
@@ -149,7 +163,14 @@ class Decoder:
         self.last = n
         phase = None if self.phase is None else self.bit0 % EPOCHS_PER_BIT
         return NavStep(
-            events, phase, self.tagged, self.inverted, self.tag_dump, self.tag_ms, self.block
+            events,
+            phase,
+            self.tagged,
+            self.inverted,
+            self.tag_dump,
+            self.tag_ms,
+            self.block,
+            self.chain_end,
         )
 
     def transmit_ms(self, n: int) -> int:
@@ -203,9 +224,9 @@ class Decoder:
         if (n - self.bit0) % EPOCHS_PER_BIT != EPOCHS_PER_BIT - 1:
             return 0
         bit, self.acc = int(self.acc < 0), 0
-        return self._bit(bit)
+        return self._bit(bit, n)
 
-    def _bit(self, bit: int) -> int:
+    def _bit(self, bit: int, n: int) -> int:
         self.hist.append(bit)
         if len(self.hist) > HISTORY_BITS:
             del self.hist[0]
@@ -213,6 +234,8 @@ class Decoder:
         events = 0
         if self.frame is not None:
             start, count, _ = self.frame
+            if self.nbits > start and (self.nbits - start) % WORD_BITS == 0:
+                self._word(self.nbits - WORD_BITS, n)
             if self.nbits > start and (self.nbits - start) % SUBFRAME_BITS == 0:
                 index = (self.nbits - start) // SUBFRAME_BITS - 1
                 events |= self._decode(self.nbits - SUBFRAME_BITS, (count + index) % TOW_COUNTS)
@@ -232,6 +255,8 @@ class Decoder:
             if self.frame is None:
                 self.frame = (p, count, inv)
                 events |= self._decode(p, count)
+                for b in range(p, self.nbits - WORD_BITS + 1, WORD_BITS):
+                    self._word(b, self.bit0 + (b + WORD_BITS) * EPOCHS_PER_BIT - 1)
             else:
                 start, count0, _ = self.frame
                 index, off = divmod(p - start, SUBFRAME_BITS)
@@ -239,8 +264,26 @@ class Decoder:
                     if self.tagged:
                         events |= NAV_EV_TAG_DROPPED
                     self.frame, self.tagged, self.inverted = None, False, False
+                    self.chain, self.chain_end = False, -1
             break
         return events
+
+    def _word(self, b: int, end: int) -> None:
+        """Take the word that begins at bit `b` of the stream, whose last dump is `end`,
+        into the chain or break the chain on it."""
+        at = b - (self.nbits - len(self.hist))
+        word = self.hist[at : at + WORD_BITS]
+        d29, d30 = (self.hist[at - 2], self.hist[at - 1]) if b >= 2 else (0, 0)
+        passes = parity_ok(np.array(word, dtype=np.uint8), d29, d30)
+        if (b - self.frame[0]) % SUBFRAME_BITS == 0:
+            head = tuple(word[:8])
+            self.chain = passes and head in (_PREAMBLE, _COMPLEMENT)
+            if self.chain:
+                self.inverted = head == _COMPLEMENT
+        elif not passes:
+            self.chain = False
+        if self.chain:
+            self.chain_end = end
 
     def _decode(self, p: int, count: int) -> int:
         """Decode the block that begins at bit `p` of the stream and must carry `count`."""
