@@ -1,12 +1,17 @@
 /* The service program on the host without a link: this file stands in for the board (a
-   clock the test moves, a console kept as text) and for the link's calls the program
-   makes, every one of which succeeds. The service's configuration is kept for the test,
-   which hands the program its dumps and verdicts itself. */
+   clock the test moves, a console kept as it was written) and for the link's calls the
+   program makes, every one of which succeeds. The service's configuration is kept for the
+   test, which hands the program its dumps and verdicts itself. */
 #include <string.h>
 
 #include "board.h"
 #include "clock_ratio.h"
 #include "fpga_service.h"
+#include "service_obs.h"
+
+#ifndef SERVICE_OBS
+#define SERVICE_OBS 0
+#endif
 
 const uint32_t service_host_sizeof_link_service_cfg = sizeof(struct link_service_cfg);
 const uint32_t service_host_sizeof_link_session = sizeof(struct link_session);
@@ -17,6 +22,9 @@ static link_ticks now_, step_;
 void service_host_clock(link_ticks step);
 void service_host_advance(link_ticks ticks);
 const char *service_host_console(void);
+const char *service_host_capture(uint32_t *n);
+void service_host_frame_room(uint32_t bytes);
+void service_host_dumps(uint32_t slots, uint32_t first, uint32_t n, uint32_t strobe_every);
 const struct link_service_cfg *service_host_cfg(void);
 
 void service_host_clock(link_ticks step)
@@ -38,7 +46,7 @@ link_ticks board_now(void)
 const struct link_transport board_transport = {.now = board_now, .ticks_per_ms = 1000u};
 
 static char text_[1u << 18];
-static uint32_t n_text_;
+static uint32_t n_text_, frame_room_ = sizeof text_;
 
 void console_putc(char c)
 {
@@ -70,6 +78,30 @@ const char *service_host_console(void)
     return text_;
 }
 
+/* The same with its length, for a console that holds frames. */
+const char *service_host_capture(uint32_t *n)
+{
+    *n = n_text_;
+    return service_host_console();
+}
+
+/* The bytes of frames the console still has room for. */
+void service_host_frame_room(uint32_t bytes)
+{
+    frame_room_ = bytes;
+}
+
+int console_frame(const uint8_t *frame, size_t n)
+{
+    if (n > frame_room_ || n_text_ + n >= sizeof text_) {
+        return 0;
+    }
+    frame_room_ -= (uint32_t)n;
+    memcpy(text_ + n_text_, frame, n);
+    n_text_ += (uint32_t)n;
+    return 1;
+}
+
 static const struct link_service_cfg *cfg_;
 static struct link_service_counts counts_;
 
@@ -82,6 +114,38 @@ void link_service_init(const struct link_service_cfg *cfg, const struct link_ses
 const struct link_service_cfg *service_host_cfg(void)
 {
     return cfg_;
+}
+
+/* Hand the program the dumps `first` to `first + n - 1` of every slot of the mask, count
+   by count as a pass would, each with sums of its own. With the chain a strobe is told
+   after every `strobe_every` counts (0: none), and what the chain then owes is done before
+   the next dump. */
+void service_host_dumps(uint32_t slots, uint32_t first, uint32_t n, uint32_t strobe_every)
+{
+    (void)strobe_every;
+    for (uint32_t count = first; count != first + n; count++) {
+        for (uint32_t k = 0; k < FPGA_N_SLOTS; k++) {
+            struct link_dump d = {.count = count};
+            uint32_t carr, code, period;
+
+            if (!(slots >> k & 1u)) {
+                continue;
+            }
+            for (int i = 0; i < 8; i++) {
+                d.sums[i] = (int32_t)(((k + 1u) << 20) + ((count & 0xFFFFu) << 4) + (uint32_t)i);
+            }
+            cfg_->handler.dump(cfg_->handler.ctx, (int)k, &d, 0, &carr, &code, &period);
+#if SERVICE_OBS
+            (void)obsx_work();
+#endif
+        }
+#if SERVICE_OBS
+        if (strobe_every && (count - first + 1u) % strobe_every == 0u) {
+            obsx_strobe();
+            (void)obsx_work();
+        }
+#endif
+    }
 }
 
 void link_service_set_ratio(uint64_t ticks_per_sample_q32)

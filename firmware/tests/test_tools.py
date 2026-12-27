@@ -15,7 +15,9 @@ from conftest import FIRMWARE
 
 sys.path.insert(0, str(FIRMWARE / "tools"))
 
+import check_obs
 import gen_excerpt
+import gen_session
 
 import check
 import check_l5
@@ -878,9 +880,10 @@ def test_a_row_script_names_no_fixed_port_or_path(script):
     assert 'cd "$(dirname "$0")/.."' in text
 
 
-def stubs(tmp_path, verdict: str, status: int, flash: str = "verified successfully"):
+def stubs(tmp_path, verdict: str, status: int, flash: str = "verified successfully", records=("EQUAL", 0)):
     """A make and an interpreter that stand in for the board: each writes down how it was
-    called; the checker's stand-in prints `verdict` and exits `status`."""
+    called; the checker's stand-in prints `verdict` and exits `status`, and the stand-in of
+    the checker of the chain's records prints and exits with `records`."""
     calls = tmp_path / "calls"
     bin_ = tmp_path / "bin"
     bin_.mkdir()
@@ -893,6 +896,7 @@ def stubs(tmp_path, verdict: str, status: int, flash: str = "verified successful
         'case $1 in\n'
         '  tools/readcon.py) [ "$3" = /dev/null ] || echo console > "$3" ;;\n'
         f'  tools/check_service.py) echo "a reason of its own"; echo "{verdict}"; exit {status} ;;\n'
+        f'  tools/check_obs.py) echo "what was compared"; echo "{records[0]}"; exit {records[1]} ;;\n'
         "esac\n"
     )
     for script in (make, python):
@@ -980,8 +984,41 @@ def test_service_row_gives_no_verdict_when_the_checker_fails(tmp_path):
     assert run.returncode == 2 and "NO VERDICT (the checker gave no verdict" in run.stdout
 
 
+@pytest.mark.parametrize(("service", "records", "status"), [
+    (("HOLDS", 0), ("EQUAL", 0), 0),
+    (("HOLDS", 0), ("DIFFERS (record 7 of the run, an epoch at byte 4411, is not record 7 of the log, an epoch)", 1), 1),
+    (("DOES NOT HOLD slot 3: marked at dump 5", 1), ("EQUAL", 0), 1),
+    (("HOLDS", 0), ("NOTHING TO COMPARE (the run has no record)", 2), 2),
+    (("UNMARKED MISMATCH slot 0 second 4", 2), ("DIFFERS (1 records damaged on the way, the first at byte 9)", 1), 2),
+])  # fmt: skip
+def test_service_row_with_the_chain_holds_its_records_to_the_model_s_log(tmp_path, service, records, status):
+    calls, env = stubs(tmp_path, *service, records=records)
+    run = run_service_row(env, "O5", "KERNEL=1", "LOOPS=1", "SET_READ=1", "OBS=1", "OBS_HZ=5", "SECONDS=5")
+    assert run.returncode == status, run.stdout + run.stderr
+    # the row's line names the chain and gives both verdicts
+    built = "SECONDS=5 SET_READ=1 BULK=0 STANDIN=0 LOOPS=1 OBS=1 OBS_HZ=5"
+    assert run.stdout.startswith("O5 QUAD=0 ") and run.stdout.endswith(f" {built}: {service[0]}; records {records[0]}\n")
+    lines = calls.read_text().splitlines()
+    assert next(line for line in lines if line.startswith("make flash-service")).endswith(f" {built}")
+    console = tmp_path / "rows" / "O5.console"
+    assert lines[-1] == f"python tools/check_obs.py {console} --log build/session_5.olog"
+    assert lines[-2].startswith(f"python tools/check_service.py {console} ") and " --set 1 " in lines[-2]
+    log = (tmp_path / "rows" / "O5.log").read_text()
+    assert "what was compared" in log and records[0] in log and "a reason of its own" in log
+
+
+def test_service_row_gives_no_verdict_when_the_records_checker_fails(tmp_path):
+    calls, env = stubs(tmp_path, "HOLDS", 0, records=("Traceback (most recent call last):", 1))
+    run = run_service_row(env, "O", "LOOPS=1", "SET_READ=1", "OBS=1")
+    assert run.returncode == 2 and "NO VERDICT (the records' checker gave no verdict" in run.stdout
+    # the rate is make's default when the row leaves it out
+    assert " LOOPS=1 OBS=1 OBS_HZ=10\n" in calls.read_text() and "--log build/session_10.olog" in calls.read_text()
+
+
 @pytest.mark.parametrize("args", [("A1", "FOO=1"), ("A1", "CLOCK=hse"), ("A1", "MOVER=irq"), ("A1", "SECONDS=x"),
-                                  ("A1", "LOOPS=2"), ("A1", "EXCERPT_DUMPS=100"), ()])  # fmt: skip
+                                  ("A1", "LOOPS=2"), ("A1", "EXCERPT_DUMPS=100"), ("A1", "OBS=2"),
+                                  ("A1", "OBS=1"), ("A1", "OBS=1", "LOOPS=1"), ("A1", "OBS=1", "SET_READ=1"),
+                                  ("A1", "OBS=1", "LOOPS=1", "SET_READ=1", "OBS_HZ=3"), ()])  # fmt: skip
 def test_service_row_refuses_what_it_does_not_know(tmp_path, args):
     calls, env = stubs(tmp_path, "HOLDS", 0)
     run = run_service_row(env, *args)
@@ -1294,3 +1331,444 @@ def test_the_excerpts_fit_half_a_megabyte(tmp_path, monkeypatch):
         assert [float.fromhex(v) for v in (fs, f_if, doppler, cn0)] == [header.fs, header.f_if, header.doppler0,
                                                                         header.cn0_0]  # fmt: skip
         assert (int(hi), int(prompt)) == (int(records["code_hi"][0]), int(records["sums"][6899, 2]))
+
+
+# ---- the session excerpt of the service program with the observation chain ----
+
+
+def _session(name: str = "parked-100ms"):
+    from conftest import REPO, needs_record
+
+    needs_record()
+    sys.path.insert(0, str(REPO / "fpga" / "model" / "tests"))
+    import record_sessions
+
+    from fpgamodel import session
+
+    return session.read(record_sessions.session_file(name))
+
+
+def _words(parts: dict) -> list[int]:
+    """The carrier words after each dump, as the program puts them together."""
+    word, escapes, out = parts["word0"], iter(parts["escapes"]), []
+    for change in parts["changes"]:
+        word = next(escapes) if change == gen_session.ESCAPE else (word + change) & 0xFFFFFFFF
+        out.append(word)
+    return out
+
+
+@pytest.mark.parametrize("name", ["parked-L1CA-26", "parked-L5-26", "parked-E5A-02"])
+def test_the_session_generator_s_parts_decode_back_to_the_stream(name):
+    from pyrx.tracking import PLI_LOCKED
+
+    from fpgamodel import loop
+    from fpgamodel.obs import NEAR_WRAP
+
+    g = gen_session
+    header, records = _record(name)
+    n, skip = 9000, int(header.skip_first)
+    parts = g.slot_parts(header, records, n)
+    r = records[skip : skip + n]
+    assert parts["pilot"] == (header.signal != "L1CA")
+    assert _words(parts) == r["carr_step"].tolist() and not parts["escapes"]
+    assert parts["words"] == [(d, c) for d, c in enumerate(parts["changes"]) if c]
+    assert parts["prompts"] == r["sums"][:, 2].tolist()
+    marks, fading, synced = dict(parts["marks"]), 0, []
+    assert len(marks) == len(parts["marks"]) and all(marks.values())
+    for d, x in enumerate(r):
+        bits, events = marks.get(d, 0), int(x["events"])
+        assert bool(bits & g.WINDOW) == bool(events & loop.EV_WINDOW)
+        if bits & g.WINDOW:
+            assert bool(bits & g.LOCKED) == bool(x["lock_valid"] and x["phase_lock"] >= PLI_LOCKED)
+        if not parts["pilot"]:
+            fading ^= bool(bits & g.FADE)
+            assert fading == x["fading"] and not bits & ~(g.WINDOW | g.LOCKED | g.FADE)
+            continue
+        assert bool(bits & g.SUM) == bool(events & loop.EV_SUM) and not bits & g.FADE
+        if bits & g.SUM:
+            assert bool(bits & g.COAST) == bool(events & loop.EV_COAST)
+            assert bool(bits & g.WRAP) == bool(x["phase_valid"] and abs(x["phase_error"]) >= NEAR_WRAP)
+        assert bool(bits & g.SYNC) == bool(events & loop.EV_SYNC)
+        assert bool(bits & g.DROPPED) == bool(events & loop.EV_SYNC_DROPPED)
+        if bits & g.SYNC:
+            synced.append((int(x["sync_origin"]), bool(bits & g.NEGATIVE) == (x["sync_polarity"] < 0)))
+    # the tracks of record: windows and lock on every one, a pilot's one sync and its sums
+    seen = 0
+    for bits in marks.values():
+        seen |= bits
+    assert seen & g.WINDOW and seen & g.LOCKED
+    if parts["pilot"]:
+        assert synced == [(parts["origin"], True)] and seen & g.SUM
+
+
+def test_a_word_change_past_16_bits_is_an_escaped_word():
+    g = gen_session
+    header, records = _record("parked-L5-26")
+
+    def changed(r, at: int, change: int):
+        """The records with the word's change at record `at` made `change`, the words after
+        it moved with it."""
+        r = r.copy()
+        shift = change - (int(r["carr_step"][at]) - int(r["carr_step"][at - 1]))
+        r["carr_step"][at:] = (r["carr_step"][at:].astype(np.int64) + shift) % 2**32
+        return r
+
+    # two changes too large, and one of the escape's own value
+    far = changed(changed(changed(records, 40, 32768), 60, -100_000), 80, g.ESCAPE)
+    parts = g.slot_parts(header, far, 100)
+    skip = int(header.skip_first)
+    at = [d for d, c in enumerate(parts["changes"]) if c == g.ESCAPE]
+    assert at == [40 - skip, 60 - skip, 80 - skip]
+    assert parts["escapes"] == [int(far["carr_step"][i]) for i in (40, 60, 80)]
+    assert _words(parts) == far["carr_step"][skip : skip + 100].tolist()
+    # the largest changes that are not escaped
+    near = changed(changed(records, 40, 32767), 60, g.ESCAPE + 1)
+    parts = g.slot_parts(header, near, 100)
+    assert not parts["escapes"] and _words(parts) == near["carr_step"][skip : skip + 100].tolist()
+    assert (parts["changes"][40 - skip], parts["changes"][60 - skip]) == (32767, -32767)
+
+
+@pytest.mark.parametrize(
+    "change, reason",
+    [
+        (lambda r: r["lost"].__setitem__(30, 1), "a lost dump"),
+        (lambda r: r["late"].__setitem__(30, 1), "a lost dump"),
+        (lambda r: r["ended"].__setitem__(30, 1), "a lost dump"),
+        (lambda r: r["sums"].__setitem__((30, 2), 32768), "a prompt"),
+        (lambda r: r["sums"].__setitem__((30, 2), -32769), "a prompt"),
+        (lambda r: r["epoch"].__setitem__(slice(30, None), r["epoch"][30:] + 1), "one by one"),
+    ],
+)
+def test_the_session_generator_refuses_what_an_excerpt_cannot_hold(change, reason):
+    header, records = _record("parked-L1CA-26")
+    bad = records.copy()
+    change(bad)
+    with pytest.raises(ValueError, match=reason):
+        gen_session.slot_parts(header, bad, 50)
+    assert gen_session.slot_parts(header, bad, 29 - int(header.skip_first))  # before it: no matter
+    with pytest.raises(ValueError, match="dumps of a stream"):
+        gen_session.slot_parts(header, records, len(records) + 1)
+
+
+def test_a_pilot_found_at_two_origins_is_refused():
+    from fpgamodel import loop
+
+    header, records = _record("parked-L5-26")
+    bad = records.copy()
+    first = int(np.flatnonzero(bad["events"] & loop.EV_SYNC)[0])
+    bad["events"][first + 40] |= loop.EV_SYNC
+    bad["sync_origin"][first + 40] = bad["sync_origin"][first] + 20
+    with pytest.raises(ValueError, match="two origins"):
+        gen_session.slot_parts(header, bad, first + 100)
+    # a pilot's large prompt is not kept, so it is not refused
+    bad = records.copy()
+    bad["sums"][30, 2] = 40000
+    assert gen_session.slot_parts(header, bad, 50)
+
+
+def test_the_excerpt_s_session_is_ten_tracks_of_the_session_on_a_coarser_grid():
+    header, sets = _session()
+    cut, kept = gen_session.excerpt(header, sets, 5)
+    assert [name for name, _ in cut.tracks] == list(gen_session.TRACKS) and cut.grid_ms == 200
+    assert (cut.fs_num, cut.fs_den, cut.warm) == (header.fs_num, header.fs_den, header.warm)
+    names = [name for name, _ in header.tracks]
+    assert len(kept) == len(sets) == 303
+    for a, b in zip(kept, sets, strict=True):
+        assert (a.seq, a.sample) == (b.seq, b.sample) and sorted(a.slots) == list(range(10))
+        assert all(a.slots[slot] == b.slots[names.index(name)] for slot, name in enumerate(gen_session.TRACKS))
+    # every L5 pilot beside its satellite's L1 track, as the session's rules pair them
+    from fpgamodel import session
+
+    by_slot, partners = session.slots(cut)
+    assert [signal for signal, _ in by_slot.values()] == ["L1CA"] * 5 + ["L5"] * 4 + ["E5A"]
+    assert partners == {5: 0, 6: 1, 7: 2, 8: 3}
+    # cut in time: the sets whose dumps under way are before the dump named
+    _, short = gen_session.excerpt(header, sets, 10, 250)
+    assert [s.seq for s in short] == [0, 1] and max(m.epoch for m in short[-1].slots.values()) == 200
+    _, two = gen_session.excerpt(header, sets, 10, None, gen_session.TRACKS[:2])
+    assert all(sorted(s.slots) == [0, 1] for s in two)
+    for hz, tracks in ((3, gen_session.TRACKS), (10, ("parked-L1CA-99",))):
+        with pytest.raises(ValueError):
+            gen_session.excerpt(header, sets, hz, None, tracks)
+    with pytest.raises(ValueError):
+        gen_session.excerpt(*_session("parked-1s"), 1)
+
+
+def _c_rows(text: str, name: str) -> list[list[str]]:
+    """The rows of an array of the generated header, each a list of its numbers' text."""
+    body = re.search(rf"\b{name}\[\w+\] = \{{\n(.*?)\n\}};", text, re.DOTALL).group(1)
+    return [re.findall(r"[-+]?0x[0-9A-Fa-f.]+p[-+]\d+|0x[0-9A-Fa-f]+|-?\d+", row) for row in re.findall(r"\{([^{}]*)\}", body)]
+
+
+def test_the_session_header_holds_the_excerpt_s_dumps_and_sets():
+    g = gen_session
+    header, sets = g.excerpt(*_session(), 10, 250, ("parked-L1CA-26", "parked-L5-26"))
+    streams = {name: _record(name) for name, _ in header.tracks}
+    text, sizes = g.header_text(header, sets, streams)
+    for line in ("#define SESSION_SLOTS 2\n", "#define SESSION_SETS 2u\n", "#define SESSION_INTERVAL_MS 100u\n",
+                 "#define SESSION_FS_NUM 24000000u\n", "#define SESSION_FS_DEN 1u\n"):  # fmt: skip
+        assert line in text, line
+    assert "#define SESSION_L1 1 " in text
+    # each slot's dumps: through the dump under way at the last set
+    parts = []
+    for slot, (name, _) in enumerate(header.tracks):
+        h, records = streams[name]
+        n = sets[-1].slots[slot].epoch - int(h.skip_first) + 1
+        parts.append(g.slot_parts(h, records, n))
+        assert f".dumps = {n}u, .sync_origin = {parts[-1]['origin']}u" in text
+        assert f".prn = {h.prn}u, .partner = {(-1, 0)[slot]}, .carr_step0 = 0x{parts[-1]['word0']:08X}u" in text
+        assert [[int(v) for v in row] for row in _c_rows(text, f"session_marks_{slot}")] == [list(m) for m in parts[-1]["marks"]]
+    l1 = [[int(v) for v in row] for row in _c_rows(text, "session_l1_0")]
+    assert l1 == [list(pair) for pair in zip(parts[0]["prompts"], parts[0]["changes"], strict=True)]
+    assert [[int(v) for v in row] for row in _c_rows(text, "session_words_1")] == [list(w) for w in parts[1]["words"]]
+    # the sets: the four latched words of each slot, and the Doppler and the C/N0 of the
+    # result of the dump under way, every bit of them
+    cells = _c_rows(text, "session_sets")
+    assert len(cells) == 2 * 2
+    for i, s in enumerate(sets):
+        assert f"{{0x{s.sample:012X}ull, {s.seq}u, 0x00000003u, {{" in text
+        for slot, (name, _) in enumerate(header.tracks):
+            h, records = streams[name]
+            m, row = s.slots[slot], cells[2 * i + slot]
+            x = records[int(np.flatnonzero(records["epoch"] == m.epoch - int(h.skip_first) + 1)[0])]
+            assert [int(v, 0) for v in row[:4]] == [m.code_frac, m.chip_q, m.carr_phase, m.epoch]
+            assert [float.fromhex(v) for v in row[4:]] == [float(x["doppler"]), float(x["cn0"])]
+            assert x["doppler"] != 0 and x["cn0"] > 30
+    assert sizes == {"l1": 4 * len(l1), "words": 4 * len(parts[1]["words"]),
+                     "marks": 4 * sum(len(q["marks"]) for q in parts), "sets": 2 * (16 + 32 * 2)}  # fmt: skip
+    # the pilots first, a set past the stream's end, no set at all
+    with pytest.raises(ValueError, match="first"):
+        g.header_text(*g.excerpt(*_session(), 10, 250, ("parked-L5-26", "parked-L1CA-26")), streams)
+    short = {name: (h, r[:150]) for name, (h, r) in streams.items()}
+    with pytest.raises(ValueError):
+        g.header_text(header, sets, short)
+    with pytest.raises(ValueError, match="a latch set"):
+        g.header_text(header, [], streams)
+
+
+def test_the_session_generator_writes_the_header_and_the_model_s_log(tmp_path, monkeypatch, capsys):
+    from conftest import REPO
+
+    from fpgamodel import obslog, regmap
+
+    _session()
+    sys.path.insert(0, str(REPO / "fpga" / "model" / "tests"))
+    import record_sessions
+
+    monkeypatch.setattr(gen_session, "BUILD", tmp_path)
+    path = record_sessions.session_file("parked-100ms")
+    gen_session.main([str(path), "--hz", "5", "--dumps", "13000"])
+    out = capsys.readouterr().out
+    assert "130 latch sets of 10 slots" in out and "session_5.olog" in out
+    assert "#define SESSION_INTERVAL_MS 200u\n" in (tmp_path / "session.h").read_text()
+    records = obslog.read(tmp_path / "session_5.olog")
+    head = obslog.header(records)
+    assert (head.identity, head.interval_ms, head.slots) == (regmap.VERSION_ALL, 200, 10)
+    kinds = [kind for kind, _ in records]
+    # the first subframe's blocks and the clock they set, then an epoch at every other set
+    assert kinds.count(obslog.REC_BLOCK) == 5 and kinds.count(obslog.REC_EPOCH) == kinds.count(obslog.REC_FIX) > 0
+    # another file under the session's name, and a rate the excerpt does not have
+    other = tmp_path / path.name
+    other.write_bytes(record_sessions.session_file("parked-1s").read_bytes())
+    for argv in ([str(other)], [str(path), "--hz", "4"]):
+        with pytest.raises(SystemExit):
+            gen_session.main(argv)
+    assert "not the file of record" in capsys.readouterr().err
+
+
+# ---- the records of the service program with the observation chain ----
+
+
+def _made_log() -> list[bytes]:
+    """The frames of a log made up here: a header, a block and its event, three epochs of
+    two observations each with a fix."""
+    from fpgamodel import obslog
+
+    head = np.zeros((), obslog.HEADER)
+    head["format"], head["identity"], head["fs_num"], head["fs_den"] = obslog.FORMAT, 0x001F0500, 24_000_000, 1
+    head["interval_ms"], head["slots"] = 100, 2
+    block = np.zeros((), obslog.BLOCK)
+    block["slot"], block["prn"], block["first_dump"], block["words"] = 1, 26, 6000, np.arange(10) + 0x1234500
+    event = np.array((8, 1), obslog.EVENT)
+    frames = [obslog.frame(obslog.REC_HEADER, head.tobytes()), obslog.frame(obslog.REC_BLOCK, block.tobytes()),
+              obslog.frame(obslog.REC_EVENT, event.tobytes())]  # fmt: skip
+    for i in range(3):
+        epoch = np.zeros((), obslog.epoch_dtype(2))
+        epoch["seq"], epoch["sample"], epoch["ms"], epoch["week"], epoch["count"] = 120 + i, 2_400_000 * i, 345600000 + 100 * i, 2189, 2
+        epoch["obs"]["system"], epoch["obs"]["prn"], epoch["obs"]["signal"] = b"G", (26, 26), (0, 1)
+        epoch["obs"]["flags"], epoch["obs"]["causes"] = (5, 4), (0, 0x12)
+        epoch["obs"]["pseudorange"] = (2.2e7 + 0.125 * i, 2.2e7 + 3.5)
+        epoch["obs"]["phase"] = (1.1e8 + 0.25 * i, float("nan"))
+        epoch["obs"]["doppler"], epoch["obs"]["cn0"] = (-1234.5, -921.75), (45.25, 47.5)
+        fix = np.zeros((), obslog.FIX)
+        fix["ms"], fix["week"], fix["status"], fix["used"] = 345600000 + 100 * i, 2189, i == 0, (0x0200_0000, 0)
+        fix["position"], fix["clock"] = (-2.7e6, -4.3e6, 3.85e6), (1234.5, float("nan"))
+        fix["velocity"], fix["drift"] = (0.01, -0.02, 0.03), 12.5
+        frames += [obslog.frame(obslog.REC_EPOCH, epoch.tobytes()), obslog.frame(obslog.REC_FIX, fix.tobytes())]
+    return frames
+
+
+def _o_line(sec: int, records: int, dropped: int = 0, lost: int = 0, late: int = 0) -> bytes:
+    return (" ".join(["O", *map(word, (sec, 3000 * sec, 30 * sec, 3, 1, records, dropped, 0, lost, late))]) + "\r\n").encode()
+
+
+def obs_console(frames: list[bytes], **told) -> bytes:
+    """A run's console: the program's lines with the records between them, the chain's
+    line counting every record the console holds unless told otherwise."""
+    half = len(frames) // 2
+    lines = [(line + "\r\n").encode() for line in service_console(2, loops=1)]
+    head, second, end = lines[:3], lines[3:-1], lines[-1]
+    return b"".join([*head, *frames[:half], *second[:4], _o_line(1, half), *frames[half:], *second[4:],
+                     _o_line(2, **({"records": len(frames)} | told)), end])  # fmt: skip
+
+
+def _changed(frame: bytes, dtype, change) -> bytes:
+    from fpgamodel import obslog
+
+    record = np.frombuffer(frame[4:-4], dtype).copy()
+    change(record[0])
+    return obslog.frame(frame[1], record.tobytes())
+
+
+def test_a_console_whose_records_are_the_log_s_is_equal():
+    log = _made_log()
+    # the excerpt started over twice: the log two times and its header a third
+    status, lines = check_obs.judge(obs_console([*log, *log, log[0]]), b"".join(log))
+    assert (status, lines[-1]) == (0, "EQUAL"), lines
+    assert lines[0] == "19 records of the run are the log's, which has 9; the log began 3 times"
+    assert lines[1] == "the program queued 19 records and dropped 0; the capture is without 0 of the log's between its own"
+    assert lines[2].startswith("largest differences: doppler 0, cn0 0, position 0, clock 0, ")
+    # the service checker reads the same console's lines, the chain's among them
+    text = console.text_of(obs_console(log))
+    assert sum(line.startswith(("O ", "OT ")) for line in text.splitlines()) == 2
+    assert judge_service(text.splitlines(), seconds=2, **LOOPS).line() == "HOLDS"
+
+
+def test_a_fix_and_the_loops_doubles_may_differ_by_a_little():
+    from fpgamodel import obslog
+
+    log = _made_log()
+    epoch, fix = obslog.epoch_dtype(2), obslog.FIX
+
+    def judged(i: int, dtype, change) -> tuple[int, str]:
+        got = [*log[:i], _changed(log[i], dtype, change), *log[i + 1 :]]
+        status, lines = check_obs.judge(obs_console(got), b"".join(log))
+        return status, lines[-1], lines[2]
+
+    near = [
+        (4, fix, lambda r: r["position"].__setitem__(0, r["position"][0] + 6e-4)),
+        (4, fix, lambda r: r["clock"].__setitem__(0, r["clock"][0] + 2e-3)),
+        (4, fix, lambda r: r["velocity"].__setitem__(2, r["velocity"][2] - 6e-4)),
+        (4, fix, lambda r: r.__setitem__("drift", r["drift"] + 6e-4)),
+        (3, epoch, lambda r: r["obs"]["doppler"].__setitem__(1, r["obs"]["doppler"][1] + 5e-7)),
+        (3, epoch, lambda r: r["obs"]["cn0"].__setitem__(0, r["obs"]["cn0"][0] - 5e-7)),
+    ]
+    for i, dtype, change in near:
+        status, verdict, worst = judged(i, dtype, change)
+        assert (status, verdict) == (0, "EQUAL") and sum(part.endswith(" 0") for part in worst.split(", ")) == 5, worst
+    far = [
+        (4, fix, lambda r: r["position"].__setitem__(1, r["position"][1] + 1.5e-3)),
+        (4, fix, lambda r: r["clock"].__setitem__(0, r["clock"][0] + 4e-3)),
+        (4, fix, lambda r: r["clock"].__setitem__(1, 0.0)),  # a clock where the log has none
+        (4, fix, lambda r: r["velocity"].__setitem__(0, r["velocity"][0] + 1.5e-3)),
+        (4, fix, lambda r: r.__setitem__("drift", r["drift"] - 1.5e-3)),
+        (4, fix, lambda r: r.__setitem__("status", 0)),
+        (4, fix, lambda r: r["used"].__setitem__(0, 0x0200_0001)),
+        (4, fix, lambda r: r.__setitem__("ms", r["ms"] + 1)),
+        (3, epoch, lambda r: r["obs"]["doppler"].__setitem__(0, r["obs"]["doppler"][0] + 2e-6)),
+        (3, epoch, lambda r: r["obs"]["cn0"].__setitem__(1, r["obs"]["cn0"][1] + 2e-6)),
+        (3, epoch, lambda r: r["obs"]["pseudorange"].__setitem__(0, np.nextafter(r["obs"]["pseudorange"][0], 0))),
+        (3, epoch, lambda r: r["obs"]["phase"].__setitem__(0, np.nextafter(r["obs"]["phase"][0], 0))),
+        (3, epoch, lambda r: r["obs"]["phase"].__setitem__(1, 0.0)),  # a phase where the log has none
+        (3, epoch, lambda r: r["obs"]["flags"].__setitem__(1, 5)),
+        (3, epoch, lambda r: r["obs"]["causes"].__setitem__(0, 1)),
+        (3, epoch, lambda r: r.__setitem__("week", 2190)),
+        (3, epoch, lambda r: r.__setitem__("seq", 121)),
+        (2, obslog.EVENT, lambda r: r.__setitem__("slot", 0)),
+        (1, obslog.BLOCK, lambda r: r["words"].__setitem__(9, 0)),
+        (0, obslog.HEADER, lambda r: r.__setitem__("identity", 0x001F0400)),
+    ]
+    for i, dtype, change in far:
+        status, verdict, _ = judged(i, dtype, change)
+        assert status == 1 and verdict.startswith(f"DIFFERS (record {i} of the run, "), verdict
+        assert verdict.endswith(f"is not record {i} of the log, {check_obs.KINDS[log[i][1]]})")
+
+
+def test_records_the_program_dropped_are_allowed_and_counted():
+    log = _made_log()
+    twice = [*log, *log]
+    # an epoch with its fix, and the second pass's header, had no room on the console
+    got = [f for i, f in enumerate(twice) if i not in (5, 6, 9)]
+    status, lines = check_obs.judge(obs_console(got, dropped=3), b"".join(log))
+    assert (status, lines[-1]) == (0, "EQUAL"), lines
+    assert lines[0] == "15 records of the run are the log's, which has 9; the log began 2 times"
+    assert lines[1] == "the program queued 15 records and dropped 3; the capture is without 3 of the log's between its own"
+    # the same console from a program that says it dropped none: the record after the gap
+    status, lines = check_obs.judge(obs_console(got), b"".join(log))
+    assert status == 1 and lines[-1] == "DIFFERS (record 5 of the run, an epoch at byte " + lines[-1].split("byte ")[1]
+    assert lines[-1].endswith(" is not record 5 of the log, an epoch)") and lines[0].startswith("5 records")
+    # a record that is nowhere in the log is no dropped one
+    bad = [*got[:7], got[7][:-5] + bytes([got[7][-5] ^ 1]) + got[7][-4:], *got[8:]]
+    from fpgamodel import obslog
+
+    bad[7] = obslog.frame(bad[7][1], bad[7][4:-4])
+    status, lines = check_obs.judge(obs_console(bad, dropped=3), b"".join(log))
+    assert status == 1 and lines[-1].startswith("DIFFERS (record 7 of the run, ")
+
+
+def test_a_record_damaged_or_lost_on_the_way_differs():
+    log = _made_log()
+    capture = obs_console(log)
+    at = capture.index(log[5]) + 20
+    damaged = capture[:at] + bytes([capture[at] ^ 0x10]) + capture[at + 1 :]
+    status, lines = check_obs.judge(damaged, b"".join(log))
+    assert status == 1 and lines[-1].startswith(("DIFFERS (1 records damaged on the way, the first at byte ", "DIFFERS (record 5 "))
+    # every record the console holds is the log's, and the program queued one more
+    status, lines = check_obs.judge(obs_console(log[:8], records=9), b"".join(log))
+    assert (status, lines[-1]) == (1, "DIFFERS (the program queued 9 records and the capture holds 8)")
+    # what the chain was told is said beside the verdict
+    status, lines = check_obs.judge(obs_console(log, lost=2, late=1), b"".join(log))
+    assert status == 0 and lines[3] == ("the chain was told of 2 lost dumps and 1 late commits: "
+                                        "its records are then another log's")  # fmt: skip
+
+
+def test_the_last_whole_run_s_records_are_the_ones_compared():
+    from fpgamodel import obslog
+
+    log = _made_log()
+    other = [obslog.frame(obslog.REC_EVENT, bytes([3, 255]))]
+    run = obs_console(log)
+    # a run before it with records of its own, and the beginning of the next
+    capture = obs_console(other) + b"\r\nnucleo-evn-service: OCTOSPI1\r\n" + run + run[:400] + other[0]
+    assert check_obs.judge(capture, b"".join(log))[0] == 0
+    assert check_obs.judge(run + obs_console(other), b"".join(log))[0] == 1
+    assert check_obs.last_run(run[:-12]) is None and check_obs.last_run(b"") is None
+    assert check_obs.last_run(obs_console(other) + run[:-12]) == obs_console(other)
+
+
+def test_a_console_without_records_or_a_log_without_any_is_nothing_to_compare(tmp_path, capsys):
+    log = _made_log()
+    capture = obs_console(log)
+    reference = b"".join(log)
+    cases = {
+        "no whole run": (capture[:-12], reference),
+        "no line of the observation chain": (b"".join(line for line in capture.splitlines(keepends=True) if not line.startswith(b"O ")), reference),
+        "no record": (obs_console([]), reference),
+        "the reference is no log": (capture, b"".join(log[1:])),
+        "the reference is no log)": (capture, b""),
+    }
+    for reason, (got, want) in cases.items():
+        status, lines = check_obs.judge(got, want)
+        assert status == 2 and lines == [next(line for line in lines if reason in line)], (reason, lines)
+        assert lines[-1].startswith("NOTHING TO COMPARE (")
+    # the command: the two files, the lines, the status
+    (tmp_path / "console").write_bytes(capture)
+    (tmp_path / "log").write_bytes(reference)
+    assert check_obs.main([str(tmp_path / "console"), "--log", str(tmp_path / "log")]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "EQUAL"
+    (tmp_path / "console").write_bytes(obs_console([*log[:4], *log[5:]]))
+    assert check_obs.main([str(tmp_path / "console"), "--log", str(tmp_path / "log")]) == 1
+    last = capsys.readouterr().out.splitlines()[-1]
+    assert last.startswith("DIFFERS (record 4 of the run, an epoch at byte ") and last.endswith(" of the log, a fix)")
+    (tmp_path / "console").write_bytes(b"")
+    assert check_obs.main([str(tmp_path / "console"), "--log", str(tmp_path / "log")]) == 2

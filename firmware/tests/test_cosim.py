@@ -11,6 +11,7 @@ import os
 import struct
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -23,13 +24,16 @@ TARGET = FIRMWARE / "targets" / "nucleo-h723zg"
 OUT = BUILD / "cosim"
 sys.path[:0] = [str(FIRMWARE / "tools"), str(COSIM)]  # the simulator's Python gets this path
 
+import check_obs
 import gen_excerpt
+import gen_session
 
 import check
 import check_l5
 import check_service
 import gen_service
 import schedule
+from fpgamodel import obslog
 from fpgamodel import regmap as R
 
 
@@ -129,6 +133,7 @@ SHORT = ("--short", "2", "--long", "2", "--short-len", "64", "--long-len", "128"
 # name: data lanes, the code period, the generator's slots, the program's options, the
 # core's channels, what the simulation does to one frame
 EDGE_NS = "20000"
+OBS_DUMPS_A_SECOND = 60
 MEASURED = {"SERVICE_RATIO_Q32": None}  # the program measures the ratio it is otherwise given
 SET_READ = {"SERVICE_SET_READ": 1, "SERVICE_MEAS_SAMPLES": 3 * PERIOD4 + 123, "SERVICE_SET_US": 60}
 SERVICE = {
@@ -160,7 +165,14 @@ SERVICE = {
     # EXCERPT_DUMPS dumps that ends and starts over twice inside the run
     "service-loops": (4, PERIOD4, ("--short", "2", "--long", "1", "--short-len", "64", "--long-len", "128"),
                       {"SERVICE_LOOPS": 1, "EXCERPT_DUMPS": EXCERPT_DUMPS}, 4, {}),
+    # the observation chain beside the loops and the set reads, slots 0 and 1 on a session
+    # excerpt of two tracks cut after its first latch set, a hundred dumps in: a second of
+    # sixty code periods, so that the excerpt ends and starts over twice inside the run
+    "service-obs": (4, PERIOD4, ("--short", "2", "--long", "1", "--short-len", "64", "--long-len", "128"),
+                    SET_READ | {"SERVICE_LOOPS": 1, "EXCERPT_DUMPS": EXCERPT_DUMPS, "SERVICE_OBS": 1,
+                                "SERVICE_SECOND_US": PERIOD4 * OBS_DUMPS_A_SECOND // 100}, 4, {}),
 }
+OBS_TRACKS, OBS_CUT, OBS_HZ = ("parked-L1CA-26", "parked-L5-26"), 101, 10
 SECONDS, DUMPS_A_SECOND = 4, 10
 LINK_MOVED = 8  # a link counter moved while a job ran
 
@@ -187,6 +199,12 @@ def service(name: str) -> SimpleNamespace:
         gen_excerpt.BUILD = out
         gen_excerpt.main([str(options.pop("EXCERPT_DUMPS"))])
         sources = [TARGET / "service_loops.c", FIRMWARE / "core" / "loop.c"]
+    if options.get("SERVICE_OBS"):
+        gen_session.BUILD = out
+        session = Path(os.environ["PYRX_CAPTURES"]) / "loops" / "record" / "sessions" / "parked-100ms.session"
+        gen_session.generate(session, OBS_HZ, OBS_CUT, OBS_TRACKS)
+        core = sorted((FIRMWARE / "core").glob("*.c"))
+        sources += [TARGET / "service_obs.c", *(c for c in core if c not in sources)]
     exe = out / "service"
     subprocess.run(
         ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-ffp-contract=off", "-g",
@@ -205,7 +223,8 @@ def service(name: str) -> SimpleNamespace:
     run_cocotb(build("rx_spi", RTL_SOURCES, {"N_CHANNELS": channels}), "rx_spi", "cocotb_cosim",
                "program_runs_the_service")  # fmt: skip
     period, slots = check_service.read_slots(out / "service_slots.json")
-    text = console.read_text()
+    raw = console.read_bytes()
+    text = obslog.split(raw)[1].decode()  # the chain's records are taken out of the lines
     row = check_service.Row(SERVICE_LINE, SECONDS, options.get("SERVICE_SET_READ", 0),
                             options.get("SERVICE_BULK", 0), int(not loops), 0, channels, loops)  # fmt: skip
     lines = {}
@@ -213,7 +232,7 @@ def service(name: str) -> SimpleNamespace:
         if line.split()[0] in check_service.FORMS:
             kind, values = check_service.fields(line)
             lines.setdefault(kind, []).append(values)
-    return SimpleNamespace(text=text, lines=lines, frames=read_frames(frames), period=period, slots=slots,
+    return SimpleNamespace(text=text, lines=lines, frames=read_frames(frames), period=period, slots=slots, raw=raw,
                            verdict=check_service.judge(text, period, slots, row, jobs=1))  # fmt: skip
 
 
@@ -271,6 +290,34 @@ def test_the_loops_run_in_the_service_against_the_simulated_core():
     # each excerpt ended and started over, twice for every slot
     assert restarts == sum(n // EXCERPT_DUMPS for n in last.values()) and min(last.values()) >= 2 * EXCERPT_DUMPS
     assert (no_power, events) == (0, 0)
+
+
+def test_the_observation_chain_runs_in_the_service_against_the_simulated_core():
+    run = service("service-obs")
+    # the dumps are the model's and every set that was read is the model's, as without the
+    # chain: its work is done between two passes
+    assert run.verdict.line() == "HOLDS", run.text
+    assert len(run.lines["M"]) >= 3 * SECONDS and "W" not in run.lines
+    last = {v[1]: v[2] for v in run.lines["S"] if v[0] == SECONDS}
+    assert sorted(last) == [0, 1, 2] and min(last.values()) >= SECONDS * OBS_DUMPS_A_SECOND
+    # the chain's records are the model's log of the excerpt, which no epoch is inside of:
+    # its header at the setup and once more each time the excerpt started over
+    reference = (OUT / "service-obs" / f"session_{OBS_HZ}.olog").read_bytes()
+    status, said = check_obs.judge(run.raw, reference)
+    assert (status, said[-1]) == (0, "EQUAL"), said
+    frames = obslog.split(run.raw)[0]
+    assert len(frames) == 3 and {kind for _, kind, _ in frames} == {obslog.REC_HEADER}
+    assert said[0] == "3 records of the run are the log's, which has 1; the log began 3 times"
+    names = ("sec", "dumps", "sets", "epochs", "fixes", "records", "dropped", "restarts", "lost", "late")
+    o = [dict(zip(names, v, strict=True)) for v in run.lines["O"]]
+    assert [v["sec"] for v in o] == list(range(1, SECONDS + 1)) and len(run.lines["OT"]) == SECONDS
+    # a set at a strobe once both slots have had their hundredth dump: two in the run
+    assert o[-1] | {"dumps": 0} == {"sec": SECONDS, "dumps": 0, "sets": 2, "epochs": 0, "fixes": 0, "records": 3,
+                                    "dropped": 0, "restarts": 2, "lost": 0, "late": 0}  # fmt: skip
+    assert 2 * 2 * 100 < o[-1]["dumps"] <= last[0] + last[1]
+    # the decode ran on slot 0's dumps, the slot rules on both slots'
+    t = run.lines["OT"][-1]
+    assert t[2] < t[5] == o[-1]["dumps"] and t[2] > 200 and (t[8], t[11]) == (0, 0)
 
 
 def test_without_edges_on_the_event_input_no_slot_is_programmed():

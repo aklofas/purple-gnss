@@ -159,6 +159,11 @@ void console_defer(int on)
     (void)on;
 }
 
+int console_frame(const uint8_t *frame, size_t n)
+{
+    return fwrite(frame, 1, n, console) == n;
+}
+
 int console_drain(void)
 {
     return 0;

@@ -4,6 +4,7 @@ the service program itself on the host without a link, for the tests of what it 
 a dump: `Program`."""
 
 import ctypes
+import os
 import subprocess
 import sys
 from ctypes import (
@@ -311,23 +312,30 @@ class Program:
     The slots are two with a short code and one with a long code, so that with the loops
     slot 0 runs the L1 C/A excerpt, slot 1 the L5 one and slot 2 the E5a one. `damage`
     changes the generated excerpts' text before the build. The clock moves `step` ticks
-    each time the program reads it."""
+    each time the program reads it.
+
+    With `obs`, observations a second, the program has ten slots and runs the observation
+    chain on the session excerpt of `obs_tracks`, cut at `obs_dumps` (the generator's own
+    when None); `obs_damage` changes the generated session's text before the build."""
 
     SLOTS = ("--short", "2", "--long", "1", "--short-len", "64", "--long-len", "128")
+    TEN = ("--short", "5", "--long", "5", "--short-len", "64", "--long-len", "128")
 
     def __init__(self, directory: Path, *, loops: int = 1, excerpt_dumps: int = 40, seconds: int = SECONDS,
-                 period: int = 2000, damage=None, step: int = 3):  # fmt: skip
+                 period: int = 2000, damage=None, step: int = 3, obs: int = 0, obs_dumps: int | None = None,
+                 obs_tracks=None, obs_damage=None):  # fmt: skip
         sys.path.insert(0, str(FIRMWARE / "tools"))
         import gen_excerpt
+        import gen_session
 
         import gen_service
 
-        self.directory = directory
+        self.directory, self.obs = directory, obs
         library = directory / "libservice.so"
         if not library.exists():
             directory.mkdir(parents=True, exist_ok=True)
             gen_service.BUILD = directory
-            gen_service.main([str(period), *self.SLOTS])
+            gen_service.main([str(period), *(self.TEN if obs else self.SLOTS)])
             sources = [TARGET / "service.c", FIRMWARE / "tests" / "host" / "service_host.c",
                        FIRMWARE / "link" / "clock_ratio.c"]  # fmt: skip
             if loops:
@@ -337,9 +345,18 @@ class Program:
                     header = directory / "excerpt.h"
                     header.write_text(damage(header.read_text()))
                 sources += [TARGET / "service_loops.c", FIRMWARE / "core" / "loop.c"]
+            if obs:
+                record = Path(os.environ["PYRX_CAPTURES"]) / "loops" / "record" / "sessions"
+                gen_session.BUILD = directory
+                gen_session.generate(record / "parked-100ms.session", obs, obs_dumps, obs_tracks or gen_session.TRACKS)
+                if obs_damage:
+                    header = directory / "session.h"
+                    header.write_text(obs_damage(header.read_text()))
+                core = sorted((FIRMWARE / "core").glob("*.c"))
+                sources += [TARGET / "service_obs.c", *(c for c in core if c not in sources)]
             subprocess.run(
                 ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-ffp-contract=off", "-fPIC", "-shared",
-                 f"-DSERVICE_LOOPS={loops}", f"-DSERVICE_SECONDS={seconds}",
+                 f"-DSERVICE_LOOPS={loops}", f"-DSERVICE_SECONDS={seconds}", f"-DSERVICE_OBS={int(bool(obs))}",
                  f"-I{TARGET}", f"-I{FIRMWARE / 'link'}", f"-I{FIRMWARE / 'core'}", f"-I{directory}",
                  "-o", str(library), *map(str, sources), "-lm"],
                 check=True,
@@ -350,10 +367,14 @@ class Program:
         lib.service_setup.argtypes, lib.service_setup.restype = [c_void_p, c_void_p, c_void_p, c_uint32], c_int
         lib.service_host_cfg.restype = POINTER(ServiceCfg)
         lib.service_host_console.restype = c_char_p
+        lib.service_host_capture.argtypes, lib.service_host_capture.restype = [POINTER(c_uint32)], c_void_p
+        lib.service_host_dumps.argtypes = [c_uint32] * 4
+        lib.service_host_frame_room.argtypes = [c_uint32]
         lib.service_host_clock.argtypes = lib.service_host_advance.argtypes = [c_uint32]
         lib.service_second.restype = c_int
         lib.service_host_clock(step)
         lib.service_host_console()
+        lib.service_host_frame_room(1 << 18)
         # an image with room for the slots; the setup of a library loaded before starts afresh
         session = Session(number=1, n_channels=10, n_sums=8, n_inputs=2, code_len_max=10230, build_id=0x1234)
         assert lib.service_setup(byref(session), None, None, 0) == 0
@@ -363,8 +384,27 @@ class Program:
         self.first = self.console()
 
     def console(self) -> list[str]:
-        """The lines the program printed since the last call."""
-        return self.lib.service_host_console().decode().splitlines()
+        """The lines the program printed since the last call; with the chain, its records
+        since then are `records`."""
+        if not self.obs:
+            return self.lib.service_host_console().decode().splitlines()
+        from fpgamodel import obslog
+
+        frames, text, dropped = obslog.split(self.capture())
+        assert not dropped, dropped
+        self.records = [obslog.frame(kind, payload) for _, kind, payload in frames]
+        return text.decode().splitlines()
+
+    def capture(self) -> bytes:
+        """The console's bytes since the last call."""
+        n = c_uint32()
+        at = self.lib.service_host_capture(byref(n))
+        return ctypes.string_at(at, n.value)
+
+    def dumps(self, first: int, n: int, strobe_every: int = 0, slots: int = 0x3FF) -> None:
+        """Hand the program n dumps of every slot of the mask, from count `first` on; with
+        the chain a strobe after every `strobe_every` counts, and its work done at once."""
+        self.lib.service_host_dumps(slots, first, n, strobe_every)
 
     def dump(self, k: int, count: int, lost: int = 0, sums=None) -> tuple[int, int, int]:
         """Hand the program slot k's dump `count` as the pass does, with the dumps lost

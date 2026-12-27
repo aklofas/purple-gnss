@@ -6,6 +6,7 @@
 #ifndef BOARD_H
 #define BOARD_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include "fpga_link.h"
 
@@ -21,9 +22,13 @@ void console_puts(const char *s);   /* a line feed goes out as the console's lin
 void console_hex(uint32_t v);       /* 0x and eight digits */
 /* For a program that must not wait for the console: after console_defer(1) text is set
    aside, and each console_drain sends as much of it as the port takes at once; 1 while
-   text is left. One writer at a time. */
+   text is left. One writer of text at a time. */
 void console_defer(int on);
 int console_drain(void);
+/* A frame of n bytes that are no text, for a console that carries both: it goes out whole
+   between two lines of the text, and never waits. 1, or 0 when there is no room for all
+   of it: nothing of it is sent then. */
+int console_frame(const uint8_t *frame, size_t n);
 
 void board_delay_ms(uint32_t ms);
 void led_toggle(void);

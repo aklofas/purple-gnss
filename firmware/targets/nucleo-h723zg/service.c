@@ -5,7 +5,8 @@
  * replayed through the model dump for dump. The console carries, per slot and second, the
  * count and a CRC-32 over every dump handed out, and what went wrong: dumps lost, commits
  * not shown in time (tools/check_service.py reads it). Built with SERVICE_LOOPS every slot
- * also runs a tracking loop of the core on a recorded excerpt (service_loops.h).
+ * also runs a tracking loop of the core on a recorded excerpt (service_loops.h), and with
+ * SERVICE_OBS the core's observation chain runs on a recorded session (service_obs.h).
  *
  * This file calls no kernel and no device function: the shell around it owns the loop.
  */
@@ -17,6 +18,7 @@
 #include "service.h"
 #include "service_data.h"
 #include "service_loops.h"
+#include "service_obs.h"
 
 /* The run: its seconds, with a measurement set read at each strobe, with a playback memory
    written beside the service, with the stand-in for a loop's arithmetic, or with the
@@ -39,6 +41,9 @@
 #if SERVICE_LOOPS
 #undef SERVICE_STANDIN
 #define SERVICE_STANDIN 0
+#endif
+#ifndef SERVICE_OBS
+#define SERVICE_OBS 0
 #endif
 /* A second of the run, the time between two checks of the link counters and between two
    set reads, in microseconds, and the strobe's period in samples (5 Hz at 37.5 MHz, read
@@ -111,6 +116,9 @@ struct report {
 #if SERVICE_LOOPS
     struct loops_report loops;
 #endif
+#if SERVICE_OBS
+    struct obsx_report obs;
+#endif
 };
 
 /* where the run is, and what the request under way asked for */
@@ -145,6 +153,9 @@ static uint32_t edge_ticks_, stamp_words_[4];
 static int stamp_half_;
 static link_ticks stamp_due_, measure_end_, setup_end_;
 static struct link_meas set_[FPGA_N_SLOTS];
+#if SERVICE_OBS
+static uint32_t obs_seq_;     /* the last set the chain was told of */
+#endif
 #if SERVICE_BULK
 static uint32_t bulk_[BULK_WORDS];
 #endif
@@ -237,6 +248,9 @@ static void on_dump(void *ctx, int k, const struct link_dump *d, uint32_t lost,
 #if SERVICE_LOOPS
     loops_dump(k, d, lost);
 #endif
+#if SERVICE_OBS
+    obsx_dump(k, lost);
+#endif
 }
 
 static void on_verdict(void *ctx, int k, uint32_t count, int in_time, link_ticks latency)
@@ -258,6 +272,9 @@ static void on_verdict(void *ctx, int k, uint32_t count, int in_time, link_ticks
     loops_verdict(k, in_time);
 #endif
     if (!in_time) {
+#if SERVICE_OBS
+        obsx_late(k);
+#endif
         /* a pair that lands late shows from the second dump after its own */
         uint32_t crc = 0;
 
@@ -446,6 +463,13 @@ static void request_done(void *ctx, struct link_request *r, int status)
                 now_.set_seq[now_.n_sets] = set_seq_;
                 memcpy(now_.sets[now_.n_sets++], set_, sizeof now_.sets[0]);
             }
+#if SERVICE_OBS
+            /* each strobe once for the chain too, which takes its own set at it */
+            if (status == LINK_OK && r->set.seq != obs_seq_ && r->set.seq != 0u) {
+                obs_seq_ = r->set.seq;
+                obsx_strobe();
+            }
+#endif
         }
         traffic_out_ = 0;
         if (traffic_done_) {
@@ -605,6 +629,10 @@ int service_setup(const struct link_session *s, int (*irq_level)(void), int (*ir
     field(" excerpt ", 0);
 #endif
     console_puts("\n");
+#if SERVICE_OBS
+    obs_seq_ = 0;
+    obsx_setup();
+#endif
 
     capture_ = irq_capture;
     cfg_ = (struct link_service_cfg){
@@ -716,6 +744,9 @@ int service_second(void)
 #if SERVICE_LOOPS
     loops_second(&r->loops);
 #endif
+#if SERVICE_OBS
+    obsx_second(&r->obs);
+#endif
     r->link = r->busy = now_.work;
     memset(&now_, 0, sizeof now_);
     now_.lat_min = UINT32_MAX;
@@ -826,6 +857,28 @@ void service_print(void)
            excerpts started over, the most windows without power; what the loops were told
            in the second */
         line("X", v, 9);
+    }
+#endif
+#if SERVICE_OBS
+    {
+        const struct obsx_report *o = &r->obs;
+        /* since the setup: the excerpt's dumps and sets given to the chain, its epochs
+           and those with a fix, the records queued and those the console had no room
+           for, the excerpts started over, the lost dumps and late commits told */
+        const uint32_t v[10] = {r->sec, o->dumps, o->sets, o->epochs, o->fixes, o->records,
+                                o->dropped, o->restarts, o->lost, o->late};
+        /* and of a dump's decode, a dump's slot rules, an epoch and a fix: the ticks in
+           all, the count and the longest one's ticks */
+        const struct obsx_times *t[4] = {&o->decode, &o->rules, &o->epoch, &o->fix};
+        uint32_t w[13] = {r->sec};
+
+        for (int i = 0; i < 4; i++) {
+            w[1 + 3 * i] = t[i]->ticks;
+            w[2 + 3 * i] = t[i]->n;
+            w[3 + 3 * i] = t[i]->longest;
+        }
+        line("O", v, 10);
+        line("OT", w, 13);
     }
 #endif
     if (r->last) {

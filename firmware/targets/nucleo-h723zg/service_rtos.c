@@ -1,11 +1,14 @@
 /*
- * The service program under FreeRTOS: three tasks, every object static.
+ * The service program under FreeRTOS: three tasks, and a fourth with the observation
+ * chain, every object static.
  *
  *   link     (4)  the link's only owner. It opens the session and runs the pass, and
  *                 sleeps until the dump line rises, a request is handed over or the
  *                 service's check period, a tick, has passed.
- *   traffic  (2)  asks the service program for the traffic beside the dumps and hands
+ *   traffic  (3)  asks the service program for the traffic beside the dumps and hands
  *                 each request to the link task through a queue.
+ *   obs      (2)  with SERVICE_OBS: forms the epoch of each latch set the link task hands
+ *                 the chain, solves its fix and queues the records for the console.
  *   report   (1)  prints each second's lines and sends the console's text as the port
  *                 takes it.
  *
@@ -18,12 +21,17 @@
 
 #include "board.h"
 #include "service.h"
+#include "service_obs.h"
 
+#ifndef SERVICE_OBS
+#define SERVICE_OBS 0
+#endif
 #define OPTIONS " KERNEL 0x00000001"
 #define WORK 0u                 /* the notification entries */
 #define MOVED 1u
 #define QUEUED 8u               /* requests the queue holds */
 #define TRAFFIC_POLL_MS 10u     /* between two looks for traffic when none is due */
+#define OBS_STACK_WORDS 2048u   /* an epoch and a fix put about 3 KiB of arrays on the stack */
 
 static StaticTask_t link_tcb_, traffic_tcb_, report_tcb_;
 static StackType_t link_stack_[1024], traffic_stack_[256], report_stack_[512];
@@ -32,6 +40,11 @@ static StaticQueue_t queue_cb_;
 static uint8_t queue_store_[QUEUED * sizeof(struct link_request *)];
 static QueueHandle_t queue_;
 static uint32_t edge_ticks_;
+#if SERVICE_OBS
+static StaticTask_t obs_tcb_;
+static StackType_t obs_stack_[OBS_STACK_WORDS];
+static TaskHandle_t obs_task_;
+#endif
 /* since the task now running was switched in; what the link task ran, and what the three
    tasks ran, since the last second */
 static link_ticks since_, link_ran_, busy_ran_;
@@ -76,6 +89,11 @@ void kernel_switched_out(void *task)
     if (task == link_task_ || task == traffic_task_ || task == report_task_) {
         busy_ran_ += ran;
     }
+#if SERVICE_OBS
+    if (task == obs_task_) {
+        busy_ran_ += ran;
+    }
+#endif
 }
 
 /* The second's shares, from the link task. */
@@ -156,6 +174,11 @@ static void link_fn(void *arg)
                     (void)ulTaskNotifyTakeIndexed(WORK, pdTRUE, 1);
                 }
                 status = service_pass();
+#if SERVICE_OBS
+                if (obsx_waiting()) {
+                    (void)xTaskNotifyGiveIndexed(obs_task_, WORK);
+                }
+#endif
                 if (service_second()) {
                     shares();
                     (void)xTaskNotifyGiveIndexed(report_task_, WORK);
@@ -186,6 +209,18 @@ static void traffic_fn(void *arg)
     }
 }
 
+#if SERVICE_OBS
+static void obs_fn(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        (void)ulTaskNotifyTakeIndexed(WORK, pdTRUE, portMAX_DELAY);
+        while (obsx_work()) {
+        }
+    }
+}
+#endif
+
 static void report_fn(void *arg)
 {
     (void)arg;
@@ -207,7 +242,10 @@ int main(void)
 
     queue_ = xQueueCreateStatic(QUEUED, sizeof(struct link_request *), queue_store_, &queue_cb_);
     link_task_ = xTaskCreateStatic(link_fn, "link", 1024, 0, 4, link_stack_, &link_tcb_);
-    traffic_task_ = xTaskCreateStatic(traffic_fn, "traffic", 256, 0, 2, traffic_stack_, &traffic_tcb_);
+    traffic_task_ = xTaskCreateStatic(traffic_fn, "traffic", 256, 0, 3, traffic_stack_, &traffic_tcb_);
+#if SERVICE_OBS
+    obs_task_ = xTaskCreateStatic(obs_fn, "obs", OBS_STACK_WORDS, 0, 2, obs_stack_, &obs_tcb_);
+#endif
     report_task_ = xTaskCreateStatic(report_fn, "report", 512, 0, 1, report_stack_, &report_tcb_);
     vTaskStartScheduler();
     for (;;) {
