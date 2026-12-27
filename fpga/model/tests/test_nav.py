@@ -10,7 +10,7 @@ import pytest
 from conftest import capture_file
 from pyrx.bitsync import SYNC_WINDOW, TOW_COUNTS
 from pyrx.gpstime import WEEK_S
-from pyrx.lnav import decode_subframe, encode_word
+from pyrx.lnav import decode_subframe, encode_subframe, encode_word
 from pyrx.navdecode import decode_lnav
 from pyrx.observables import transmit_times
 
@@ -75,6 +75,81 @@ def test_the_count_begins_at_the_start_dump():
     assert at(steps, NAV_EV_PHASE) == []
 
 
+@pytest.mark.parametrize("sign", [1, -1])
+def test_the_first_window_is_the_dumps_1500_to_3499(sign):
+    # the prompt of dump 1,500 is the first one taken and has none before it, whatever its
+    # sign: the edge at dump 1,501 is the first that counts, and with four more it makes
+    # the window clear
+    prompts = np.full(3500, 1000 * sign)
+    for a in (1501, 1541):
+        prompts[a : a + 20] *= -1
+    prompts[1581:] *= -1  # edges at 1501, 1521, 1541, 1561 and 1581
+    _, steps = run(prompts)
+    assert at(steps, NAV_EV_PHASE) == [3499] and steps[-1].phase == 1
+    # the same prompts a dump sooner: the edge at dump 1,500 is not counted, and four remain
+    _, steps = run(np.append(prompts[1:], prompts[-1]))
+    assert at(steps, NAV_EV_PHASE) == []
+
+
+def test_every_window_is_counted_from_nothing():
+    # no edge in the first window. Five in the second make it clear, four do not
+    second = BIT_START + SYNC_WINDOW
+    prompts = np.full(second + SYNC_WINDOW, 1000)
+    for a in (10, 50):
+        prompts[second + a : second + a + 20] = -1000  # edges at 10, 30, 50 and 70
+    _, steps = run(prompts)
+    assert at(steps, NAV_EV_PHASE) == []
+    prompts[second + 90 :] = -1000  # and at 90
+    _, steps = run(prompts)
+    assert at(steps, NAV_EV_PHASE) == [COMMIT + SYNC_WINDOW]
+    assert steps[-1].phase == (second + 10) % 20
+
+
+def test_a_prompt_of_zero_has_no_sign():
+    # five edges at one phase and, at another, six zeros among positive prompts and six
+    # among negative ones: a zero is no edge and the prompt after it is none, whether the
+    # zero was received or stands for a lost dump
+    prompts = np.full(BIT_START + SYNC_WINDOW, 1000)
+    for a in (100, 200):
+        prompts[BIT_START + a : BIT_START + a + 20] = -1000
+    prompts[BIT_START + 1000 :] = -1000  # edges at 100, 120, 200, 220 and 1000
+    zeros = [BIT_START + a + 20 * k for a in (310, 1310) for k in range(6)]
+    received = prompts.copy()
+    received[zeros] = 0
+    _, steps = run(received)
+    assert at(steps, NAV_EV_PHASE) == [COMMIT] and steps[-1].phase == BIT_START % 20
+    dec = Decoder(4)
+    steps = [dec.dump(n, int(p)) for n, p in enumerate(prompts) if n not in zeros]
+    assert steps[-1].events == NAV_EV_PHASE and steps[-1].phase == BIT_START % 20
+
+
+def test_prompts_of_one_count_carry_the_data():
+    frames = handmade.subframes(5044, 3)
+    _, steps = run(handmade.lnav_prompts(frames, PHASE, START, amplitude=1))
+    assert at(steps, NAV_EV_PHASE) == [COMMIT]
+    assert [s.block.first_dump for s in steps if s.block] == [
+        handmade.first_dump(START, i) for i in range(3)
+    ]
+
+
+@pytest.mark.parametrize("inverted", [False, True])
+def test_a_bit_is_1_where_its_prompts_sum_below_zero(inverted):
+    # three bits of the first preamble, the stream's first bit among them, stand on the
+    # limit: a 0 is received as 20 prompts that sum to nothing, a 1 as 20 that sum to -1.
+    # Received inverted, the 1s and the 0s change places
+    start = BIT_START + 7
+    frames = handmade.subframes(5044, 3)
+    bits = handmade.lnav_bits(frames) ^ int(inverted)
+    prompts = handmade.bit_prompts(bits, start)
+    for k in (0, 4, 5):
+        prompts[start + 20 * k : start + 20 * k + 20] = 0
+        prompts[start + 20 * k + 19] = -int(bits[k])
+    _, steps = run(prompts)
+    blocks = [s.block for s in steps if s.block is not None]
+    assert [b.first_dump for b in blocks] == [handmade.first_dump(start, i) for i in range(3)]
+    assert steps[-1].inverted == inverted
+
+
 @pytest.mark.parametrize("start", [BIT_START + 7, BIT_START + 1987, COMMIT + 8])
 def test_a_subframe_that_begins_inside_the_window_is_decoded(start):
     # the window's prompts are kept, so the bits begin at the first edge inside it
@@ -93,6 +168,9 @@ def test_the_tag_comes_with_the_second_header_when_the_first_block_decodes():
     tag = START + PAIR - 1
     assert at(steps, NAV_EV_TAG) == [tag]
     assert not steps[tag - 1].tagged and steps[tag].tagged and not steps[tag].inverted
+    # until then a step names no dump and no time
+    assert all((s.tag_dump, s.tag_ms) == (0, 0) for s in steps[:tag])
+    assert (steps[tag].tag_dump, steps[tag].tag_ms) == (START, 1000 * (5044 * 6 - 6))
     assert steps[tag].block.first_dump == START  # the first block, decoded with the pair
     assert at(steps, NAV_EV_BLOCK) == [
         tag,
@@ -133,6 +211,37 @@ def test_a_block_is_what_pyrx_decodes():
         )
         assert sf.fields == want.fields and sf.tow_s == want.tow_s and sf.prn == 9
         assert sf.tow_s == (b.tow_count * 6 - 6) % WEEK_S
+
+
+@pytest.mark.parametrize("bit", [298, 299])
+def test_a_block_chains_from_the_two_bits_received_before_it(bit):
+    # one of the last two bits of the third subframe is received wrong: that block fails,
+    # and so does the fourth, whose first word is checked against the two bits before it
+    # as they were received
+    frames = handmade.subframes(5044, 5)
+    bits = handmade.lnav_bits(frames)
+    bits[2 * 300 + bit] ^= 1
+    _, steps = run(handmade.bit_prompts(bits, START))
+    assert [s.block.first_dump for s in steps if s.block] == [
+        handmade.first_dump(START, i) for i in (0, 1, 4)
+    ]
+    assert at(steps, NAV_EV_TAG_DROPPED) == [] and steps[-1].tagged
+
+
+@pytest.mark.parametrize("before, chained", [((1,), (0, 0)), ((1, 0), (1, 0))])
+def test_the_first_block_chains_from_the_bits_the_stream_holds_before_it(before, chained):
+    # the frame begins at the second or the third bit of the stream. Two bits before it
+    # are the two its first word is checked against; one bit is not two, and zeros stand
+    # in their place whatever that bit is
+    start = BIT_START + 7 + 20 * len(before)
+    first = encode_subframe(1, 5044, handmade.FIELDS[1], *chained)
+    rest = handmade.lnav_bits(handmade.subframes(5045, 2, sf_id=2))
+    bits = np.concatenate([np.array(before, dtype=np.uint8), first, rest])
+    _, steps = run(handmade.bit_prompts(bits, BIT_START + 7))
+    blocks = [s.block for s in steps if s.block is not None]
+    assert [b.first_dump for b in blocks] == [handmade.first_dump(start, i) for i in range(3)]
+    assert (blocks[0].d29, blocks[0].d30) == chained
+    assert decode_subframe(blocks[0].bits, *chained).tow_s == 5044 * 6 - 6
 
 
 def test_the_time_goes_on_across_the_end_of_the_week():

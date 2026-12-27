@@ -93,6 +93,13 @@ def test_a_frame():
         frame(2, bytes(65536))
     with pytest.raises(ValueError, match="type"):
         frame(256, b"")
+    with pytest.raises(ValueError, match="type"):
+        frame(-1, b"")
+    # every byte is a type, and the longest payload is the largest count of 16 bits
+    assert frame(0, b"")[:4] == bytes([0xA5, 0, 0, 0]) and frame(255, b"")[1] == 255
+    longest = bytes(65535)
+    assert frame(3, longest)[2:4] == b"\xff\xff"
+    assert split(frame(3, longest)) == ([(0, 3, longest)], b"", [])
 
 
 def test_every_record_goes_through_unchanged(tmp_path):
@@ -138,16 +145,63 @@ def test_what_a_record_cannot_hold_is_refused():
     cell = EPOCH.cells[0]
     for bad in (
         EpochRecord(0, 0, 0, 0xFFFF, ()),
+        EpochRecord(0, 0, 0, -1, ()),
+        EpochRecord(0, 0, 2**32, 1, ()),
+        EpochRecord(0, 0, -1, 1, ()),
         EpochRecord(0, 0, 0, 1, (cell,) * 256),
         EpochRecord(0, 0, 0, 1, (Cell("G", 1, "L2C", 1.0, None, 0.0, 0.0, 0, 0, False),)),
         EpochRecord(0, 0, 0, 1, (Cell("G", 1, "L1CA", float("nan"), None, 0.0, 0.0, 0, 0, False),)),
     ):
         with pytest.raises(ValueError):
             obslog.pack([(REC_EPOCH, bad)])
+    for slot in (255, -2):
+        with pytest.raises(ValueError):
+            obslog.pack([(REC_EVENT, (1, slot))])
+    for bad in (
+        LogHeader(2**32, 1, 1, 100, 19),
+        LogHeader(1, 1, 1, 2**16, 19),
+        LogHeader(1, 1, 1, 100, 256),
+        LogHeader(1, 1, 1, 100, -1),
+    ):
+        with pytest.raises(ValueError):
+            obslog.pack([(REC_HEADER, bad)])
     with pytest.raises(ValueError):
-        obslog.pack([(REC_EVENT, (1, 255))])
+        obslog.pack([(REC_BLOCK, (256, made_block()))])
     with pytest.raises(ValueError):
         obslog.pack([(9, None)])
+
+
+def test_a_record_holds_the_ends_of_its_fields_ranges():
+    cell = EPOCH.cells[0]
+    least = LogHeader(0, 0, 0, 0, 0)
+    most = LogHeader(2**32 - 1, 2**32 - 1, 2**32 - 1, 2**16 - 1, 255)
+    first = EpochRecord(0, 0, 0, 0, ())
+    last = EpochRecord(2**64 - 1, 2**64 - 1, 2**32 - 1, 0xFFFE, (cell,) * 255)
+    for head in (least, most):
+        assert obslog.header(obslog.parse(obslog.pack([(REC_HEADER, head)]))[0]) == head
+    made = [
+        (REC_EPOCH, first),
+        (REC_EPOCH, last),
+        (REC_EVENT, (1, 0)),
+        (REC_EVENT, (1, 254)),
+        (REC_BLOCK, (0, made_block())),
+    ]
+    records, text, dropped = obslog.parse(obslog.pack(made))
+    assert (len(records), text, dropped) == (len(made), b"", [])
+    assert obslog.epochs(records) == [first, last]
+    assert int(records[1][1]["count"]) == 255 and int(records[1][1]["week"]) == 0xFFFE
+    assert obslog.events(records) == [(1, 0), (1, 254)]
+    assert [slot for slot, _ in obslog.blocks(records)] == [0]
+
+
+@pytest.mark.parametrize(("d29", "d30"), [(0, 0), (0, 1), (1, 0), (1, 1)])
+def test_a_block_keeps_the_two_bits_before_it(d29, d30):
+    bits = np.asarray(encode_subframe(3, 7, SF3, d29, d30), dtype=np.uint8)
+    block = Block(11, 600, 3, 7, d29, d30, bits)
+    records = obslog.parse(obslog.pack([(REC_BLOCK, (4, block))]))[0]
+    assert int(records[0][1]["before"]) == 2 * d29 + d30
+    ((slot, back),) = obslog.blocks(records)
+    assert slot == 4 and same_block(back, block)
 
 
 def test_text_lines_and_frames_come_apart():
@@ -222,6 +276,22 @@ def test_a_damaged_log_is_read_around():
     # nothing at all, and text alone
     assert split(b"") == ([], b"", [])
     assert split(b"only text\n") == ([], b"only text\n", [])
+
+
+def test_a_byte_of_a_frame_begins_no_other_frame():
+    # a frame whose last byte is a frame's first byte, and after it the rest of a sound
+    # frame that would begin on that byte: the byte is the first frame's alone, so what
+    # follows is a damaged frame up to the next whole one
+    payloads = (n.to_bytes(2, "little") for n in range(1 << 16))
+    first = next(f for f in (frame(REC_EVENT, p) for p in payloads) if f[-1] == obslog.SYNC)
+    over = frame(obslog.SYNC, b"xyz")
+    last = frame(REC_EVENT, b"\x01\x02")
+    assert obslog.SYNC not in over[2:]
+    data = first + over[1:] + last
+    assert split(data[len(first) - 1 :])[2] == [(0, "unknown type 165")]  # sound from that byte
+    frames, text, dropped = split(data)
+    assert frames == [(0, REC_EVENT, first[4:6]), (len(data) - len(last), REC_EVENT, b"\x01\x02")]
+    assert text == b"" and dropped == [(len(first), "damaged")]
 
 
 def test_another_format_version_is_refused(tmp_path):
