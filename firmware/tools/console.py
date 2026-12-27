@@ -11,10 +11,17 @@ import itertools
 import sys
 import time
 
+from fpgamodel import obslog
 from paths import console_port
 
 SESSION = ("SESSION", "N_CHANNELS", "N_SUMS", "N_INPUTS", "CODE_LEN_MAX", "BUILD_ID")
 REPORTS = ("ID      ", "VERSION ", "ID again", "PB_ADDR ", "LINK_STATUS", "LINK_STATUS2", "READ_FAILURES")
+
+
+def text_of(capture: bytes) -> str:
+    """The text of a console capture. The receiver's log shares the console with the
+    programs' lines, so its records are taken out before a byte is read as text."""
+    return obslog.split(capture)[1].decode(errors="replace")
 
 
 def whole_passes(lines):
@@ -60,4 +67,4 @@ if __name__ == "__main__":
         while time.time() < end:
             buf += s.read(4096)
     shown = int(sys.argv[2]) if len(sys.argv) > 2 else 0
-    sys.exit(0 if judge(buf.decode(errors="replace"), secs, shown) else 1)
+    sys.exit(0 if judge(text_of(buf), secs, shown) else 1)
