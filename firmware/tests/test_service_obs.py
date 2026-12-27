@@ -6,6 +6,7 @@ record, byte for byte."""
 import ctypes
 import sys
 from ctypes import c_uint32
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -18,7 +19,7 @@ import gen_session
 import record_sessions
 
 import check_service
-from fpgamodel import loop, obslog, regmap, session
+from fpgamodel import loop, obs, obslog, regmap, session
 from servicelib import Program
 
 RATES = (1, 2, 5, 10)
@@ -264,6 +265,16 @@ def test_a_strobe_that_finds_a_slot_short_of_its_dump_is_kept(program):
     assert _report(p).sets == 2
     p.dumps(601, 300, 0)
     assert (_report(p).sets, _report(p).dumps) == (2, 10 * 300)
+    # the first slot is waited for as the last one is
+    p.lib.obsx_strobe()
+    assert p.lib.obsx_work() == 1 and _report(p).sets == 3
+    p.dumps(901, 100, 0, slots=0x3FE)
+    p.lib.obsx_strobe()
+    assert p.lib.obsx_waiting() == 0 and p.lib.obsx_work() == 0
+    p.dumps(901, 99, 0, slots=1)
+    assert (_report(p).sets, _report(p).dumps) == (3, 10 * 400 - 1)
+    p.dumps(1000, 1, 0, slots=1)
+    assert (_report(p).sets, _report(p).dumps) == (4, 10 * 400)
 
 
 def test_a_slot_past_the_excerpt_s_is_left_alone(program):
@@ -271,7 +282,142 @@ def test_a_slot_past_the_excerpt_s_is_left_alone(program):
                 obs_tracks=("parked-L1CA-26", "parked-L5-26"))  # fmt: skip
     want = _reference(p)
     assert obslog.header(obslog.parse(want[0])[0]).slots == 2
+    # nor is a late commit of the first slot past the excerpt's
+    p.verdict(2, 0, False)
     p.dumps(1, 13100, 1)
     p.second()
     # the program's other eight slots' dumps are no part of the chain
     assert p.records == [*want[1:], want[0]] and 2 * 12900 < _report(p).dumps <= 2 * 13100
+    assert _report(p).late == 0
+
+
+def test_an_excerpt_of_l1_slots_alone_gives_its_own_log(program):
+    p = Program(program("short", obs_dumps=SHORT).directory.parent / "l1", obs=10, obs_dumps=SHORT,
+                obs_tracks=gen_session.TRACKS[:5])  # fmt: skip
+    want = _reference(p)
+    assert obslog.header(obslog.parse(want[0])[0]).slots == 5
+    p.dumps(1, 13100, 1)
+    p.second()
+    # no slot after the L1 ones: the last of them is the last whose blocks are looked for
+    assert p.records == [*want[1:], want[0]] and _kinds(want).count("B") == 5
+    assert _kinds(want).count("F") == _kinds(want).count("E") > 0
+
+
+def _epoch(frames: list[bytes], seq: int):
+    (epoch,) = (e for e in obslog.epochs(obslog.parse(b"".join(frames))[0]) if e.seq == seq)
+    return epoch
+
+
+def test_a_set_whose_dump_under_way_was_lost_is_formed_from_the_next_result(program):
+    p = program("short", obs_dumps=SHORT)
+    header, sets = gen_session.excerpt(
+        *session.read(record_sessions.session_file("parked-100ms")), 10, SHORT
+    )
+    plain = _reference(p)
+    count = _until_set(p, 1, 121)
+    # each slot's dumps so far, and a hundred more to each set after
+    had = [sets[120].slots[k].epoch for k in range(10)]
+    assert _report(p).dumps == sum(had)
+    assert [sets[121].slots[k].epoch for k in range(10)] == [n + 100 for n in had]
+    assert [sets[122].slots[k].epoch for k in range(10)] == [n + 200 for n in had]
+    # slot 2 loses its dump under way at the next set and the two after it
+    p.dumps(count, 99, 0)
+    p.dump(2, count + 99, lost=3)
+    p.dumps(count + 99, 1, 1, slots=0x3FF & ~4)
+    assert (_report(p).sets, _report(p).lost, _report(p).dumps) == (122, 3, sum(had) + 10 * 100)
+    # three dumps of its part of the excerpt were passed over: it has 96 to the next set
+    _until_set(p, count + 100, 123)
+    assert _report(p).dumps == sum(had) + 10 * 200 - 3
+    p.second()
+    assert _kinds(p.records) == _kinds(plain[1 : 1 + len(p.records)])
+    got, want = _epoch(p.records, sets[121].seq), _epoch(plain, sets[121].seq)
+    track = header.tracks[2][0]
+    mine = [c.prn == int(track[-2:]) and c.signal == "L1CA" for c in want.cells]
+    assert sum(mine) == 1 and len(got.cells) == len(want.cells)
+    for c, w, lossy in zip(got.cells, want.cells, mine, strict=True):
+        # the lost dump's observation says so, its pseudorange and its phase the latches'
+        assert c.lost == lossy and not w.lost
+        assert (c.pseudorange, c.phase) == (w.pseudorange, w.phase)
+        assert lossy or c == w
+
+
+def test_dumps_lost_past_the_excerpt_s_end_leave_its_last_dump(program):
+    p = program("short", obs_dumps=SHORT)
+    header, sets = gen_session.excerpt(
+        *session.read(record_sessions.session_file("parked-100ms")), 10, SHORT
+    )
+    streams = _streams(header)
+    count = _until_set(p, 1, len(sets) - 1)
+    # slot 3 has two dumps of its part left and loses five: one is passed over, and the
+    # last one, under way at the last set, tells of the five
+    p.dumps(count, 98, 0)
+    p.dump(3, count + 98, lost=5)
+    p.dumps(count + 98, 2, 1, slots=0x3FF & ~8)
+    lines = p.second()
+    name = header.tracks[3][0]
+    h, records = streams[name]
+    last = sets[-1].slots[3].epoch  # the record of that dump
+    r = records.copy()
+    r["events"][last] |= loop.EV_GAP
+    r["gap"][last] = 5
+    want = _model(p, streams | {name: (h, np.delete(r, last - 1))})
+    assert p.records == [*want[1:], want[0]]
+    (o,) = _lines(lines)["O"]
+    o = dict(zip(O, o, strict=True))
+    assert (o["sets"], o["restarts"], o["lost"]) == (len(sets), 1, 5)
+    assert o["dumps"] == sum(m.epoch for m in sets[-1].slots.values()) - 1
+
+
+MADE = (*gen_session.TRACKS[:9], "parked-E5A-07")
+
+
+def _made():
+    """A short excerpt with what no track of the session of record has: its header, its
+    latch sets and its streams. Slot 0 fades from dump 12400 to the end. Slot 3's first
+    dump is a whole one. Slot 4 is not in the first set. Slot 5 has its first sum from
+    dump 12450 on near the wrap, slot 7 loses its secondary code at dump 12500, slot 8's
+    window at dump 11999 has no lock, and slot 9's secondary code was found five dumps
+    past a multiple of its length."""
+    header, sets = gen_session.excerpt(
+        *session.read(record_sessions.session_file("parked-100ms")), 10, SHORT, MADE
+    )
+    streams = {name: (h, r.copy()) for name, (h, r) in _streams(header).items()}
+    assert all(h.skip_first for h, _ in streams.values())
+    dumps = [streams[name][1][1:] for name in MADE]  # each slot's records by dump
+    dumps[0]["fading"][12400:] = 1
+    near = 12450 + int(np.flatnonzero(dumps[5]["events"][12450:] & loop.EV_SUM)[0])
+    assert dumps[5]["phase_valid"][near] and abs(dumps[5]["phase_error"][near]) < obs.NEAR_WRAP
+    dumps[5]["phase_error"][near] = obs.NEAR_WRAP
+    dumps[7]["events"][12500] |= loop.EV_SYNC_DROPPED
+    assert dumps[8]["events"][11999] & loop.EV_WINDOW
+    assert dumps[8]["phase_lock"][11999] >= gen_session.PLI_LOCKED
+    dumps[8]["phase_lock"][11999] = 0.0
+    assert set(dumps[9]["sync_origin"][(dumps[9]["events"] & loop.EV_SYNC) != 0] % 100) == {5}
+    h, _ = streams[MADE[3]]
+    streams[MADE[3]] = (replace(h, skip_first=False), dumps[3])
+    sets = [
+        session.LatchSet(s.seq, s.sample, s.slots | {3: replace(s.slots[3], epoch=s.slots[3].epoch - 1)})
+        for s in sets
+    ]  # fmt: skip
+    sets[0] = session.LatchSet(sets[0].seq, sets[0].sample, {k: m for k, m in sets[0].slots.items() if k != 4})
+    return header, sets, streams
+
+
+def test_a_session_made_by_hand_gives_the_model_s_log(program):
+    header, sets, streams = _made()
+    text, _ = gen_session.header_text(header, sets, streams)
+    p = Program(program("short", obs_dumps=SHORT).directory.parent / "made", obs=10, obs_dumps=SHORT,
+                obs_tracks=MADE, obs_damage=lambda _: text)  # fmt: skip
+    log = session.log(header, session.run(header, sets, streams))
+    want = [obslog.frame(kind, payload) for _, kind, payload in obslog.split(log)[0]]
+    # the marks show in the log: it is not the one of the tracks as they were recorded
+    assert want != _reference(p) and _kinds(want) == _kinds(_reference(p))
+    # the slot that is not in the first set takes no dump before it
+    p.dumps(1, 150, 0)
+    assert (_report(p).sets, _report(p).dumps) == (0, 9 * 100)
+    p.lib.obsx_strobe()
+    assert p.lib.obsx_work() == 1
+    # two passes: the fade under way at the excerpt's end is over when it starts over
+    p.dumps(151, 2 * 13100, 1)
+    p.second()
+    assert p.records == [*want[1:], *want, want[0]]

@@ -300,6 +300,13 @@ def allowed(period: int, ratio: float = 2.0, margin=(12, 4, 50)) -> int:
 TARGET = FIRMWARE / "targets" / "nucleo-h723zg"
 SECOND = 1_000_000  # ticks of the host's clock in a second of the program
 SECONDS = 6  # of a run of the program on the host
+# the sanitizers' run builds the program under them as well: an index past the slots or
+# past an excerpt's array stops that run
+SANITIZE = (
+    ("-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all")
+    if os.environ.get("LINK_LIB")
+    else ()
+)
 
 
 class Program:
@@ -356,6 +363,7 @@ class Program:
                 sources += [TARGET / "service_obs.c", *(c for c in core if c not in sources)]
             subprocess.run(
                 ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-ffp-contract=off", "-fPIC", "-shared",
+                 *SANITIZE,
                  f"-DSERVICE_LOOPS={loops}", f"-DSERVICE_SECONDS={seconds}", f"-DSERVICE_OBS={int(bool(obs))}",
                  f"-I{TARGET}", f"-I{FIRMWARE / 'link'}", f"-I{FIRMWARE / 'core'}", f"-I{directory}",
                  "-o", str(library), *map(str, sources), "-lm"],
