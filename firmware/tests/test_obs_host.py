@@ -1,34 +1,41 @@
 """A running receiver's rules in the core, built for the host, against the model.
 
-The navigation data decode and the data set store are the model's (`fpgamodel.nav`,
-`fpgamodel.store`) in C. The model's own cases on prompts and blocks made by hand run here
-once more with the core beside the model: every dump, block and question goes to both,
-each answer of the core's must be the model's in every field, a double by its bits, and
-the case's own assertions are then made of what the core gave. The reference tracks'
-prompts likewise, as integers. Two builds are held to it, as the loops' are: the one that
-does not optimize and the one with -O2; a third, built under the sanitizers, runs this
-file once more (`test_sanitized.py`).
+The navigation data decode, the data set store and the observations are the model's
+(`fpgamodel.nav`, `fpgamodel.store`, `fpgamodel.obs`) in C. The model's own cases on
+prompts, blocks and results made by hand run here once more with the core beside the
+model: every dump, block, set and question goes to both, each answer of the core's must be
+the model's in every field, a double by its bits, and the case's own assertions are then
+made of what the core gave. The reference tracks' prompts likewise, as integers. Two
+builds are held to it, as the loops' are: the one that does not optimize and the one with
+-O2; a third, built under the sanitizers, runs this file once more (`test_sanitized.py`).
 """
 
 import ctypes
 import os
 from dataclasses import replace
-from math import inf, pi
+from fractions import Fraction
+from math import inf, nan, nextafter, pi
 from pathlib import Path
+from types import SimpleNamespace
 
 import baseline
 import handmade
 import numpy as np
 import pytest
 import test_nav
+import test_obs_latch
+import test_obs_rules
 import test_store
-from conftest import capture_file, skip_or_fail
+from conftest import capture_file, needs_record, skip_or_fail
 from pyrx import lnav
 from pyrx.gpstime import WEEK_S
 
+import corelib
 import obslib
 from fpgamodel import nav, store
-from fpgamodel.loop import GAP_LIMIT
+from fpgamodel import obs as rules
+from fpgamodel.channel import Measurement, nco_step
+from fpgamodel.loop import EV_COAST, EV_SUM, GAP_LIMIT
 from fpgamodel.nav import (
     NAV_EV_BLOCK,
     NAV_EV_PHASE,
@@ -44,6 +51,8 @@ BUILDS = (
 )
 NAV_BYTES = 8200  # sizeof(struct nav)
 STORE_BYTES = 20808  # sizeof(struct eph_store)
+RX_BYTES = 88712  # sizeof(struct obs_rx) with its 32 slots
+RULES, LATCHES = 54, 16  # the model's cases on the observations and on the latches
 FROZEN = "loops/frozen"
 PLAIN = ("events", "phase", "tagged", "inverted", "tag_dump", "tag_ms", "chain_end")
 BLOCK = ("prn", "first_dump", "sf_id", "tow_count", "d29", "d30")
@@ -147,17 +156,197 @@ class Store:
         return self.core.current
 
 
+def same_epoch(got, want) -> bool:
+    """Whether two epochs are one in every field, a double by its bits."""
+    if got is None or want is None:
+        return got is None and want is None
+    if (got.seq, got.sample, got.ms, got.week) != (want.seq, want.sample, want.ms, want.week):
+        return False
+    if len(got.cells) != len(want.cells):
+        return False
+    for a, b in zip(got.cells, want.cells, strict=True):
+        if (a.system, a.prn, a.signal, a.lli, a.causes, a.lost) != (
+            b.system, b.prn, b.signal, b.lli, b.causes, b.lost,
+        ):  # fmt: skip
+            return False
+        if (a.phase is None) != (b.phase is None):
+            return False
+        doubles = [(a.pseudorange, b.pseudorange), (a.doppler, b.doppler), (a.cn0, b.cn0)]
+        doubles += [] if a.phase is None else [(a.phase, b.phase)]
+        if any(float(x).hex() != float(y).hex() for x, y in doubles):
+            return False
+    return True
+
+
+def both(model_call, core_call, *refusals):
+    """What the model gives and what the core gives of the same call. Where the model
+    raises one of `refusals`, the core must refuse as well, and the model's exception is
+    the caller's."""
+    try:
+        want = model_call()
+    except refusals as refused:
+        with pytest.raises(type(refused)):
+            core_call()
+        raise
+    return core_call(), want
+
+
+class Receiver:
+    """The model's receiver and the core's, given the same results and the same sets: each
+    epoch and each event of the core's is the model's, and is the one the caller gets."""
+
+    obs: obslib.Obs
+    strobes = 0  # the sets every pair has taken
+
+    def __init__(self, fs_num, fs_den, interval_ms, slots, partners, store=None):
+        args = (fs_num, fs_den, interval_ms, slots, partners)
+        of_model, of_core = (None, None) if store is None else (store.model, store.core)
+        self.core, self.model = both(
+            lambda: rules.Receiver(*args, of_model),
+            lambda: obslib.Receiver(self.obs, *args, of_core),
+            ValueError,
+        )
+
+    def slot(self, slot, signal, prn, partner=None):
+        both(
+            lambda: self.model.slot(slot, signal, prn, partner),
+            lambda: self.core.slot(slot, signal, prn, partner),
+            ValueError,
+        )
+
+    def dump(self, slot, r, step=None):
+        self.model.dump(slot, r, step)
+        self.core.dump(slot, r, step)
+
+    def strobe(self, seq, sample, sampled):
+        got, want = both(
+            lambda: self.model.strobe(seq, sample, sampled),
+            lambda: self.core.strobe(seq, sample, sampled),
+            ValueError,
+        )
+        assert got[1] == want[1], (seq, got[1], want[1])
+        assert same_epoch(got[0], want[0]), (seq, got[0], want[0])
+        Receiver.strobes += 1
+        return got
+
+    def _same(self, name: str):
+        got, want = getattr(self.core, name), getattr(self.model, name)
+        assert got == want, (name, got, want)
+        return got
+
+    clock = property(lambda self: self._same("clock"))
+    clock_slot = property(lambda self: self._same("clock_slot"))
+    skipped = property(lambda self: self._same("skipped"))
+
+
+class Extender:
+    """The model's counter and the core's."""
+
+    obs: obslib.Obs
+
+    def __init__(self, bits: int):
+        self.model, self.core = rules.Extender(bits), obslib.Counter(self.obs, bits)
+
+    def take(self, word: int) -> int:
+        got, want = self.core.take(word), self.model.take(word)
+        assert got == want, (word, got, want)
+        return got
+
+
+class Clock:
+    """The model's clock and the core's."""
+
+    obs: obslib.Obs
+
+    def __init__(self, ms: int, sample: int, fs_num: int, fs_den: int):
+        self.model = rules.Clock(ms, sample, fs_num, fs_den)
+        self.core = obslib.Clock(self.obs, ms, sample, fs_num, fs_den)
+
+    @property
+    def p(self) -> int:
+        assert self.core.p == self.model.p
+        return self.core.p
+
+    def at(self, sample: int) -> tuple[int, int]:
+        got, want = self.core.at(sample), self.model.at(sample)
+        assert got == want, (sample, got, want)
+        return got
+
+    def ms_at(self, sample: int) -> Fraction:
+        whole, part = self.at(sample)
+        assert whole + Fraction(part, self.p) == self.model.ms_at(sample)
+        return whole + Fraction(part, self.p)
+
+
+class Turns:
+    """The model's count of a carrier's turns and the core's."""
+
+    obs: obslib.Obs
+    counted = 0  # the strobes every pair has counted over
+
+    def __init__(self, carr_step0: int, f_if_num: int, f_if_den: int):
+        self.core, self.model = both(
+            lambda: rules.Turns(carr_step0, f_if_num, f_if_den),
+            lambda: obslib.Turns(self.obs, carr_step0, f_if_num, f_if_den),
+            ValueError,
+        )
+
+    def word(self, n: int, carr_step: int) -> None:
+        both(
+            lambda: self.model.word(n, carr_step),
+            lambda: self.core.word(n, carr_step),
+            ValueError,
+        )
+
+    def at(self, n: int, f: float, carr_phase: int, sample: int) -> tuple[float, float]:
+        got, want = both(
+            lambda: self.model.at(n, f, carr_phase, sample),
+            lambda: self.core.at(n, f, carr_phase, sample),
+            ValueError,
+            KeyError,
+            ZeroDivisionError,
+        )
+        assert [x.hex() for x in got] == [x.hex() for x in want], (n, got, want)
+        Turns.counted += 1
+        return got
+
+
+def pseudorange(w_ms: int, part: int, p: int, code: int, units: int) -> float:
+    got = Receiver.obs.lib.obs_pseudorange(w_ms, part, p, code, units)
+    assert got.hex() == rules.pseudorange(w_ms, part, p, code, units).hex()
+    return got
+
+
+def code_units(signal: str) -> int:
+    got = Receiver.obs.lib.obs_code_units(corelib.SIGNALS[signal])
+    assert got == rules.code_units(signal)
+    return got
+
+
+PAIRS = (Decoder, Store, Receiver, Extender, Clock, Turns)
+
+
 @pytest.fixture(autouse=True, params=BUILDS)
 def obs(request, monkeypatch) -> obslib.Obs:
     """A build of the core, and the model's cases given the pairs above in place of the
-    model's classes."""
+    model's classes and functions."""
     if request.param not in _libraries:
         _libraries[request.param] = obslib.Obs(request.param)
     library = _libraries[request.param]
-    monkeypatch.setattr(Decoder, "obs", library, raising=False)
-    monkeypatch.setattr(Store, "obs", library, raising=False)
+    for pair in PAIRS:
+        monkeypatch.setattr(pair, "obs", library, raising=False)
     monkeypatch.setattr(test_nav, "Decoder", Decoder)
     monkeypatch.setattr(test_store, "Store", Store)
+    monkeypatch.setattr(test_obs_rules, "Receiver", Receiver)
+    monkeypatch.setattr(test_obs_rules, "Store", Store)
+    for name, pair in (
+        ("Extender", Extender),
+        ("Clock", Clock),
+        ("Turns", Turns),
+        ("pseudorange", pseudorange),
+        ("code_units", code_units),
+    ):
+        monkeypatch.setattr(test_obs_latch, name, pair)
     return library
 
 
@@ -174,7 +363,9 @@ def _by_hand(module, prefix: str) -> dict:
 
 # pytest collects them here as this module's own
 DECODE_CASES, STORE_CASES = _by_hand(test_nav, "the_decode"), _by_hand(test_store, "the_store")
-globals().update(DECODE_CASES | STORE_CASES)
+RULES_CASES = _by_hand(test_obs_rules, "the_rules")
+LATCH_CASES = _by_hand(test_obs_latch, "the_latches")
+globals().update(DECODE_CASES | STORE_CASES | RULES_CASES | LATCH_CASES)
 
 
 def test_the_model_s_cases_are_run():
@@ -186,6 +377,11 @@ def test_the_model_s_cases_are_run():
     DECODE_CASES["test_the_decode_a_block_is_what_pyrx_decodes"]()
     STORE_CASES["test_the_store_three_blocks_of_one_issue_make_a_set"]()
     assert Decoder.taken > dumps + 10_000 and Store.compared >= sets + 3
+    assert len(RULES_CASES) == RULES and len(LATCH_CASES) == LATCHES
+    strobes, counted = Receiver.strobes, Turns.counted
+    RULES_CASES["test_the_rules_sets_out_of_order"]()
+    LATCH_CASES["test_the_latches_two_strobes_in_one_period_and_many_periods_apart"]()
+    assert Receiver.strobes == strobes + 7 and Turns.counted == counted + 3
 
 
 # The structures
@@ -195,8 +391,11 @@ def test_the_sizes_of_the_structures(obs):
     sizes = obs.sizes()
     print(sizes)
     assert sizes["nav"] == NAV_BYTES and sizes["eph_store"] == STORE_BYTES
+    assert sizes["obs_rx"] == RX_BYTES and obs.slots == 32
     for name, mirror in obslib.MIRRORS.items():
         assert sizes[name] == ctypes.sizeof(mirror), name
+    assert sizes["obs_epoch"] == ctypes.sizeof(obs.Epoch)
+    assert sizes["obs_latch_set"] == ctypes.sizeof(obs.LatchSet)
 
 
 # The decode
@@ -601,3 +800,650 @@ def test_a_scaled_angle_is_rounded_once():
     for b in test_store.issue(149):
         st.block(b)
     assert st.current["G", 4].eph.m0.hex() == ds.eph.m0.hex()
+
+
+# The observations
+
+P = 24_000  # samples a millisecond
+UNITS = {name: rules.code_units(name) for name in corelib.SIGNALS}
+R = test_obs_rules  # the model's cases' constants and their rig, which here drives a pair
+
+
+def test_a_receiver_the_core_has_no_arithmetic_for(obs):
+    # a millisecond's parts times the units of a code period must fit 63 bits, and a
+    # millisecond must be a whole number of samples within 32,767 in lowest terms
+    assert UNITS["L5"] * 52_480 < 2**63 <= UNITS["L5"] * 52_481
+    for fs_num, fs_den, interval in (
+        (24_000_000, 1, 0),
+        (0, 1, 1000),
+        (24_000_000, 0, 1000),
+        (52_481_000, 1, 1000),
+        (16_367_600, 1, 1000),  # 81,838 parts in a millisecond
+        (1000, 32_768, 1000),
+    ):
+        with pytest.raises(ValueError):
+            obslib.Receiver(obs, fs_num, fs_den, interval, {}, {})
+    for fs_num, fs_den in ((52_480_000, 1), (38_400_000, 1), (16_368_000, 1), (1000, 32_767)):
+        obslib.Receiver(obs, fs_num, fs_den, 100, {}, {})
+
+
+def test_slots_the_core_refuses(obs):
+    rx = obslib.Receiver(obs, 24_000_000, 1, 1000, {0: ("L1CA", 4)}, {})
+    for slot in (-1, obs.slots):
+        with pytest.raises(ValueError):
+            rx.slot(slot, "L1CA", 5)
+    rx.slot(1, "L1CA", 255)
+    with pytest.raises(ValueError):
+        rx.slot(2, "L1CA", 256)  # a cell holds a PRN in eight bits
+    for ratio in ((1, 0), (4, 4), (5, 4), (1, 2**31 + 1)):  # an IF that is no ratio below one
+        rx.starts[2] = (0, *ratio, False)
+        with pytest.raises(ValueError):
+            rx.slot(2, "L1CA", 7)
+    rx.starts[2] = (0, 2**31 - 1, 2**31, True)
+    rx.slot(2, "L1CA", 7)  # a slot that was refused is free still
+    rx.slot(obs.slots - 1, "L5", 4, 0)
+    with pytest.raises(ValueError):
+        rx.slot(3, "E5A", 4, 0)  # only a GPS L5 slot takes its time from an L1 slot
+
+
+def test_a_result_that_is_not_after_the_last_is_not_taken(obs):
+    # the model refuses it; the core, which has no one to tell, leaves its state as it is.
+    # A skipped first dump's result, numbered 0, is no dump's
+    results, steps = R.l1()
+    pair = [obslib.Receiver(obs, 24_000_000, 1, 1, {0: ("L1CA", 4)}, {}) for _ in range(2)]
+    stale = replace(results[11_000], events=R.EV_WINDOW, phase_lock=0.0, ended=1, fading=True)
+    for d in range(12_600):
+        for rx in pair:
+            rx.dump(0, results[d], steps[d])
+        if d % 1000 == 500:
+            for back in (0, 1, d):
+                pair[1].dump(0, replace(stale, epoch=d + 1 - back), steps[d])
+            pair[1].dump(0, replace(stale, epoch=0), None)
+            assert pair[0].state.raw == pair[1].state.raw
+    epochs = [rx.strobe(1, 12_599 * P, {0: rules.Sampled(12_599, 0, 1.5)}) for rx in pair]
+    assert same_epoch(epochs[0][0], epochs[1][0]) and epochs[0][0].cells[0].phase is not None
+
+
+def test_a_window_on_the_limit_of_lock(obs):
+    for value, locked in ((rules.PLI_LOCKED, True), (nextafter(rules.PLI_LOCKED, 0.0), False)):
+        results = handmade.results(R.N)
+        results[12_999] = replace(results[12_999], phase_lock=value)
+        rig = R.Rig({0: ("L1CA", 4)})
+        rig.load(0, results, R.l1()[1])
+        assert R.cell(R.at_dump(rig, 12_999)).phase is not None
+        assert (R.cell(R.at_dump(rig, 13_000)).phase is not None) == locked
+
+
+def test_two_sets_of_three_that_agree_name_no_time(obs):
+    # four tags 10 ms apart: the first three agree and so do the last three
+    def tagged(*offsets):
+        slots = {slot: ("L1CA", prn) for slot, prn in enumerate((4, 9, 16, 27))}
+        rig = R.Rig(slots)
+        for slot, off in enumerate(offsets):
+            tag = (R.TAG_AT, R.TAG_DUMP, R.TAG_MS + off)
+            steps = handmade.nav_steps(R.N, [tag], R.BLOCKS, prn=slots[slot][1])
+            rig.load(slot, handmade.results(R.N), steps)
+        return rig
+
+    rig = tagged(0, 10, 20, 30)
+    assert R.at_dump(rig, 12_500) is None and rig.rx.clock is None and rig.events == []
+    rig = tagged(0, 10, 20, 46)
+    assert [c.prn for c in R.at_dump(rig, 12_500).cells] == [4, 9, 16]
+    assert rig.events == [(rules.EVT_TAG_DROPPED, 3), (rules.EVT_CLOCK_SET, -1)]
+    assert rig.rx.clock_slot == 2
+
+
+def test_two_tags_on_the_limit_of_agreement(obs):
+    def two(off: int):
+        rig = R.Rig({0: ("L1CA", 4), 1: ("L1CA", 9)})
+        for slot, (prn, ms) in enumerate(((4, R.TAG_MS), (9, R.TAG_MS + off))):
+            steps = handmade.nav_steps(R.N, [(R.TAG_AT, R.TAG_DUMP, ms)], R.BLOCKS, prn=prn)
+            rig.load(slot, handmade.results(R.N), steps)
+        return R.at_dump(rig, 12_500), rig
+
+    epoch, rig = two(rules.AGREE_MS)
+    assert [c.prn for c in epoch.cells] == [4, 9] and rig.rx.clock_slot == 1
+    epoch, rig = two(rules.AGREE_MS + 1)
+    assert epoch is None and rig.rx.clock is None and rig.events == []
+
+
+def test_times_on_both_sides_of_the_week_s_end_agree(obs):
+    # at the strobe one slot's period was sent 3 ms before the week's end, the other's
+    # 4 ms after it
+    rig = R.Rig({0: ("L1CA", 4), 1: ("L1CA", 9)})
+    for slot, (prn, ms) in enumerate(((4, -3), (9, 4))):
+        tag = (R.TAG_AT, R.TAG_DUMP, (ms - (12_500 - R.TAG_DUMP)) % rules.WEEK_MS)
+        rig.load(slot, handmade.results(R.N), handmade.nav_steps(R.N, [tag], R.BLOCKS, prn=prn))
+    epoch = R.at_dump(rig, 12_500)
+    assert epoch.ms == 4 + rules.TRAVEL_MS and rig.rx.clock_slot == 1
+    assert [c.pseudorange for c in epoch.cells] == [
+        (rules.TRAVEL_MS + 7) * rules.M_PER_MS,
+        rules.TRAVEL_MS * rules.M_PER_MS,
+    ]
+
+
+def test_a_satellite_s_signals_are_in_the_signals_order(obs):
+    # whichever slot holds which: the pilot's slot is below its L1 slot here
+    rig = R.Rig({0: ("L5", 4), 1: ("L1CA", 4)}, {0: 1})
+    rig.load(1, *R.l1())
+    rig.load(0, handmade.results(R.N, "L5", syncs=[(1_500, 1_480, 1)]), None)
+    assert [c.signal for c in R.at_dump(rig, 12_500).cells] == ["L1CA", "L5"]
+
+
+def test_a_new_sync_has_to_stand_again(obs):
+    rig = R.with_pilot("L5", syncs=[(1_500, 1_480, 1), (12_400, 12_380, 1)])
+    assert R.cell(R.at_dump(rig, 12_390), "L5").causes == rules.CAUSE_FIRST
+    # the tenth sum of the new sync completes at dump 12,599
+    for k in (12_500, 12_599):
+        assert [c.signal for c in R.at_dump(rig, k).cells] == ["L1CA"]
+    assert R.cell(R.at_dump(rig, 12_600), "L5").causes == rules.CAUSE_NAMED
+
+
+def test_a_coasted_sum_is_not_counted_near_the_wrap(obs):
+    results = handmade.results(R.N, "L5", syncs=[(1_500, 1_480, 1)])
+    coasted = results[12_539]
+    assert coasted.events & EV_SUM
+    results[12_539] = replace(
+        coasted, events=coasted.events | EV_COAST, phase_valid=True, phase_error=0.45
+    )
+    rig = R.Rig({0: ("L1CA", 4), 1: ("L5", 4)}, {1: 0})
+    rig.load(0, *R.l1())
+    rig.load(1, results, None)
+    assert R.cell(R.at_dump(rig, 12_500), "L5").causes == rules.CAUSE_FIRST
+    assert R.cell(R.at_dump(rig, 12_560), "L5").causes == rules.CAUSE_COAST
+
+
+def test_a_code_phase_of_a_whole_period_is_refused(obs):
+    # the core's own refusal: the model's receiver takes what its driver computed
+    units = rules.code_units("L1CA")
+    rx = obslib.Receiver(obs, 24_000_000, 1, 1, {0: ("L1CA", 4)}, {})
+    for r in handmade.results(40).values():
+        rx.dump(0, r, None)
+    with pytest.raises(ValueError):
+        rx.strobe(0, 30 * P, {0: rules.Sampled(30, units, 0.0, 0.0)})
+    assert rx.strobe(0, 30 * P, {0: rules.Sampled(30, units - 1, 0.0, 0.0)}) == (None, [])
+
+
+def signed(word: int) -> int:
+    return word - 2**32 if word >= 2**31 else word
+
+
+class Channels:
+    """Hand-made channels behind a receiver that is fed latch sets. A slot's code periods
+    are a millisecond of 24,000 samples each from its sample `start` on, the first of
+    them a partial dump without a result where the loop skips one; its carrier NCO runs
+    on the words of its results, the word of dump j's result from the period of dump
+    j + 2 on. A set's latches are what such channels hold at the strobe's sample."""
+
+    def __init__(self, slots: dict, partners: dict | None = None):
+        self.slots, self.partners, self.tracks = slots, partners or {}, {}
+
+    def load(self, slot, results, steps=None, *, start=0, doppler=1500.0, f_if=(1, 4), skip=False):
+        center = 24e6 * f_if[0] / f_if[1] + doppler
+        carr0 = nco_step(center, 24e6)
+        results = {
+            d: replace(r, carr_step=nco_step(center + 0.4 * (d % 97), 24e6))
+            for d, r in results.items()
+        }
+        words, word = [], carr0  # by period, from the first; a channel runs on past its track
+        for k in range(R.N + 40):
+            if k - skip - 2 in results:
+                word = results[k - skip - 2].carr_step
+            words.append(signed(word))
+        phase = [0]
+        for w in words:
+            phase.append(phase[-1] + w * P)
+        self.tracks[slot] = SimpleNamespace(
+            results=results, steps=steps or {}, start=start, carr0=carr0, f_if=f_if,
+            skip=int(skip), words=words, phase=phase, signal=self.slots[slot][0],
+        )  # fmt: skip
+
+    def starts(self) -> dict:
+        return {s: (t.carr0, *t.f_if, bool(t.skip)) for s, t in self.tracks.items()}
+
+    def under_way(self, slot: int, s: int) -> int:
+        t = self.tracks[slot]
+        return (s - t.start) // P - t.skip
+
+    def serves(self, slot: int, n: int) -> int:
+        """The dump whose result serves dump `n`: its own, or after lost dumps the next."""
+        results = self.tracks[slot].results
+        while n not in results and n < max(results):
+            n += 1
+        return n
+
+    def latches(self, s: int, leave=()) -> dict[int, Measurement]:
+        out = {}
+        for slot, t in self.tracks.items():
+            if slot in leave or s < t.start:
+                continue
+            k, into = divmod(s - t.start, P)
+            code, rest = divmod(into * UNITS[t.signal], P)
+            assert rest == 0, "a code phase that is no whole number of units"
+            out[slot] = Measurement(
+                carr_phase=(t.phase[k] + t.words[k] * into) % 2**32,
+                code_frac=code % 2**32,
+                chip_q=code >> 32,
+                epoch=k % 2**32,
+                sample=0,
+            )
+        return out
+
+
+def records(epoch, events) -> list:
+    """An epoch and its set's events as the core's queue gives them."""
+    out = [(obslib.OBS_EVENT, event) for event in events]
+    return out + ([(obslib.OBS_EPOCH, epoch)] if epoch is not None else [])
+
+
+def same_records(got: list, want: list) -> bool:
+    return len(got) == len(want) and all(
+        a[0] == b[0] and (same_epoch(a[1], b[1]) if a[0] == obslib.OBS_EPOCH else a[1] == b[1])
+        for a, b in zip(got, want, strict=True)
+    )
+
+
+class ByTheModel:
+    """The model's receiver fed from latch sets as the model's session feeds one: before
+    a set every slot it holds is given its results up to the dump under way and `more`
+    after it, then each slot's code time and count of turns, then the strobe. Where the
+    dump under way was lost, the results go on to the one that tells so; a slot whose
+    track has ended is counted no further."""
+
+    def __init__(self, ch: Channels, interval: int = 1, store=None):
+        self.ch = ch
+        self.rx = rules.Receiver(24_000_000, 1, interval, ch.slots, ch.partners, store)
+        self.turns = {s: rules.Turns(t.carr0, *t.f_if) for s, t in ch.tracks.items()}
+        self.count = {s: rules.Extender(32) for s in ch.tracks}
+        self.samples = rules.Extender(48)
+        self.fed = dict.fromkeys(ch.tracks, 0)
+
+    def feed(self, slot: int, through: int) -> None:
+        t = self.ch.tracks[slot]
+        for d in range(self.fed[slot], through + 1):
+            if d in t.results:
+                self.rx.dump(slot, t.results[d], t.steps.get(d))
+                self.turns[slot].word(d, t.results[d].carr_step)
+        self.fed[slot] = max(self.fed[slot], through + 1)
+
+    def set(self, seq: int, sample: int, latches: dict, more: int = 0) -> list:
+        at, sampled = self.samples.take(sample), {}
+        for slot in sorted(latches):
+            t, m = self.ch.tracks[slot], latches[slot]
+            n = self.count[slot].take(m.epoch) - t.skip
+            if n < 0:
+                continue
+            self.feed(slot, max(n + more, self.ch.serves(slot, n)))
+            _, code = rules.code_time(t.signal, m)
+            ended = self.rx.slots[slot].rules.ended
+            adr, residual = 0.0, 0.0
+            if ended is None or n <= ended:
+                adr, residual = self.turns[slot].at(n, code / UNITS[t.signal], m.carr_phase, at)
+            sampled[slot] = rules.Sampled(n, code, adr, residual)
+        return records(*self.rx.strobe(seq, sample, sampled))
+
+
+class ByTheCore:
+    """The core's receiver behind the same channels: results and latch sets are given as
+    the case orders them."""
+
+    def __init__(self, obs, ch: Channels, interval: int = 1, store=None):
+        self.ch = ch
+        self.rx = obslib.Receiver(
+            obs, 24_000_000, 1, interval, ch.slots, ch.partners, store, starts=ch.starts()
+        )
+        self.fed = dict.fromkeys(ch.tracks, 0)
+
+    def feed(self, slot: int, through: int) -> None:
+        t = self.ch.tracks[slot]
+        for d in range(self.fed[slot], through + 1):
+            if d in t.results:
+                self.rx.dump(slot, t.results[d], t.steps.get(d))
+        self.fed[slot] = max(self.fed[slot], through + 1)
+
+    def served(self, s: int, more: int = 0, only=None) -> None:
+        """Every slot (or those of `only`) has the results up to the one that serves the
+        dump under way at the sample `s`, and up to `more` dumps after that dump."""
+        for slot, t in self.ch.tracks.items():
+            if s >= t.start and (only is None or slot in only):
+                n = self.ch.under_way(slot, s)
+                self.feed(slot, max(n + more, self.ch.serves(slot, n)))
+
+
+def four_channels(**marks) -> Channels:
+    """Two L1 slots, the first one's L5 pilot and an E5a pilot, with lost dumps, a late
+    commit and a window that closes unlocked among their results."""
+    ch = Channels({0: ("L1CA", 4), 1: ("L1CA", 9), 2: ("L5", 4), 3: ("E5A", 13)}, {2: 0})
+    sync = [(1_500, 1_480, 1)]
+    ch.load(0, *R.l1(late={12_450}, **marks.get("first", {})), doppler=2100.0)
+    ch.load(1, *R.l1(9, gaps={12_430: 3}, unlocked={11_999}), start=3_750, doppler=-900.0)
+    ch.load(2, handmade.results(R.N, "L5", syncs=sync), f_if=(0, 1), doppler=-1570.0, skip=True)
+    ch.load(3, handmade.results(R.N, "E5A", syncs=sync), start=9_000, f_if=(0, 1), doppler=820.0)
+    return ch
+
+
+STROBES = [k * P + 3_000 + (6_000 if k % 5 == 4 else 0) for k in range(12_380, 12_640)]
+
+
+def test_the_order_of_arrival_does_not_matter(obs):
+    # a set that comes before the results of its dumps, between them, and when the
+    # results of 1, 8 and 16 dumps from the one under way on have come gives the same
+    # records each time; with a 17th there, it is too late
+    def by_model(more: int) -> list:
+        ref = ByTheModel(four_channels())
+        return [ref.set(i, s, ref.ch.latches(s), more) for i, s in enumerate(STROBES)]
+
+    want = by_model(0)
+    epochs = [r for r in want if r and r[-1][0] == obslib.OBS_EPOCH]
+    assert len(epochs) > 150 and max(len(r[-1][1].cells) for r in epochs) == 4
+    assert any(c.causes == 0 and c.phase is not None for r in epochs for c in r[-1][1].cells)
+    for after in (1, 8, 16):
+        assert all(map(same_records, by_model(after - 1), want)), after
+        core = ByTheCore(obs, four_channels())
+        for i, s in enumerate(STROBES):
+            core.served(s, after - 1)
+            core.rx.set(i, s, core.ch.latches(s))
+            assert same_records(core.rx.ready(), want[i]), (after, i)
+    late = by_model(16)
+    assert late[40:] == [[(obslib.OBS_EVENT, (rules.EVT_SET_LATE, -1))]] * (len(STROBES) - 40)
+    core = ByTheCore(obs, four_channels())
+    for i, s in enumerate(STROBES):
+        core.served(s, 16)
+        core.rx.set(i, s, core.ch.latches(s))
+        assert same_records(core.rx.ready(), late[i]), i
+    for only in ((), (0, 2)):  # no slot, then two of the four, served before the set comes
+        core, waited = ByTheCore(obs, four_channels()), 0
+        for i, s in enumerate(STROBES):
+            new = any(core.ch.under_way(slot, s) >= core.fed[slot] for slot in (1, 3))
+            core.served(s, only=only)
+            core.rx.set(i, s, core.ch.latches(s))
+            if new:
+                assert core.rx.ready() == []
+                waited += 1
+            core.served(s)
+            assert same_records(core.rx.ready(), want[i]), (only, i)
+        assert waited > 200
+
+
+def test_the_queue_holds_four_sets(obs):
+    ref, core = ByTheModel(four_channels()), ByTheCore(obs, four_channels())
+    assert obs.queue == 4
+    waiting = STROBES[:4]
+    for i, s in enumerate(waiting):
+        core.rx.set(i, s, core.ch.latches(s))
+    assert core.rx.ready() == []
+    with pytest.raises(ValueError):
+        core.rx.set(4, STROBES[4], core.ch.latches(STROBES[4]))  # a fifth: not taken
+    core.served(waiting[-1])
+    got = core.rx.ready()
+    want = [r for i, s in enumerate(waiting) for r in ref.set(i, s, ref.ch.latches(s))]
+    assert same_records(got, want) and len(want) >= 4
+    # the set that was not taken left nothing: the next one finds one skipped
+    core.served(STROBES[5])
+    core.rx.set(5, STROBES[5], core.ch.latches(STROBES[5]))
+    want = ref.set(5, STROBES[5], ref.ch.latches(STROBES[5]))
+    assert want[0] == (obslib.OBS_EVENT, (rules.EVT_SET_SKIPPED, -1))
+    assert same_records(core.rx.ready(), want) and core.rx.skipped == 1
+
+
+def test_a_latch_set_that_cannot_be_and_slots_it_leaves_out(obs):
+    ref, core = ByTheModel(four_channels()), ByTheCore(obs, four_channels())
+
+    def step(i, s, change=None, **kw):
+        core.served(s)
+        latches = core.ch.latches(s)
+        core.rx.set(i, s, change(latches) if change else latches)
+        assert same_records(core.rx.ready(), ref.set(i, s, ref.ch.latches(s, **kw))), i
+
+    for i, s in enumerate(STROBES[:40]):
+        step(i, s)
+    # a quarter chip past the code's end: the set is not taken, and leaves nothing
+    s = STROBES[40]
+    for slot, chips in ((1, 4 * 1023), (2, 4 * 10230), (3, 2**32 - 1)):
+        spoiled = core.ch.latches(s)
+        spoiled[slot] = replace(spoiled[slot], chip_q=chips)
+        with pytest.raises(ValueError):
+            core.rx.set(40, s, spoiled)
+    step(40, s)
+    # a slot that was never started is left out of a set; so is one the set does not hold
+    step(41, STROBES[41], lambda held: held | {7: held[1], obs.slots - 1: held[0]})
+    step(42, STROBES[42], lambda held: {k: v for k, v in held.items() if k != 1}, leave={1})
+    step(43, STROBES[43])
+
+
+def test_a_count_of_dumps_before_the_first_whole_dump(obs):
+    # the pilot's loop skips a partial first dump: a set in it holds no dump of the slot
+    ref, core = ByTheModel(four_channels()), ByTheCore(obs, four_channels())
+    for i, s in enumerate((500, 12_000, 25_000, 30_000)):
+        latches = core.ch.latches(s)
+        assert latches[2].epoch == s // P and core.ch.under_way(2, s) == s // P - 1
+        core.served(s)
+        core.rx.set(i, s, latches)
+        assert same_records(core.rx.ready(), ref.set(i, s, ref.ch.latches(s)))
+    assert ref.turns[2].before[0] == 0 and ref.turns[0].before[0] == 1
+    # a set in a slot's first whole dump holds it: the turns are counted from there
+    ref, core = ByTheModel(four_channels()), ByTheCore(obs, four_channels())
+    phases = 0
+    for i, s in enumerate((500, *STROBES[:30])):
+        assert i > 0 or core.ch.under_way(0, s) == 0
+        core.served(s)
+        core.rx.set(i, s, core.ch.latches(s))
+        want = ref.set(i, s, ref.ch.latches(s))
+        assert same_records(core.rx.ready(), want)
+        phases += sum(
+            c.phase is not None for kind, e in want if kind == obslib.OBS_EPOCH for c in e.cells
+        )
+    assert phases > 50
+
+
+def test_a_track_that_ended_is_not_waited_for(obs):
+    ch = four_channels(first={"ended": 12_500})  # a loop that has ended gives no more results
+    assert max(ch.tracks[0].results) == 12_500
+    ref, core = ByTheModel(ch), ByTheCore(obs, ch)
+    seen = []
+    for i, s in enumerate(STROBES):
+        core.served(s)
+        core.rx.set(i, s, ch.latches(s))
+        got = core.rx.ready()
+        assert same_records(got, ref.set(i, s, ch.latches(s))), i
+        seen += got
+    events = [r[1] for r in seen if r[0] == obslib.OBS_EVENT]
+    assert (rules.EVT_TRACK_END, 0) in events
+    last = [r[1] for r in seen if r[0] == obslib.OBS_EPOCH][-1]
+    # its L5 pilot goes on with the time it has
+    assert [(c.signal, c.prn) for c in last.cells] == [("E5A", 13), ("L5", 4), ("L1CA", 9)]
+
+
+def test_a_set_whose_turns_are_no_longer_kept_is_late(obs):
+    # after lost dumps sixteen results reach further back than the periods a count of
+    # turns keeps: the state of the set's dump is there, its carrier words are not
+    core, epochs = ByTheCore(obs, four_channels()), 0
+    for i, s in enumerate(STROBES[:40]):
+        core.served(s)
+        core.rx.set(i, s, core.ch.latches(s))
+        epochs += sum(kind == obslib.OBS_EPOCH for kind, _ in core.rx.ready())
+    assert epochs > 30
+    core.feed(1, 12_444)  # the results of 12,426 and, after three lost dumps, 12,430 to 12,444
+    s = 12_426 * P + 3_750 + 1_000
+    assert core.ch.under_way(1, s) == 12_426 and s > STROBES[39]
+    core.rx.set(40, s, core.ch.latches(s, leave={0, 2, 3}))
+    assert core.rx.ready() == [(obslib.OBS_EVENT, (rules.EVT_SET_LATE, -1))]
+    s = 12_446 * P + 3_000
+    core.served(s)
+    core.rx.set(41, s, core.ch.latches(s))
+    (found,) = core.rx.ready()
+    assert found[0] == obslib.OBS_EPOCH and len(found[1].cells) == 4
+
+
+def drawn_run(seed: int, store) -> tuple:
+    """A rig of the model's cases with slots, marks and strobes drawn at random."""
+    rng = np.random.default_rng(seed)
+    n = R.N
+
+    def some(count, low=11_000, high=14_200):
+        return {int(x) for x in rng.integers(low, high, count)}
+
+    slots = {
+        0: ("L1CA", 4), 1: ("L1CA", 9), 2: ("L1CA", 16), 3: ("L1CA", 27), 4: ("L1CA", 30),
+        5: ("L5", 4), 6: ("L5", 9), 7: ("E5A", 13), 8: ("E5A", 2), 9: ("L5", 30),
+    }  # fmt: skip
+    rig = R.Rig(slots, {5: 0, 6: 1}, interval=1 if seed < 4 else 20, store=store)
+    rig.lost = set()  # (slot, dump) of every lost dump
+    for slot in range(5):
+        # three tags that agree and two that may not, a track that ends, fades and windows
+        off = [0, 1, -1] if slot < 3 else [0, 0, 1, 6_000, -6_000, 40]
+        tag_ms = R.TAG_MS + int(rng.choice(off))
+        held = set()
+        for start in some(3):
+            held |= set(range(start, start + int(rng.integers(20, 120))))
+        steps = handmade.nav_steps(
+            n, [(R.TAG_AT, R.TAG_DUMP, tag_ms)], {d: bool(rng.integers(2)) for d in R.BLOCKS},
+            drops=some(1, 12_900, 30_000) if rng.random() < 0.3 else (),
+            prn=slots[slot][1], fails={d for d in range(12_600, n, 600) if rng.random() < 0.2},
+        )  # fmt: skip
+        results = handmade.results(
+            n, held=held, unlocked={d for d in range(999, n, 1000) if rng.random() < 0.15},
+            late=some(4), gaps={d: int(rng.integers(1, 12)) for d in some(3)},
+            ended=int(rng.integers(12_600, 14_000)) if rng.random() < 0.2 else None,
+        )  # fmt: skip
+        rig.lost |= {(slot, d) for d in range(n) if d not in results}
+        rig.load(slot, results, steps, start=125 * int(rng.integers(0, 190)))
+    for slot in range(5, 10):
+        signal = slots[slot][0]
+        origin = int(rng.integers(1_000, 1_400))
+        syncs = [(origin + 20, origin, int(rng.choice([1, -1])))]
+        dropped = some(1, 12_500, 13_500) if rng.random() < 0.4 else set()
+        syncs += [(d + 400, d + 380 + int(rng.integers(20)), 1) for d in dropped]
+        sums = [d for d in range(origin + 19, n, 20) if 11_000 < d < 14_200]
+        results = handmade.results(
+            n, signal, syncs=syncs, dropped=dropped,
+            coast={d for d in sums if rng.random() < 0.05},
+            errors={d: float(rng.choice([0.34, 0.35, -0.36, 0.5])) for d in sums if rng.random() < 0.05},
+            unlocked={d for d in range(999, n, 1000) if rng.random() < 0.1},
+            late=some(2), gaps={d: int(rng.integers(1, 12)) for d in some(2)},
+        )  # fmt: skip
+        rig.lost |= {(slot, d) for d in range(n) if d not in results}
+        start = rig.start.get(slot - 5, 0) if signal == "L5" and rng.random() < 0.8 else 0
+        rig.load(slot, results, None, start=start + 125 * int(rng.choice([0, 0, 1, 96])))
+    return rig, rng
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_runs_drawn_at_random_through_model_and_core(seed):
+    # every set goes through a pair: the core's epoch and events are the model's each time
+    paired = Store()
+    for prn, week in ((4, 2190), (9, 2190), (16, 2190), (27, 2634 if seed % 2 else 2190)):
+        paired.load(R.data_set(prn, week, R.TAG_MS // 1000))
+    rig, rng = drawn_run(seed, paired if seed % 3 else None)
+    before, cells, causes, events = Receiver.strobes, 0, 0, set()
+    # a strobe a millisecond, some left out, and some more between them
+    at = [k * P + j for k in range(12_300, 14_150) for j in (0, 125 * int(rng.integers(1, 192)))]
+    for s in (s for s in at if rng.random() < (0.9 if s % P == 0 else 0.1 * (s > 12_320 * P))):
+        kw = {"more": int(rng.integers(0, rules.HISTORY + 2)) if rng.random() < 0.1 else 0}
+        # a lost dump under way is served by the result that tells of it
+        while any((slot, rig.under_way(slot, s) + kw["more"]) in rig.lost for slot in rig.slots):
+            kw["more"] += 1
+        if rng.random() < 0.03:
+            kw["seq"] = rig.seq + int(rng.integers(0, 4))
+        if rng.random() < 0.05:
+            kw["leave"] = {int(rng.integers(0, 10))}
+        if rng.random() < 0.05:
+            kw["residual"] = {int(rng.integers(0, 10)): float(rng.choice([0.25, 0.26, -0.3]))}
+        epoch = rig.strobe(s, **kw)
+        if epoch is not None:
+            cells += len(epoch.cells)
+            for c in epoch.cells:
+                causes |= c.causes
+    events = {code for code, _ in rig.events}
+    print(f"seed {seed}: {cells} cells, causes {causes:#x}, events {sorted(events)}")
+    assert Receiver.strobes - before > 1500 and cells > (2000 if seed < 4 else 100)
+    assert causes & rules.CAUSE_TURNS and causes & rules.CAUSE_FIRST
+    assert rules.EVT_CLOCK_SET in events and rig.rx.skipped > 20
+
+
+# The count of turns
+
+
+def test_two_strobes_no_time_apart_are_no_count(obs):
+    # the model divides by nothing; the core gives no count and keeps what it had
+    a, b = Turns(1000, 1, 4), Turns(1000, 1, 4)
+    for t in (a, b):
+        for d in range(8):
+            t.word(d, 1000 + d)
+        t.at(4, 0.25, 77, 100_000)
+    with pytest.raises(ZeroDivisionError):
+        a.at(4, 0.25, 99, 100_040)
+    assert a.core.state.raw == b.core.state.raw
+    # nor of a place in the period that is no number
+    for f in (nan, inf, -inf):
+        with pytest.raises(ZeroDivisionError):
+            a.core.at(5, f, 99, 130_000)
+    assert a.core.state.raw == b.core.state.raw
+    # the model of `a` has taken none of them either, and `b` never saw them
+    assert a.at(6, 0.5, 5, 148_500) == b.core.at(6, 0.5, 5, 148_500)
+
+
+def test_the_words_run_on_through_many_lost_dumps_at_once(obs):
+    # the core does not walk through periods it would not keep: the same count as the
+    # model's, which does
+    a = Turns(nco_step(6e6 + 900.0, 24e6), 1, 4)
+    a.word(0, nco_step(6e6 + 910.0, 24e6))
+    a.at(1, 0.5, 123, 36_000)
+    for n in (20, 21, 5_000, 5_019, 5_038, 5_058, 90_000):
+        a.word(n, nco_step(6e6 + 900.0 + n / 100, 24e6))
+        phase = (n * 7919) % 2**32
+        with pytest.raises(KeyError):
+            a.at(n - 17, 0.5, phase, (n - 17) * P + 12_000)
+        a.at(n - 16, 0.5, phase, (n - 16) * P + 12_000)  # the oldest period kept
+        assert abs(a.at(n + 1, 0.125, phase, (n + 1) * P + 3_000)[1]) <= 0.5
+
+
+def test_the_sums_of_words_run_past_64_bits(obs):
+    # the core keeps the sums modulo 2^64 and reads their differences alone. The model is
+    # put where the core arrives: 2^34 periods on a word near the top
+    word, far = 2**31 - 5, 2**34
+    core, ref = obslib.Turns(obs, word, 0, 1), rules.Turns(word, 0, 1)
+    core.word(far - 2, word - 3)
+    ref.next = far
+    ref.total = word * far
+    ref.periods.extend((k, word * k, word) for k in range(far - 19, far))
+    ref.word_now = word - 3
+    ref._until(far + 1)
+    assert ref.total > 2**64
+    for n, f, sample in ((far - 3, 0.5, 10**9), (far, 0.25, 10**9 + 3 * P - 6_000)):
+        phase = (n * 104_729) % 2**32
+        got, want = core.at(n, f, phase, sample), ref.at(n, f, phase, sample)
+        assert [x.hex() for x in got] == [x.hex() for x in want]
+    assert 30_000 < got[0] < 40_000  # three periods at all but half a turn a sample
+
+
+def test_an_if_that_is_a_third_of_the_sample_rate(obs):
+    # the IF's part of a turn at a strobe is then no binary fraction: the phase is the
+    # whole turns and the difference of the two fractions, in that order. The carrier is
+    # put 6 MHz off the IF, so that the turns are millions and the order shows in the
+    # last bit
+    rng = np.random.default_rng(3)
+    turns, before = Turns(nco_step(2e6 + 1234.5, 24e6), 1, 3), Turns.counted
+    for n in range(3_000):
+        turns.word(n, nco_step(2e6 + 1234.5 + n % 7, 24e6))
+        if n % 3 == 2:
+            into = int(rng.integers(0, P))
+            phase = int(rng.integers(0, 2**32))
+            adr, _ = turns.at(n - 1, into / P, phase, (n - 1) * P + into)
+    assert Turns.counted - before == 1_000 and adr < -1.7e7
+
+
+def test_a_counter_steps_back_below_its_first_word(obs):
+    x = Extender(32)
+    assert [x.take(w) for w in (0, 2**32 - 1, 2**31, 5)] == [0, -1, -(2**31), 5 - 2**32]
+    y = Extender(48)
+    assert [y.take(w) for w in (3, 2**48 - 1, 2**47 + 3, 2)] == [3, -1, -(2**47) + 3, 2]
+
+
+@pytest.mark.parametrize("name", ["parked-L1CA-04", "drive-E5A-13"])
+def test_the_turns_of_a_stream_of_record_in_the_core(name):
+    # the model's case on a recorded loop's words, its count of turns through the pair
+    needs_record()
+    counted = Turns.counted
+    test_obs_latch.test_the_turns_of_a_stream_of_record(name, Path(os.environ["PYRX_CAPTURES"]))
+    assert Turns.counted > counted + 100

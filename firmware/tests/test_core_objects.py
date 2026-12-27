@@ -43,11 +43,14 @@ def test_an_update_moves_no_structure_through_the_c_library():
     # at a time: a result cleared and copied through them cost more than a dump's
     # arithmetic. Only a loop's start, once a track, clears its state that way; so do a
     # decoder's and the store's, and a decoder that starts over clears its twenty counts;
-    # a data set from outside is copied in, once a satellite
+    # a data set from outside is copied in, once a satellite. The observations take a
+    # result and a carrier word, at every dump, without one; a set clears what it works
+    # with and an epoch is copied out, at most once a strobe
     moves = {
         "loop": {(".text.loop_init", "memset")},
         "eph": {(".text.eph_init", "memset"), (".text.eph_load", "memcpy")},
     }
+    per_dump = (".text.obs_dump", ".text.obs_turns_word", ".text.hold", ".text.pilot", ".text.until")
     for obj in _core_objects():
         text = subprocess.run(
             ["arm-none-eabi-objdump", "-dr", str(obj)], capture_output=True, text=True, check=True
@@ -61,6 +64,10 @@ def test_an_update_moves_no_structure_through_the_c_library():
         if obj.stem == "nav":
             # where the compiler places the start over is its choice: no copy anywhere
             assert (".text.nav_init", "memset") in calls and {name for _, name in calls} == {"memset"}, calls
+        elif obj.stem == "obs":
+            assert ".text.obs_dump" in sections and ".text.obs_turns_word" in sections
+            assert (".text.obs_init", "memset") in calls
+            assert not [call for call in calls if call[0].startswith(per_dump)], calls
         else:
             assert calls == moves[obj.stem], (obj.name, calls)
         assert f".text.{obj.stem}_{'update' if obj.stem == 'loop' else 'init'}" in sections

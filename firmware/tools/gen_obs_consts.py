@@ -1,10 +1,10 @@
 """gen_obs_consts.py [FILE]: write the header of the constants a running receiver's rules
 are built with.
 
-The navigation data decode's and the data set store's, from the model (fpgamodel.nav,
-fpgamodel.store, fpgamodel.obs) and from pyrx where the model takes them from there. The
-header is committed (default FILE: firmware/core/obs_consts.h); a test regenerates it and
-compares.
+The navigation data decode's, the data set store's and the observations', from the model
+(fpgamodel.nav, fpgamodel.store, fpgamodel.obs, fpgamodel.obslog) and from pyrx where the
+model takes them from there. The header is committed (default FILE:
+firmware/core/obs_consts.h); a test regenerates it and compares.
 """
 
 import sys
@@ -14,7 +14,7 @@ from pyrx import bitsync, gpstime, lnav, orbits
 from pyrx._obstime import AGREE_MIN
 from pyrx.signalspec import SIGNALS
 
-from fpgamodel import nav, obs, store
+from fpgamodel import nav, obs, obslog, store
 
 HEADER = Path(__file__).resolve().parents[1] / "core" / "obs_consts.h"
 DATA_BITS = 24  # of a word's 30, before its six parity bits
@@ -63,6 +63,64 @@ def parity() -> str:
         + ", ".join(map(str, from_d29))
         + "};\n"
     )
+
+
+def real(value: float) -> tuple[str, str]:
+    """A binary64 constant as C text and a note: one that a short decimal does not name
+    exactly is written in hexadecimal, bit for bit, with its decimal beside it."""
+    value = float(value)
+    if value == round(value * 1024) / 1024:
+        return repr(value), ""
+    return value.hex(), f"{value!r}, "
+
+
+def observations() -> str:
+    def number(name: str, note: str, unsigned: bool = True):
+        return (f"OBS_{name}", f"{getattr(obs, name)}{'u' if unsigned else ''}", note)
+
+    def measure(name: str, value: float, note: str):
+        text, decimal = real(value)
+        return (f"OBS_{name}", text, decimal + note)
+
+    lo, hi = obs.E5A_WINDOW_MS
+    rows = [
+        number("TRAVEL_MS", "the travel time that sets the clock", False),
+        number("AGREE_MS", "transmit times this close agree", False),
+        ("OBS_AGREE_MIN", f"{AGREE_MIN}u", "and this many in agreement outvote the others"),
+        number("HISTORY", "results back for which a slot keeps its state"),
+        number("GRID_NS", "an L5 pilot's distance from its L1 slot's periods, at most", False),
+        number("SYNC_STANDS", "coherent sums after which a pilot's sync has stood"),
+        ("OBS_E5A_TRAVEL_MS", str(lo), "the least travel time an E5a pilot's time is chosen with"),
+        ("OBS_E5A_SPAN_MS", str(hi - lo), "and the ms of travel times above it"),
+        measure("TURN_LIMIT", obs.TURN_LIMIT, "cycles of residual past which a count of turns is not believed"),
+        number("START_DUMPS", "dumps of a track whose phases carry the lost-lock bit", False),
+        number("FADE_DUMPS", "held dumps that are a fade"),
+        number("FADE_SPAN_DUMPS", "within this many dumps", False),
+        ("OBS_COAST_RETURN", str(obs.COAST_RETURN), "dumps after a coasted sum that carry it"),
+        measure("NEAR_WRAP", obs.NEAR_WRAP, "cycles: a sum's phase error this large is near the wrap"),
+        measure("PLI_LOCKED", obs.PLI_LOCKED, "a lock window is locked from this value on"),
+        ("OBS_WEEK_MS", f"INT64_C({obs.WEEK_MS})", ""),
+        measure("M_PER_MS", obs.M_PER_MS, "the speed of light in m/ms"),
+        ("OBS_LLI_SLIP", str(obs.LLI_SLIP), ""),
+        ("OBS_LLI_HALF_CYCLE", str(obs.LLI_HALF_CYCLE), ""),
+        ("OBS_FLAG_PHASE", str(obslog.FLAG_PHASE), "a cell's flags beside the two above: a phase is given"),
+        ("OBS_FLAG_LOST", str(obslog.FLAG_LOST), "the dump under way was lost"),
+        ("OBS_NO_WEEK", f"0x{obslog.NO_WEEK:04X}u", "an epoch's week while none is known"),
+        ("OBS_NO_SLOT", f"0x{obslog.NO_SLOT:02X}u", "an event's slot when it is no slot's"),
+    ]  # fmt: skip
+    text = defines("The observations.", rows)
+    causes = ("FIRST", "START", "WINDOW", "FADE", "COAST", "WRAP", "POLARITY", "GAP", "LATE",
+              "TURNS", "NAMED")  # fmt: skip
+    text += defines(
+        "Why a phase carries the lost-lock bit.",
+        [(f"OBS_CAUSE_{name}", f"{getattr(obs, f'CAUSE_{name}')}u", "") for name in causes],
+    )
+    rows = []
+    for name in obs.SYSTEMS:
+        spec = SIGNALS[name]
+        rows.append((f"OBS_CHIPS_{name}", f"{spec.code_length}u", "chips of a code period"))
+        rows.append(measure(f"PHASE_ALIGN_{name}", spec.phase_align, "cycles added to a phase"))
+    return text + defines("The signals, in the order of the loops' and of the log's codes.", rows)
 
 
 def header() -> str:
@@ -116,7 +174,7 @@ def header() -> str:
         [(f"EVT_{name}", str(getattr(obs, f"EVT_{name}")), "") for name in events]
         + [("EVT_DATA_SET", str(store.EVT_DATA_SET), "")],
     )
-    return text + BOTTOM
+    return text + observations() + BOTTOM
 
 
 if __name__ == "__main__":
