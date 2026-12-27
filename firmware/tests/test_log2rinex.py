@@ -21,7 +21,6 @@ import record_sessions
 import test_fix
 import test_store
 from conftest import FIRMWARE, capture_file, needs_record
-from pyrx.cli import pvt_main, rtk_main
 from pyrx.gpstime import WEEK_S
 from pyrx.observations import Observations
 from pyrx.rinex import (
@@ -325,6 +324,10 @@ def test_a_damaged_log_is_read_around(tmp_path, capsys):
 
 @pytest.mark.parametrize("name", ["parked-1s", "parked-100ms", "parked-1s-warm"])
 def test_pyrx_pvt_solves_the_parked_sessions_files(name, tmp_path, capsys):
+    # imported where it runs: the sanitizers' run collects this file, and an interpreter
+    # under their runtime does not get through the import of pyrx's commands
+    from pyrx.cli import pvt_main
+
     log = log_of_record(name)
     status, obs, nav = files_of(log, tmp_path)
     assert status == 0
@@ -353,6 +356,8 @@ def test_pyrx_pvt_solves_the_parked_sessions_files(name, tmp_path, capsys):
 
 
 def test_pyrx_rtk_takes_the_drive_s_files(tmp_path, capsys):
+    from pyrx.cli import rtk_main  # as pvt_main above
+
     name = "drive-1s"
     status, obs, nav = files_of(log_of_record(name), tmp_path)
     assert status == 0
