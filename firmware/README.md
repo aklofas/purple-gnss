@@ -309,13 +309,20 @@ the verdict, and exits 0, 1 or 2:
 | `NO VERDICT`        | 2    | the record is not one whole run of the row asked for, or the row could not be built, flashed or recorded |
 
 A row with `LOOPS=1` is built without the stand-in and judged with the loops' lines as
-well. The program's `SERVICE` line says whether the loops are in it. With them it prints
+well. The program's `SERVICE` line says whether the loops are in it, and the length of an
+excerpt. With them it prints
 an `X` line a second (the time in the loops' updates and in the longest one, the updates,
 and since the setup the updates whose words were compared, those that differed, the
 excerpts started over and the most windows without power a loop gave; then what the loops
 were told, lost dumps and late commits) and a `W` line for a slot's first update whose
 words were not its excerpt's. Such a row holds only when no word differed and every dump
-handed out went to a loop, each compared while no dump was lost.
+handed out went to a loop, each compared while no dump was lost. After a lost dump the
+slot's comparison rests until its excerpt starts over, so the checker computes from each
+slot's lost dumps, second by second, the fewest updates that can have been compared (all
+but those from the first update of a second with a lost dump to the end of the excerpt
+that second ends in), and a record that counts fewer gets no verdict. A record from before
+the `SERVICE` line named the excerpt's length is judged without that bound, and the
+verdict says so when a dump was lost.
 
 A mark is the program's own: the dump after which a commit was not shown to be in time, or
 the last one before a dump was lost. The service needs the ten-channel image and the edges

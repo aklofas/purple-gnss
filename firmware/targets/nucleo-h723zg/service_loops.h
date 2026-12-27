@@ -41,6 +41,8 @@ struct loops_report {
 /* Set every slot's loop up at its excerpt's start: slot k runs excerpt k modulo the number
    of excerpts. */
 void loops_setup(void);
+/* The dumps of an excerpt: a slot's loop starts over after that many. */
+uint32_t loops_excerpt_dumps(void);
 /* One dump of the slot, with the dumps lost before it: the slot's loop takes the excerpt's
    next sums. Only the dump's count is read. */
 void loops_dump(int slot, const struct link_dump *d, uint32_t lost);

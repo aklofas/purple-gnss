@@ -599,6 +599,11 @@ int service_setup(const struct link_session *s, int (*irq_level)(void), int (*ir
     field(" slots ", N);
     field(" build ", s->build_id);
     field(" channels ", s->n_channels);
+#if SERVICE_LOOPS
+    field(" excerpt ", loops_excerpt_dumps());
+#else
+    field(" excerpt ", 0);
+#endif
     console_puts("\n");
 
     capture_ = irq_capture;
