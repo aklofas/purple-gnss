@@ -63,6 +63,13 @@ def test_the_code_as_a_count_and_a_part_of_a_period():
     latch = Measurement(carr_phase=1, code_frac=2**31, chip_q=4091, epoch=77, sample=5)
     assert code_time("L1CA", latch) == (77, 4091 * 2**32 + 2**31)
     assert code_time("L5", latch) == (77, 4091 * 2**32 + 2**31)
+    # the quarter chips of a period are 0 to its last one
+    first = {"carr_phase": 0, "code_frac": 7, "epoch": 3, "sample": 0}
+    assert code_time("L1CA", Measurement(chip_q=0, **first)) == (3, 7)
+    assert code_time("L5", Measurement(chip_q=40_919, **first)) == (3, 40_919 * 2**32 + 7)
+    for signal, chip_q in (("L1CA", 4_092), ("L5", 40_920), ("L1CA", -1)):
+        with pytest.raises(ValueError, match="no quarter chip"):
+            code_time(signal, Measurement(chip_q=chip_q, **first))
 
 
 # The clock
@@ -87,6 +94,10 @@ def test_a_rate_that_is_no_whole_number_of_samples_a_millisecond_keeps_its_ratio
     assert c.p == 81_838
     assert c.at(81_838) == (5, 0) and c.at(16_368) == (1, 2)
     assert c.ms_at(16_368) == Fraction(16_368 * 5, 81_838)
+    # a hertz over 24 MHz: the first whole millisecond of samples is a second on
+    c = Clock(ms=0, sample=0, fs_num=24_000_001, fs_den=1)
+    assert c.p == 24_000_001 and c.at(24_000_001) == (1000, 0)
+    assert c.at(24_000) == (0, 24_000_000)
 
 
 # The pseudorange
@@ -309,6 +320,9 @@ def test_an_if_that_is_no_ratio_of_integers_is_refused():
         Turns(0, 1, 0)
     with pytest.raises(ValueError, match="ratio"):
         Turns(0, 5, 4)  # an IF over the sample rate
+    for num in (4, -1):  # the sample rate itself, and a ratio below zero
+        with pytest.raises(ValueError, match="ratio"):
+            Turns(0, num, 4)
 
 
 def test_words_come_in_order():
@@ -318,6 +332,36 @@ def test_words_come_in_order():
     with pytest.raises(ValueError, match="in order"):
         turns.word(3, 1000)
     assert turns.at(4, 0.0, 4 * 24_000 * 1000 % 2**32, 4 * 24_000)[1] == 0.0
+
+
+def test_the_periods_whose_words_are_kept():
+    p = 24_000
+    turns = Turns(1000, 0, 1)
+    with pytest.raises(ValueError, match="has not come"):
+        turns.at(0, 0.0, 0, 0)  # before any result the word of no period is known
+    with pytest.raises(KeyError):
+        turns.at(-1, 0.0, 0, 0)  # and no period is before the first
+    for j in range(41):
+        turns.word(j, 1000)
+    # the word of dump 40 is in force from period 42 on: the periods 24 to 42 are kept
+    with pytest.raises(ValueError, match="has not come"):
+        turns.at(43, 0.0, 0, 43 * p)
+    with pytest.raises(KeyError):
+        turns.at(23, 0.0, 0, 23 * p)
+    assert turns.at(24, 0.0, 24 * p * 1000 % 2**32, 24 * p)[1] == 0.0
+    assert turns.at(42, 0.0, 42 * p * 1000 % 2**32, 42 * p)[1] == 0.0
+    with pytest.raises(ValueError, match="of dump 39 after that of dump 40: in order"):
+        turns.word(39, 1000)
+
+
+def test_a_word_of_half_the_range_is_a_frequency_below_zero():
+    # half a turn a sample leaves the same phases either way: the count goes down
+    p = 24_000
+    turns = Turns(2**31, 0, 1)
+    for j in range(8):
+        turns.word(j, 2**31)
+    assert turns.at(2, 0.0, 0, 2 * p) == (0.0, 0.0)
+    assert turns.at(5, 0.5, 0, 5 * p + p // 2) == (-(3 * p + p // 2) / 2, 0.0)
 
 
 # The streams of record
