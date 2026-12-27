@@ -172,6 +172,37 @@ def test_the_period_is_the_smaller_of_the_last_two_pairs_less_a_sample(late, in_
     assert settle(core, svc) == want
 
 
+@pytest.mark.parametrize(("late", "in_time"), [(-1, 1), (0, 0)])
+def test_a_pair_whose_frame_timed_out_does_not_push_out_the_pair_in_effect(late, in_time):
+    # The third pair's frame hangs. If it never reached the far end, the second pair's
+    # steps stay in effect until a later pair lands, which the commit after the next cannot
+    # count on: the second pair's period still bounds that commit.
+    periods = {1: 700, 2: 700, 3: 4000, 4: 4000, 5: 4000, 6: 4000}
+    core, svc = serving(steps=lambda k, count: (1, 2, periods[count]))
+
+    def dump(lat: int, hang: bool = False) -> None:
+        e = idle(core, svc, at=core.clock + 3000)
+        core.land(K)
+        if not hang:
+            serve(core, svc, e + lat - SERVICE)
+            return
+        core.clock, n = e + lat - SERVICE, len(core.frames)
+        core.faults = {n + 3: Step("hang")}  # the pending read, the burst, the acknowledgment, the pair
+        assert svc.run() == OK
+        assert core.tags(n)[:4] == ["P", f"B{K}", f"A{K}", f"C{K}"] and len(core.commits) == 2
+
+    dump(500)
+    dump(500)
+    dump(500, hang=True)
+    dump(500)
+    dump(allowed(700) + late)
+    # two pairs have gone out since the one that hung: the second pair is behind them
+    dump(allowed(4000) - 1)
+    v = settle(core, svc)
+    assert [x[:3] for x in v[:4]] == [(K, 1, 1), (K, 2, 1), (K, 3, 0), (K, 4, 1)]
+    assert v[4:] == [(K, 5, in_time, allowed(700) + late), (K, 6, 1, allowed(4000) - 1)]
+
+
 def test_the_first_commit_has_the_period_the_slot_was_programmed_with():
     for period0 in (700, 4000):
         for late, in_time in ((-1, 1), (0, 0)):
