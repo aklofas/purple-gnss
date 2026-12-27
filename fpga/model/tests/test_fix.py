@@ -5,7 +5,7 @@ import ast
 import inspect
 from dataclasses import replace
 from functools import cache
-from math import cos, isfinite, pi, radians, sin, sqrt
+from math import cos, inf, isfinite, nextafter, pi, radians, sin, sqrt
 
 import fix_cases
 import numpy as np
@@ -13,7 +13,9 @@ import pytest
 import record_sessions
 from fix_cases import CLOCK, DRIFT, E_CLOCK, RX, TOW, VELOCITY, WEEK
 from pyrx import models, orbits, pvt
+from pyrx.ephemeris import Ionosphere
 from pyrx.gpstime import C_LIGHT
+from pyrx.lnav import encode_subframe
 from pyrx.observations import Epoch, Observation
 
 from fpgamodel import fix, session
@@ -28,6 +30,7 @@ from fpgamodel.fix import (
     FixState,
     solve,
 )
+from fpgamodel.nav import Block
 from fpgamodel.store import Store
 
 needs_captures = pytest.mark.needs_captures
@@ -46,6 +49,13 @@ def run(name: str) -> tuple[list[Fix], list[int]]:
         out.append(solve(state, epoch, store))
         passes.append(state.passes)
     return out, passes
+
+
+def held(sets) -> Store:
+    store = Store()
+    for e in sets:
+        store.load(fix_cases.data_set(e))
+    return store
 
 
 def prns(f: Fix, system: str = "G") -> list[int]:
@@ -202,8 +212,9 @@ def test_the_weights_are_the_command_s_with_the_strength_term():
 def test_a_fix_that_cannot_be_had():
     # three satellites, and four cells of three
     for name in ("three", "twice-three"):
-        (f,), _ = run(name)
+        (f,), (passes,) = run(name)
         no_fix(f, FIX_FEW)
+        assert passes == 0  # the satellites are counted before a pass is made
     # one satellite twice counts once, by its first cell
     (f,), _ = run("twice-five")
     right(f)
@@ -242,6 +253,17 @@ def test_an_orbit_that_is_no_gps_orbit_gives_no_nan():
             assert f.status != FIX_OK
             no_fix(f, f.status)
     assert left_out > 0
+    # nor has an orbit a place whose axis is so short that its cube is nothing, though the
+    # store gives the set; an axis of a meter has one
+    sets, (e,) = fix_cases.CASES["six"]()
+    short = replace(sets[2], sqrt_a=1e-60)
+    assert fix.satellite(short, TOW - 0.07) is None
+    assert fix.satellite(replace(sets[2], sqrt_a=1.0), TOW - 0.07) is not None
+    store = held([*sets[:2], short, *sets[3:]])
+    assert store.usable("G", short.prn, WEEK, float(TOW)) is not None
+    f = solve(FixState(), e, store)
+    right(f)
+    assert short.prn not in prns(f) and len(prns(f)) == 5
 
 
 def test_a_good_epoch_after_those_without_a_fix_starts_from_the_center():
@@ -262,6 +284,8 @@ def test_the_fix_is_seeded_by_the_last():
 
 
 def test_the_passes_are_bounded():
+    fresh = FixState()
+    assert fresh.position is None and fresh.passes == 0  # before its first fix
     for name in fix_cases.CASES:
         fixes, passes = run(name)
         assert max(passes) <= 2 * (fix.FIX_MAX_ITER + 1)
@@ -328,6 +352,24 @@ def test_a_satellite_needs_a_bit_among_those_used():
     f = solve(FixState(), replace(e, cells=cells), store)
     right(f, {"G": CLOCK, "E": E_CLOCK})
     assert (len(prns(f)), f.used["E"].bit_count()) == (4, 1)
+    # the first and the last bit are PRN 1 and PRN 32
+    six = fix_cases.sky(6)
+    sets = [replace(six[0], prn=1), replace(six[1], prn=32), *six[2:]]
+    epoch = fix_cases.epoch([fix_cases.cell(s, TOW) for s in sets])
+    f = solve(FixState(), epoch, held(sets))
+    right(f)
+    assert prns(f) == sorted(s.prn for s in sets) and f.used["G"] >> 31 == f.used["G"] & 1 == 1
+    # and a PRN of 0 has none (the core's store has no place for such a set: the model's
+    # store and fix alone are asked)
+    sets[0] = replace(six[0], prn=0)
+    store = fix.Store()
+    for s in sets:
+        store.load(fix_cases.data_set(s))
+    assert store.usable("G", 0, WEEK, float(TOW)) is not None
+    cells = [fix_cases.cell(s, TOW) for s in sets]
+    f = fix.solve(fix.FixState(), fix_cases.epoch(cells), store)
+    right(f)
+    assert prns(f) == sorted(s.prn for s in sets[1:])
 
 
 def test_an_accuracy_index_below_zero_counts_as_zero():
@@ -363,6 +405,327 @@ def test_a_strength_that_is_not_a_number_gets_no_term():
     assert off(f.position, plain.position) < 1e-6
 
 
+def test_a_satellite_on_the_mask_is_taken():
+    # a sixth satellite is brought to the mask by halving its argument of perigee down to
+    # two neighbors of which one is in the fix, on one orbit after another a single step
+    # of the mean anomaly apart: it is in the fix when its elevation at the fix is the
+    # mask or more, and on many of the orbits that elevation is the mask to the bit
+    five = fix_cases.sky(5)
+    cells = [fix_cases.cell(e, TOW) for e in five]
+    mask = radians(fix.FIX_MASK_DEG)
+
+    def taken(omega0: float, m0: float, omega: float) -> tuple[bool, float]:
+        """Whether the sixth satellite is in the fix, and its elevation at the fix."""
+        # (with no clock polynomial its time of transmission is the epoch's less the range)
+        sixth = fix_cases.eph(30, omega0, m0, omega=omega, af0=0.0, af1=0.0)
+        c = fix_cases.cell(sixth, TOW)
+        f = solve(FixState(), fix_cases.epoch([*cells, c]), held([*five, sixth]))
+        assert f.status == FIX_OK
+        place = fix.satellite(sixth, TOW - c.pseudorange / C_LIGHT)[0]
+        lat, lon, _ = fix.geodetic(f.position)
+        return 30 in prns(f), fix.direction(f.position, place, lat, lon)[1]
+
+    _, _, omega0, m0 = min(fix_cases.CANDIDATES, key=lambda c: abs(c[0] - mask))
+    on_the_mask, under, over = 0, 0.55, 0.65
+    if taken(omega0, m0, under)[0]:
+        under, over = over, under
+    for _ in range(24):
+        assert taken(omega0, m0, over)[0] and not taken(omega0, m0, under)[0]
+        while nextafter(under, over) != over:
+            middle = (under + over) / 2.0
+            if taken(omega0, m0, middle)[0]:
+                over = middle
+            else:
+                under = middle
+        for omega in (under, over):
+            used, el = taken(omega0, m0, omega)
+            assert used == (el >= mask)
+            on_the_mask += el == mask
+        m0 = nextafter(m0, inf)
+        wider = 64.0 * (over - under)
+        under, over = under - wider, over + wider
+    assert on_the_mask > 8
+
+
+def test_the_earth_begins_over_6000_km_from_the_center():
+    # a receiver 370 km under the ground: 6000 km from the center or nearer, the fix is
+    # the solution of the geometry alone, with the satellite under the mask in it
+    sets, _ = fix_cases.CASES["one-low"]()
+    store, low = held(sets), sets[-1].prn
+    up = RX / sqrt(RX @ RX)
+
+    def fixed(cells) -> tuple[bool, float]:
+        """Whether the low satellite is in the fix, and the fix's distance from the center."""
+        f = solve(FixState(), fix_cases.epoch(cells), store)
+        x = f.position
+        return low in prns(f), sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2])
+
+    # the receiver is brought to the limit by halving its radius
+    inside, outside = 6e6 - 100.0, 6e6 + 100.0
+    while outside - inside > 2e-8:
+        middle = (inside + outside) / 2.0
+        if fixed([fix_cases.cell(e, TOW, x=up * middle) for e in sets])[0]:
+            inside = middle
+        else:
+            outside = middle
+    cells = [fix_cases.cell(e, TOW, x=up * inside) for e in sets]
+
+    def stepped(k: int, steps: int):
+        """The cells with the pseudorange of one moved by so many of its last places."""
+        p = cells[k].pseudorange
+        last_place = nextafter(p, inf) - p
+        return [*cells[:k], replace(cells[k], pseudorange=p + steps * last_place), *cells[k + 1 :]]
+
+    # and the fix across it by the pseudorange that moves it least, a hundredth of its own
+    # step or so: halved to two neighbors, then by single last places for a hundred on
+    # either side. Each fix is then a few last places from the limit, on one side or the
+    # other as the rounding has it, and some are on it to the bit
+    here = fixed(cells)[1]
+    least = min(range(len(cells)), key=lambda k: abs(fixed(stepped(k, 4096))[1] - here))
+    under, over = -8192, 8192
+    if not fixed(stepped(least, under))[0]:
+        under, over = over, under
+    assert fixed(stepped(least, under))[0] and not fixed(stepped(least, over))[0]
+    while abs(over - under) > 1:
+        middle = (under + over) // 2
+        if fixed(stepped(least, middle))[0]:
+            under = middle
+        else:
+            over = middle
+    on_the_limit = 0
+    for steps in range(under - 100, under + 100):
+        used, r = fixed(stepped(least, steps))
+        assert abs(r - 6e6) < 1e-7 and used == (r <= 6e6)
+        on_the_limit += r == 6e6
+    assert on_the_limit > 2
+
+
+def test_an_estimate_at_a_satellite_ends_the_fix():
+    # a data set that has its satellite at the Earth's center at its reference time (a
+    # circle whose radius its harmonic takes away again), and a pseudorange of nothing
+    # then: the first pass, from the center, is at the satellite
+    five = fix_cases.sky(5)
+    cells = [fix_cases.cell(e, TOW) for e in five]
+    nothing = replace(cells[0], prn=30, pseudorange=0.0, doppler=0.0)
+    axis = five[0].sqrt_a * five[0].sqrt_a
+
+    def centered(lift: float):
+        return fix_cases.eph(
+            30, 0.0, 0.0, e=0.0, omega=0.0, cuc=0.0, crc=lift - axis, af0=0.0, af1=0.0, tgd=0.0
+        )
+
+    assert fix.satellite(centered(0.0), float(TOW))[0] == (0.0, 0.0, 0.0)
+    state = FixState()
+    f = solve(state, fix_cases.epoch([*cells, nothing]), held([*five, centered(0.0)]))
+    no_fix(f, FIX_DIVERGED)
+    assert state.passes == 1
+    # half a meter from the center it is not at it, and the passes go on
+    assert off(fix.satellite(centered(0.5), float(TOW))[0], (0.0, 0.0, 0.0)) == 0.5
+    solve(state, fix_cases.epoch([*cells, nothing]), held([*five, centered(0.5)]))
+    assert state.passes > 1
+
+
+def test_a_system_s_clock_is_solved_from_nothing_when_its_satellite_rises():
+    # a satellite of the second system, alone of its system, a little over the mask at
+    # the receiver and under it three meters away, from where the fix starts: the first
+    # pass has no row of that system, the second has, and with a receiver on that
+    # system's time the second's step is under the limit
+    five = fix_cases.sky(5)
+    mask = radians(fix.FIX_MASK_DEG)
+    _, az, omega0, m0 = min(fix_cases.CANDIDATES, key=lambda c: abs(c[0] - mask))
+    lat, lon, _ = fix.geodetic(RX)
+    north = np.array([-sin(lat) * cos(lon), -sin(lat) * sin(lon), cos(lat)])
+    east = np.array([-sin(lon), cos(lon), 0.0])
+    away = RX - 3.0 * (cos(az) * north + sin(az) * east)
+
+    def risen(omega: float):
+        """The satellite, its cell at the receiver, and its elevation there and away."""
+        e = fix_cases.eph(7, omega0, m0, "E", omega=omega, af0=0.0, af1=0.0)
+        c = fix_cases.cell(e, TOW, clock=0.0)
+        place = fix.satellite(e, TOW - c.pseudorange / C_LIGHT)[0]
+        at = [fix.direction(x, place, *fix.geodetic(x)[:2])[1] for x in (RX, away)]
+        return e, c, at
+
+    under, over = 0.55, 0.65
+    if risen(under)[2][0] > mask:
+        under, over = over, under
+    for _ in range(40):
+        middle = (under + over) / 2.0
+        if risen(middle)[2][0] < mask + 1.5e-7:
+            under = middle
+        else:
+            over = middle
+    rising, cell, (here, there) = risen(over)
+    assert there < mask - 1e-7 and mask + 1e-7 < here
+
+    store, state = held([*five, rising]), FixState()
+    first = solve(state, fix_cases.epoch([fix_cases.cell(e, TOW, x=away) for e in five]), store)
+    assert first.status == FIX_OK and off(first.position, away) < 1e-5
+    f = solve(state, fix_cases.epoch([*(fix_cases.cell(e, TOW) for e in five), cell]), store)
+    assert f.status == FIX_OK and off(f.position, RX) < 1e-5
+    assert f.used["E"] == 1 << 6 and abs(f.clock["E"]) < 1e-5
+    assert state.passes == 3
+
+
+def test_as_many_rows_as_unknowns_have_no_test_of_their_residuals():
+    # five satellites, the fifth a hundred meters long and so near the mask that the last
+    # pass alone finds it under it: the fix is the solution of the five with the rows of
+    # four, which have nothing to be tested against, and it stands as `pyrx`'s does
+    four = fix_cases.sky(4)
+    cells = [fix_cases.cell(e, TOW) for e in four]
+    mask = radians(fix.FIX_MASK_DEG)
+    _, _, omega0, m0 = min(fix_cases.CANDIDATES, key=lambda c: abs(c[0] - mask))
+
+    def fixed(omega: float):
+        fifth = fix_cases.eph(30, omega0, m0, omega=omega)
+        long = fix_cases.cell(fifth, TOW)
+        long = replace(long, pseudorange=long.pseudorange + 100.0)
+        epoch = fix_cases.epoch([*cells, long])
+        return solve(FixState(), epoch, held([*four, fifth])), epoch, [*four, fifth]
+
+    # over the mask the five fail the test of their residuals; far under it the four are
+    # the receiver
+    over, under = 0.55, 0.65
+    no_fix(fixed(over)[0], FIX_RESIDUAL)
+    right(fixed(under)[0])
+    while nextafter(over, under) != under:
+        middle = (over + under) / 2.0
+        if fixed(middle)[0].status == FIX_RESIDUAL:
+            over = middle
+        else:
+            under = middle
+    f, epoch, sets = fixed(over + 1000 * (under - over))
+    assert f.status == FIX_OK and len(prns(f)) == 4 and 50.0 < off(f.position, RX) < 70.0
+    same(f, pvt.solve_epoch(pyrx_epoch(epoch), sets, None, weights="cn0"))
+
+
+def test_the_limit_of_the_geometry_is_a_gdop_of_30():
+    # five satellites in a patch of the sky 15.0 and 15.1 degrees wide: the GDOP, worked
+    # out apart from the fix, is a little over 30 and a little under
+    def gdop(sets) -> float:
+        rows = []
+        for e in sets:
+            to = orbits.satellite_state(e, TOW - 0.07).position - RX
+            rows.append([*(-to / np.linalg.norm(to)), 1.0])
+        rows = np.array(rows)
+        return sqrt(np.trace(np.linalg.inv(rows.T @ rows)))
+
+    sets, (e,) = fix_cases.bunched(15.0)
+    assert 30.0 < gdop(sets) < 30.3
+    no_fix(solve(FixState(), e, held(sets)), FIX_GDOP)
+    sets, (e,) = fix_cases.bunched(15.1)
+    assert 29.7 < gdop(sets) < 30.0
+    right(solve(FixState(), e, held(sets)))
+
+
+def test_the_eleventh_pass_is_the_last():
+    # the pseudorange of the satellite under the mask is made thousands of kilometers
+    # longer: the solution of the geometry alone, which has that satellite in it, closes
+    # in slowly
+    sets, (e,) = fix_cases.CASES["one-low"]()
+    store = held(sets)
+
+    def fixed(longer: float) -> tuple[Fix, int]:
+        low = replace(e.cells[-1], pseudorange=e.cells[-1].pseudorange + longer)
+        state = FixState()
+        return solve(state, replace(e, cells=(*e.cells[:-1], low)), store), state.passes
+
+    # by 4000 km: its tenth step is the first under the limit, which the eleventh pass
+    # sees, and the solution proper is the receiver
+    f, passes = fixed(4e6)
+    right(f)
+    assert passes > fix.FIX_MAX_ITER + 1
+    # by 6000 km: the eleventh step would be, which a twelfth pass would see
+    f, passes = fixed(6e6)
+    no_fix(f, FIX_DIVERGED)
+    assert passes == fix.FIX_MAX_ITER + 1
+
+
+def test_a_step_of_nothing_is_a_step_under_the_limit():
+    # pseudoranges that are, to the bit, what the fix's own parts give at its last place
+    # with a clock of nothing: the first pass of the next fix has nothing to add, and the
+    # second sees a step under the limit
+    sets = [replace(e, tgd=0.0, af0=0.0, af1=0.0) for e in fix_cases.sky(6)]
+    store, state = held(sets), FixState()
+    cells = [fix_cases.cell(e, TOW) for e in sets]
+    first = solve(state, fix_cases.epoch(cells), store)
+    right(first)
+    x = first.position
+    lat, lon, h = fix.geodetic(x)
+    own = []
+    for e, c in zip(sets, cells, strict=True):
+        p = c.pseudorange
+        for _ in range(3):  # the time of transmission follows the range
+            place, _, clock, _ = fix.satellite(e, TOW - p / C_LIGHT)
+            dx, dy, dz = place[0] - x[0], place[1] - x[1], place[2] - x[2]
+            turn = fix.OMEGA_E * (place[0] * x[1] - place[1] * x[0]) / C_LIGHT
+            az, el = fix.direction(x, place, lat, lon)
+            dion = fix.klobuchar(pvt.IONO_DEFAULT, lat, lon, az, el, float(TOW))
+            dtrp = fix.saastamoinen(lat, h, el)
+            p = sqrt(dx * dx + dy * dy + dz * dz) + turn - C_LIGHT * clock + dion + dtrp
+        own.append(replace(c, pseudorange=p))
+    second = solve(state, fix_cases.epoch(own), store)
+    assert second.status == FIX_OK and state.passes == 2
+    assert second.position == first.position and second.clock == {"G": 0.0}
+
+
+def test_the_store_s_ionosphere_parameters_reach_the_fix():
+    # the sky of "six" ten and a half hours later in the day, at ten to two of the local
+    # afternoon, when the ionosphere's delay has its cosine term
+    later = TOW + 37_800
+    sets = [
+        replace(s, toe=float(later), toc=float(later), omega0=s.omega0 + orbits.OMEGA_E * 37_800)
+        for s in fix_cases.sky(6)
+    ]
+    epoch = fix_cases.epoch([fix_cases.cell(s, later) for s in sets], later)
+
+    def fixed(alpha=None, beta=None) -> Fix:
+        store = held(sets)
+        if alpha is not None:
+            fields = {"page_sv_id": 56}
+            fields.update({f"alpha{i}": v for i, v in enumerate(alpha)})
+            fields.update({f"beta{i}": v for i, v in enumerate(beta)})
+            assert store.block(Block(4, 0, 4, 4806, 0, 0, encode_subframe(4, 4806, fields))) == 0
+            assert store.iono() == Ionosphere(alpha, beta)
+        return solve(FixState(), epoch, store)
+
+    # the cells were measured with the parameters the fix takes when the store has none
+    without, zeros = fixed(), (0.0, 0.0, 0.0, 0.0)
+    right(without)
+    assert numbers(fixed(zeros, zeros)) == numbers(without)  # a page of zeros is none
+    other = fixed((20 * 2.0**-30, 0.0, 0.0, 0.0), (45 * 2.0**11, 0.0, 0.0, 0.0))
+    assert other.status == FIX_OK and off(other.position, RX) > 0.1
+
+
+def test_a_doppler_that_is_no_number_leaves_no_fix():
+    # the position is had, and the velocity does not settle
+    sets, (e,) = fix_cases.CASES["six"]()
+    cells = (e.cells[0], replace(e.cells[1], doppler=float("nan")), *e.cells[2:])
+    no_fix(solve(FixState(), replace(e, cells=cells), held(sets)), FIX_DIVERGED)
+
+
+def test_the_limit_of_the_residuals_is_pyrx_s():
+    # one pseudorange of six is made longer. Where `pyrx`'s solver gives up is found by
+    # halving, and a millimeter on either side of it the fix does as `pyrx` does
+    sets, (e,) = fix_cases.CASES["six"]()
+    store = held(sets)
+
+    def longer(by: float):
+        cell = replace(e.cells[2], pseudorange=e.cells[2].pseudorange + by)
+        return replace(e, cells=(*e.cells[:2], cell, *e.cells[3:]))
+
+    fits, fails = 0.0, 100.0  # m
+    while fails - fits > 1e-6:
+        middle = (fits + fails) / 2.0
+        if pvt.solve_epoch(pyrx_epoch(longer(middle)), sets, None, weights="cn0") is None:
+            fails = middle
+        else:
+            fits = middle
+    assert 20.0 < fits < 30.0
+    assert solve(FixState(), longer(fits - 1e-3), store).status == FIX_OK
+    no_fix(solve(FixState(), longer(fails + 1e-3), store), FIX_RESIDUAL)
+
+
 # ---------------------------------------------------------------- the parts, against pyrx's
 
 
@@ -377,6 +740,46 @@ def test_a_satellite_s_place_and_clock_are_pyrx_s():
     # across the end of the week
     e = fix_cases.eph(5, 1.0, 2.0, toe=604_000.0, toc=604_000.0)
     assert off(fix.satellite(e, 500.0)[0], orbits.satellite_state(e, 500.0).position) < 1e-6
+    # a clock with a square term, on an orbit more eccentric than any satellite's
+    e = fix_cases.eph(5, 1.0, 2.0, e=0.3, af2=2.0**-55)
+    for t in (TOW - 7000.0, TOW + 7000.0):
+        ours, ref = fix.satellite(e, t), orbits.satellite_state(e, t)
+        assert off(ours[0], ref.position) < 1e-6 and abs(ours[2] - ref.clock) < 1e-18
+
+
+def test_a_time_is_brought_within_half_a_week_of_the_reference_time():
+    # a set on a circular orbit whose clock gains a second a second: its clock's error is
+    # the time since the reference time as the orbit and the clock are given it
+    e = fix_cases.eph(5, 1.0, 2.0, e=0.0, af0=0.0, af1=1.0, toe=302_400.0, toc=302_400.0)
+
+    def since(t: float) -> float:
+        return fix.satellite(e, t)[2]
+
+    # half a week before is itself, half a week after is half a week before
+    assert [since(t) for t in (-0.5, 0.0, 0.5)] == [302_399.5, -302_400.0, -302_399.5]
+    assert [since(t) for t in (604_799.5, 604_800.0, 604_800.5)] == [302_399.5, -302_400.0, -302_399.5]  # fmt: skip
+    assert [since(t) for t in (302_399.5, 302_400.0, 302_400.5)] == [-0.5, 0.0, 0.5]
+    # and to the bit as `pyrx` brings it, which adds the half week before it takes it off
+    for t in (0.123456789, 123_456.789012345, 211_111.111111111, 567_890.987654321):
+        assert since(t) == orbits.wrap_week(t - e.toc)
+
+
+def test_the_tenth_step_of_kepler_s_equation_is_the_last():
+    # on an orbit nearly as eccentric as a parabola, Newton's steps from the mean anomaly
+    # shrink slowly at first. At this anomaly the ninth is of 1e-10 rad and the tenth the
+    # first under the limit: the place is the orbit's
+    t = TOW - 0.07
+    settled = fix_cases.eph(9, 1.0, 0.027, e=0.99)
+    assert off(fix.satellite(settled, t)[0], orbits.satellite_state(settled, t).position) < 1e-6
+    # at this one the tenth step is of 1e-8 rad, and an eleventh would be the first under
+    # the limit: no place, and the fix is that of the other five
+    sets, (e,) = fix_cases.CASES["six"]()
+    late = fix_cases.eph(sets[2].prn, sets[2].omega0, 0.0015, e=0.999)
+    assert fix.satellite(late, t) is None
+    assert isfinite(orbits.satellite_state(late, t).position.sum())
+    f = solve(FixState(), e, held([*sets[:2], late, *sets[3:]]))
+    right(f)
+    assert late.prn not in prns(f) and len(prns(f)) == 5
 
 
 def test_the_place_on_the_earth_is_pyrx_s():
@@ -395,6 +798,89 @@ def test_the_place_on_the_earth_is_pyrx_s():
         if abs(h) < 1e3:
             assert abs(lat - ref[0]) < 1e-13 and abs(h - ref[2]) < 1e-8
             assert abs(lon - ref[1]) < 1e-13 or abs(lat) > 1.57
+
+
+def test_the_height_is_that_of_the_eighth_round():
+    # the rounds end by trading the height's last bit back and forth: here the seventh
+    # and the ninth give 467.0291298702359 m. (Roots, products and quotients alone are in
+    # the height, which every library rounds alike.)
+    assert fix.geodetic((3_955_000.0, -2_897_000.0, -4_067_000.0))[2] == 467.0291298693046
+
+
+def test_the_azimuth_runs_from_north_through_east():
+    # from the equator at longitude zero, where up is x, east is y and north is z
+    x = (fix.WGS84_A, 0.0, 0.0)
+
+    def seen(east: float, north: float, up: float = 0.0) -> tuple[float, float]:
+        return fix.direction(x, (x[0] + up, east, north), 0.0, 0.0)
+
+    assert seen(0.0, 1.0) == (0.0, 0.0)  # due north, on the horizon
+    assert seen(1.0, 2.0)[0] == pytest.approx(0.4636476090008061, abs=1e-15)
+    assert seen(1.0, 0.0)[0] == pytest.approx(pi / 2, abs=1e-15)
+    assert seen(0.0, -1.0)[0] == pytest.approx(pi, abs=1e-15)
+    assert seen(-1.0, 0.0)[0] == pytest.approx(3 * pi / 2, abs=1e-15)
+    assert seen(-1.0, 2.0)[0] == pytest.approx(2 * pi - 0.4636476090008061, abs=1e-15)
+    assert seen(0.0, 1.0, 1.0)[1] == pytest.approx(pi / 4, abs=1e-15)
+    assert seen(0.0, 1.0, -1.0)[1] == pytest.approx(-pi / 4, abs=1e-15)
+
+
+def test_the_limits_of_the_ionosphere_s_model():
+    def delay(iono, lat, lon, az, el, tow) -> float:
+        ours = fix.klobuchar(iono, lat, lon, az, el, tow)
+        assert abs(ours - models.klobuchar(iono, lat, lon, az, el, tow)) < 1e-9
+        return ours
+
+    zeros = (0.0, 0.0, 0.0, 0.0)
+    # at and under the horizon there is none
+    assert delay(pvt.IONO_DEFAULT, 0.7, 0.0, 0.0, 0.0, 50_400.0) == 0.0
+    assert delay(pvt.IONO_DEFAULT, 0.7, 0.0, 0.0, -0.5, 50_400.0) == 0.0
+    # the cosine term is there while the phase is inside 1.57 rad on either side of two in
+    # the afternoon. A satellite due north of longitude zero has its local time from the
+    # time of the week alone, and this period puts the phase on 1.57 five hours away
+    period = 2.0 * fix.PI * 18_000.0 / 1.57
+    assert 2.0 * fix.PI * 18_000.0 / period == 1.57 and period > 72_000.0
+    day, night = Ionosphere((2e-8, 0.0, 0.0, 0.0), (period, 0.0, 0.0, 0.0)), Ionosphere(zeros, (period, 0.0, 0.0, 0.0))  # fmt: skip
+    for inside, on, outside in ((32_401.0, 32_400.0, 32_399.0), (68_399.0, 68_400.0, 68_401.0)):
+        dark = delay(night, 0.7, 0.0, 0.0, 1.0, on)
+        assert delay(day, 0.7, 0.0, 0.0, 1.0, inside) > dark
+        assert delay(day, 0.7, 0.0, 0.0, 1.0, on) == dark
+        assert delay(day, 0.7, 0.0, 0.0, 1.0, outside) == dark
+    # the local time is counted from 0 to a day: at 90 degrees west, half a second before
+    # local midnight is late evening (inside the term of a period this long), midnight
+    # and half a second after it are early morning
+    long = (150_000.0, 0.0, 0.0, 0.0)
+    day, night = Ionosphere((2e-8, 0.0, 0.0, 0.0), long), Ionosphere(zeros, long)
+    dark = delay(night, 0.7, -fix.PI / 2.0, 0.0, 1.0, 21_600.0)
+    assert delay(day, 0.7, -fix.PI / 2.0, 0.0, 1.0, 21_599.5) > dark
+    assert delay(day, 0.7, -fix.PI / 2.0, 0.0, 1.0, 21_600.0) == dark
+    assert delay(day, 0.7, -fix.PI / 2.0, 0.0, 1.0, 21_600.5) == dark
+    # an amplitude below zero counts as zero
+    below = Ionosphere((-1e-8, 0.0, 0.0, 0.0), long)
+    assert delay(below, 0.7, 0.0, 0.0, 1.0, 50_400.0) == delay(night, 0.7, 0.0, 0.0, 1.0, 50_400.0)
+    # the point under the ionosphere stops at 0.416 half circles of latitude: nearer a
+    # pole than that the receiver's latitude no longer counts
+    sloped = Ionosphere((2e-8, 1e-8, 0.0, 0.0), long)
+    for pole, az in ((1.0, 0.0), (-1.0, pi)):
+        at = [delay(sloped, lat * pole, 0.0, az, 1.0, 50_400.0) for lat in (1.0, 1.05, 1.4, 1.45)]
+        assert at[0] != at[1] and at[1] != at[2] and at[2] == at[3]
+
+
+def test_the_limits_of_the_standard_atmosphere():
+    lat = radians(40.0)
+
+    def delay(height: float, el: float = radians(30.0)) -> float:
+        ours = fix.saastamoinen(lat, height, el)
+        assert abs(ours - models.saastamoinen(lat, height, el)) < 1e-9
+        return ours
+
+    # from 100 m under the ellipsoid to it the delay of the ellipsoid, under that none
+    ground = delay(0.0)
+    assert ground > 4.0
+    assert [delay(h) for h in (-100.5, -100.0, -99.5)] == [0.0, ground, ground]
+    # up to 10 km a delay, over that none
+    assert delay(9_999.5) > delay(10_000.0) > 1.0 and delay(10_000.5) == 0.0
+    # and none at or under the horizon
+    assert delay(300.0, 0.0) == 0.0 and delay(300.0, -0.5) == 0.0
 
 
 def test_the_direction_and_the_delays_are_pyrx_s():
