@@ -82,6 +82,25 @@ def test_the_core_runs_clean_under_the_sanitizers():
     assert "runtime error" not in run.stderr and "AddressSanitizer" not in run.stderr
 
 
+def test_the_decode_and_the_store_pass_under_the_sanitizers():
+    # the host tests of the two once more on the sanitized build: a field read past a
+    # word, a bit past the ring or a satellite past the store's places stops the run
+    if os.environ.get("OBS_LIB"):
+        return  # this is the sanitizer's own run
+    runtime = _sanitizer_runtime()
+    library = corelib.library("libcore_san.so", "core-lib-sanitize")
+    env = os.environ | {"OBS_LIB": str(library), "LD_PRELOAD": runtime, "ASAN_OPTIONS": "detect_leaks=0"}
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", str(FIRMWARE / "tests" / "test_obs_host.py"), "-q",
+         "-p", "no:cacheprovider", "-p", "no:xdist", "-k", "not without_data"],
+        capture_output=True, text=True, check=False, env=env,
+    )  # fmt: skip
+    assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-3000:]
+    passed = re.search(r"(\d+) passed", run.stdout)
+    assert passed and int(passed[1]) >= 190 and "skipped" not in run.stdout, run.stdout[-500:]
+    assert "runtime error" not in run.stderr and "AddressSanitizer" not in run.stderr
+
+
 def test_the_sanitizers_see_an_overflow_in_the_core(tmp_path):
     # the run above shows nothing unless the build would stop on a fault: a sum of 2^31 - 1
     # in a pilot's 20 ms sum, far past the channel's 2^24, overflows a product

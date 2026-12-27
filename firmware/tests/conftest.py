@@ -15,6 +15,7 @@ THIRD_PARTY = ("cmsis-core", "cmsis-device-h7", "freertos-kernel")
 
 sys.path[:0] = [str(REPO / "fpga"), str(FIRMWARE / "tests" / "host")]
 sys.path.append(str(REPO / "fpga" / "model" / "tests"))  # the model's limit cases, after this folder's own
+sys.path.append(str(REPO / "pyrx" / "tests"))  # the reader of pyrx's reference tracks
 
 from tb.conftest import env_switch, skip_or_fail  # noqa: F401
 from tb.support import PILOT_RECORDING, RECORDING
@@ -62,6 +63,15 @@ def needs_captures() -> None:
     for recording in (RECORDING, PILOT_RECORDING):
         if not (captures and (Path(captures) / recording).is_file()):
             skip_or_fail(f"PYRX_CAPTURES does not name the directory holding {recording}")
+
+
+def capture_file(captures: Path, name: str) -> Path:
+    """Path of a file in the captures directory, as the model's tests name one; the test
+    is skipped, or fails under the gate, without it."""
+    path = captures / name
+    if not path.is_file():
+        skip_or_fail(f"recording {name} not found in {captures}")
+    return path
 
 
 def needs_record() -> None:

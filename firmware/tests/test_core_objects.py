@@ -32,15 +32,22 @@ def test_no_fused_multiply_add_in_the_core_s_objects():
     assert {o.stem for o in objects} == {c.stem for c in (FIRMWARE / "core").glob("*.c")} and objects
     for obj in objects:
         text = _disassembly(obj)
-        # the loop's arithmetic is there to be read: double products and sums
-        assert "vmul.f64" in text and "vadd.f64" in text, obj.name
+        # the arithmetic is there to be read: double products and sums (the decode has one
+        # comparison in doubles, a product and a quotient)
+        assert "vmul.f64" in text and ("vadd.f64" in text or obj.stem == "nav"), obj.name
         assert FUSED.search(text) is None, f"{obj.name}: {FUSED.search(text)[0]}"
 
 
 def test_an_update_moves_no_structure_through_the_c_library():
     # the C library the programs link is its small one, whose memset and memcpy move a byte
     # at a time: a result cleared and copied through them cost more than a dump's
-    # arithmetic. Only a loop's start, once a track, clears its state that way
+    # arithmetic. Only a loop's start, once a track, clears its state that way; so do a
+    # decoder's and the store's, and a decoder that starts over clears its twenty counts;
+    # a data set from outside is copied in, once a satellite
+    moves = {
+        "loop": {(".text.loop_init", "memset")},
+        "eph": {(".text.eph_init", "memset"), (".text.eph_load", "memcpy")},
+    }
     for obj in _core_objects():
         text = subprocess.run(
             ["arm-none-eabi-objdump", "-dr", str(obj)], capture_output=True, text=True, check=True
@@ -51,7 +58,12 @@ def test_an_update_moves_no_structure_through_the_c_library():
             for section, body in zip(sections[1::2], sections[2::2])
             for m in re.finditer(r"R_ARM_THM_(?:CALL|JUMP24)\s+(mem\w+)", body)
         }
-        assert ".text.loop_update" in sections and calls == {(".text.loop_init", "memset")}, calls
+        if obj.stem == "nav":
+            # where the compiler places the start over is its choice: no copy anywhere
+            assert (".text.nav_init", "memset") in calls and {name for _, name in calls} == {"memset"}, calls
+        else:
+            assert calls == moves[obj.stem], (obj.name, calls)
+        assert f".text.{obj.stem}_{'update' if obj.stem == 'loop' else 'init'}" in sections
 
 
 def test_the_detector_sees_one(tmp_path):
@@ -87,7 +99,7 @@ def test_the_replay_links_the_objects_the_board_links():
     sources = {c.stem for c in (FIRMWARE / "core").glob("*.c")}
     assert {o for o in linked if Path(o).parent.name == "core" or Path(o).stem in sources} == objects
     # built once, with no option of a board or of the link: a change of an option leaves them
-    before = {o: (BUILD / "core" / o).stat().st_mtime_ns for o in ("loop.o",)}
+    before = {o: (BUILD / "core" / o).stat().st_mtime_ns for o in ("loop.o", "nav.o", "eph.o")}
     run = make("core-objects", "QUAD=1", "CLOCK=pll", "KERNEL=1")
     assert run.returncode == 0, run.stdout + run.stderr
     assert before == {o: (BUILD / "core" / o).stat().st_mtime_ns for o in before}
