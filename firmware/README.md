@@ -1,14 +1,17 @@
 # Firmware
 
-The receiver's microcontroller side, in C11. What exists is its first two layers: the
+The receiver's microcontroller side, in C11. What exists is its first three layers: the
 driver for the link to the FPGA core with the dump service on top of it, for a
-NUCLEO-H723ZG wired to the core's [LIFCL-40-EVN build](../fpga/targets/evn/README.md), and
+NUCLEO-H723ZG wired to the core's [LIFCL-40-EVN build](../fpga/targets/evn/README.md);
 the tracking loops of a channel, which make the step words of the next code period from
-each dump's sums. There is no acquisition and no position here yet, and the loops do not
-steer a channel yet: the service program commits steps from a fixed schedule where a loop
-would commit its own, so every dump the core must return is known from the model, and a
-run is judged dump for dump. Built with `LOOPS=1` it runs the loops beside that schedule,
-on recorded dumps kept in flash.
+each dump's sums; and the observation chain, which makes of the loops' results and the
+core's measurement latches the navigation data, the observations of every channel at the
+epochs of one receiver clock, a standalone fix of each epoch and a log of all of it.
+There is no acquisition here yet, and the loops do not steer a channel yet: the service
+program commits steps from a fixed schedule where a loop would commit its own, so every
+dump the core must return is known from the model, and a run is judged dump for dump.
+Built with `LOOPS=1` it runs the loops beside that schedule, on recorded dumps kept in
+flash, and with `OBS=1` the observation chain as well, on a recorded session.
 
 Everything here runs on a host and against the simulated core, and the five programs have
 run on the two boards: the identity, playback and damaged-frame programs on the rows that
@@ -18,16 +21,22 @@ slots returned the model's dumps for ten minutes with every commit shown in time
 loops have run on a host and, compiled for the processor, in an emulator
 ([The tracking loops' core](#the-tracking-loops-core)), and the service program built with
 them has run on the boards, where no word of a loop differed from its stream of record's
-([With the tracking loops](#with-the-tracking-loops)).
+([With the tracking loops](#with-the-tracking-loops)). The observation chain has run on a
+host and in the emulator, where it writes the model's logs
+([The observation chain](#the-observation-chain)); the service program built with it has
+run on a host and against the simulated core, and not on the boards.
 
 ```
 firmware/
   link/                    the portable link code: frames, registers, session, dump service
-  core/                    the tracking loops of one channel, portable: no link, no kernel
+  core/                    the tracking loops of one channel and the observation chain,
+                           portable: no link, no kernel
   targets/nucleo-h723zg/   the board (clocks, OCTOSPI, timer, console) and the programs
-  targets/qemu-mps2-an500/ the loops' replay program for an emulated Cortex-M7
+  targets/qemu-mps2-an500/ the replay programs of the loops and of the chain for an
+                           emulated Cortex-M7
   tests/                   the host tests; host/ drives the link code, cosim/ the simulated core
-  tools/                   generators, console checkers and row scripts for the board test
+  tools/                   generators, console checkers and row scripts for the board test,
+                           and the log's converter
   third_party/             CMSIS core, STM32H7 device files, FreeRTOS kernel (submodules)
 ```
 
@@ -74,7 +83,8 @@ The programs (`targets/nucleo-h723zg/`), each printing to the ST-LINK's serial c
 
 The `service` program has two shells around one pass: a bare loop (`KERNEL=0`) and three
 tasks under FreeRTOS (`KERNEL=1`), where a link task owns the link, a second task hands it
-requests through a queue and a third prints. Two movers put a frame's bytes on the link: the
+requests through a queue and a third prints; with the observation chain a fourth forms
+the epochs and the fixes. Two movers put a frame's bytes on the link: the
 processor's own loop (`MOVER=blocking`) and a channel of the MDMA, with the processor
 waiting for the frame's end (`MOVER=dma`).
 
@@ -142,6 +152,143 @@ a commit that was not shown in time is told to the loop. With the default 6,900 
 excerpts are 496,800 bytes, and the program takes 511,176 bytes of flash and 38,968 bytes
 of RAM more than without the loops.
 
+## The observation chain
+
+`core/` also holds what makes observations and a position of the loops' results. Each
+file is a module of the model ([`fpga/model`](../fpga/README.md#observations-and-a-fix))
+in C and gives the model's answers; the rules themselves, with their reasons, are in
+[From a dump to an observation](../docs/receiver-rules.md).
+
+| File | What it holds | The model's module |
+| --- | --- | --- |
+| `nav.[ch]` | the navigation data decode of a GPS L1 C/A channel as its dumps arrive: the bit phase, the frame, the time tag, the 300-bit blocks and the chain of words that pass parity | `fpgamodel.nav` |
+| `eph.[ch]` | the data sets a receiver keeps: for each satellite the one in use, the ionosphere parameters, the week | `fpgamodel.store` |
+| `obs.[ch]` | the receiver clock and, at each epoch, every channel's pseudorange, carrier phase, Doppler and C/N0 with the two flag bits and the causes behind them | `fpgamodel.obs` |
+| `fix.[ch]` | a standalone fix of one epoch: position, a clock for each system, velocity and clock drift, by least squares on the pseudoranges and Dopplers | `fpgamodel.fix` |
+| `olog.[ch]` | the log: a header, and every block, epoch, fix and event as a framed record | `fpgamodel.obslog` |
+| `obs_consts.h` | the constants of the five, written from the model's by `tools/gen_obs_consts.py` and committed | |
+
+A program gives the chain three things, in any order of arrival: every result of a slot's
+loop (`nav_dump` with the dump's prompt for a GPS L1 C/A slot, then `obs_dump` with the
+result and the decode's step), every block the decode completes (`eph_block`), and every
+measurement set it reads from the core (`obs_set`). `obs_epoch_ready` then gives the
+events and the epochs that are ready: a set's epoch once every slot the set holds has had
+the result of the dump that was under way at the strobe. A slot keeps the state of its
+last 16 results for that, so the same set gives the same epoch whenever it comes, and
+none, with an event, when it comes later. `fix_solve` takes an epoch and the store. None
+of it allocates, waits or calls a kernel. The receiver has room for 32 slots. It takes
+a sample rate as p samples in q milliseconds in lowest terms and refuses one with p over
+52,480 or q over 32,767: 38.4 MHz is 38,400 samples in one millisecond and 24 MHz 24,000,
+while 16.3676 MHz, 81,838 in five, is refused.
+
+What holds the chain to the model:
+
+| Build | Held to | Test |
+| --- | --- | --- |
+| the host's, without optimization and with `-O2` (`make core-lib`) | the model's own cases, made by hand, with the core beside the model: every dump, block, set, epoch and fix goes to both, and each answer of the core's is the model's in every field, a double by its bits. Then whole sessions: the streams and latch sets of each [session of record](../fpga/README.md#observations-and-a-fix) through the loops, the decode, the store, the observations, the fix and the log give the session's log of record byte for byte, five logs | `test_obs_host.py`, `test_obs_consts.py` |
+| the host's under the address and undefined-behavior sanitizers (`make core-lib-sanitize`) | the same file once more, two of the sessions among its cases, run clean | `test_sanitized.py` |
+| the Cortex-M7's objects in a session program on QEMU's `mps2-an500` (`make session-m7`) | four sessions of record and one made by hand with lost dumps, late commits and a clock set again: the same records in the same order, every integer, flag and cause, and every pseudorange and phase bit for bit; the Doppler and the C/N0 within a millionth of a hertz and of a decibel, a fix within a millimeter | `test_obs_m7.py` |
+| the service program with `OBS=1`, on the host and in the co-simulation | the chain behind the service's own handlers writes the model's log of the session excerpt byte for byte at each rate, and so does a session made by hand that holds what the parked one does not (fades, a sum near the wrap, a window without lock, a dropped sync); a lost dump, dumps lost past the excerpt's end and a late commit reach it; a record that finds the console full is dropped whole and counted | `test_service_obs.py`, a case of `test_cosim.py` |
+
+On the Cortex-M7 a pseudorange and a phase are made of integers and of sums and products
+that every binary64 rounds alike, so they are compared by their bits. The Doppler and the
+C/N0 are the loops' doubles and a fix rests on the library's sines, so those are held
+within limits ([as the loops' are](#the-tracking-loops-core)). Under QEMU, counted in
+instructions on the sessions of record: the decode of a dump takes about 250 and the
+observations' part of a dump about 280, beside a loop update's 605 to 858; a latch set
+of 19 slots with its epoch about 36,000, a fix about 110,000, and the bytes of a log
+record 10,000 to 17,000.
+
+### The log
+
+The log is a stream of framed binary records that shares the console with the programs'
+text lines. A frame is the byte `0xA5`, a type byte, the payload's length in 16 bits, the
+payload and a CRC-32 (zlib's) over type, length and payload; everything is little endian
+and nothing is padded. No text line begins with `0xA5`, and a line or a record is sent
+whole, so a reader takes a capture apart by first bytes and CRCs and goes around damage:
+a whole frame anywhere is a frame, and at the start of a line a `0xA5` that begins no
+whole frame is a damaged one, dropped with what follows it up to the next whole frame.
+`fpgamodel.obslog` reads and writes the format.
+
+| Type | Record | Payload, bytes | Fields |
+| --- | --- | --- | --- |
+| 1 | header | 17 | the format's version (1), the identity word of the core's image, the sample rate as a fraction of two 32-bit integers, the interval of the epochs in ms, the count of slots |
+| 2 | epoch | 23 and 38 a cell | the latch set's sequence number and sample count in 64 bits each, receiver time in ms of the week, the week (`0xFFFF` while unknown), the count of cells; then each cell |
+| 3 | block | 51 | the slot, the PRN, the block's first dump in 64 bits, the two bits before the block, its ten words of 30 bits with the data polarity applied |
+| 4 | fix | 87 | receiver time and week, the status, the satellites used as a 32-bit mask for GPS and for Galileo (bit PRN - 1), the position (ECEF, m), the receiver clock's error against each of the two systems' time (m), the velocity (m/s) and the clock's drift (m/s), binary64, zeros where the fix has none |
+| 5 | event | 2 | the code and the slot (`0xFF` when it is no slot's) |
+
+A cell of an epoch is one channel's observation: the system's letter, the PRN, the signal
+(0 GPS L1 C/A, 1 GPS L5, 2 Galileo E5a, 3 Galileo E1), a byte of flags (bits 0 and 1 the
+lost-lock and half-cycle bits of the RINEX indicator, bit 2 a phase is given, bit 3 the
+dump under way at the strobe was lost), the causes of the lost-lock bit in 16 bits, and
+the pseudorange (m), the carrier phase (cycles, 0 when none is given), the Doppler (Hz)
+and the C/N0 (dB-Hz) as binary64. A fix's status is 0 for a fix, 1 for fewer satellites
+than unknowns, 2 for a geometry too weak (a GDOP over 30), 3 for pseudoranges that
+contradict each other, 4 for an iteration that did not settle. The events: 1 a track
+ended, 2 a channel's time tag dropped, 3 the clock set, 4 the clock set again, 5 a latch
+set skipped, 6 a latch set that came too late, 7 a sequence number that repeated, 8 a new
+data set became a satellite's current one. `core/obs_consts.h` names the codes and the
+cause bits.
+
+`tools/log2rinex.py LOG --obs OUT.obs --nav OUT.nav` writes the RINEX observation and
+navigation files of a log, or of a console capture with the text lines between the
+records: every epoch through `pyrx`'s writer, a phase left blank where the receiver gave
+none, and the GPS data sets the log's blocks complete. On the logs of record its files
+are byte for byte the ones `pyrx`'s writers give for the model's epochs and store, and
+`pyrx-pvt` and `pyrx-rtk` read them (`test_log2rinex.py`).
+
+### In the service program
+
+Built with `OBS=1` (which needs `LOOPS=1` and `SET_READ=1`;
+`targets/nucleo-h723zg/service_obs.c`), the service program runs the chain beside the
+loops. As for the loops, the chain cannot run on the board's channels, whose samples are
+the pins' constant levels: it runs on an excerpt of a session of record kept in flash,
+ten tracks of the parked recordings over 30.3 s (five GPS L1 C/A slots, the GPS L5
+pilots of four of those satellites and a Galileo E5a pilot) with the 303 latch sets the
+model took of them. `tools/gen_session.py` writes the excerpt, 794,544 bytes, and beside it the
+model's log of the same tracks at the rate asked for, `OBS_HZ` observations a second
+(`build/session_<hz>.olog`). The image with the chain takes 963,916 bytes of the
+megabyte of flash, with the loops' excerpts cut to 1,000 dumps for it, and the chain's
+state, 159,960 bytes, lies in the AXI SRAM (the link's buffers stay in the DTCM).
+
+What runs where:
+
+- **Where a dump is served** (the link task, or the bare loop's pass): each dump of a
+  slot gives the chain the next dump of the slot's track, through the decode's step and
+  the observations' part of a dump. A dump the link lost is given as lost, and a commit
+  that was not shown in time is told.
+- **At a strobe**: the measurement period is a hundred code periods, so the core's own
+  strobes come at the session's rate, and each real set is read and checked as without
+  the chain. A set of the excerpt goes into the chain at a strobe that finds every slot
+  at the dump that was under way at that set (a slot that is there takes no more dumps of
+  its track until then), so no record depends on the periods of the board's slots.
+- **Between passes** (a task of its own below the link's and the traffic's, or the bare
+  loop between two passes): the blocks into the store, the set's epoch, its fix, and
+  every record of the log into the console's queue.
+- **The console**: a text line is queued whole and never dropped; a record is queued
+  whole or, when the queue has no room for it, dropped and counted.
+
+At the excerpt's end the chain is set up anew and the excerpt starts over, as the log
+does with a new header. Each second the program prints an `O` line (since the setup: the
+dumps given to the chain, the sets, the epochs, the fixes, the records queued and
+dropped, the excerpt's restarts, the lost dumps and late commits told) and an `OT` line
+(for the decode's step, the observations' part of a dump, a set's epoch work and a fix:
+the timer counts spent, the calls and the longest call).
+
+`tools/check_obs.py CONSOLE --log build/session_<hz>.olog` holds the records of a console
+capture to the model's log, around again each time the excerpt starts over, by the rule
+of the emulator's test: equal in every integer, flag and cause and in every pseudorange
+and phase bit, the Doppler and the C/N0 within a millionth, a fix within a millimeter
+(3 mm for a clock, 1 mm/s for the velocity and the drift). Records may be missing only
+when the program's own count says it dropped some.
+
+| Verdict              | Exit | Meaning |
+| -------------------- | ---- | ------- |
+| `EQUAL`              | 0    | every record of the run is the log's, in the log's order |
+| `DIFFERS`            | 1    | a record is not the log's (the first one is named), a frame arrived damaged, or records are missing that the program does not count as dropped |
+| `NOTHING TO COMPARE` | 2    | no whole run in the capture, no record, or no line with the program's counts |
+
 ## Building and testing on a host
 
 The tests need a C compiler, `arm-none-eabi-gcc`, `qemu-system-arm`, the three submodules,
@@ -207,9 +354,12 @@ What the tests cover:
   `test_read.py`, `test_write.py`, `test_counters.py`, `test_check_writes.py`,
   `test_session.py`, `test_slot.py`, `test_dump.py`, `test_set_read.py`, `test_pass.py`,
   `test_in_time.py`, `test_ratio.py`). `test_sanitized.py` runs them once more with the
-  library built under the address and undefined-behavior sanitizers. `link/fpga_regs.h` is
+  library built under the address and undefined-behavior sanitizers, and the service's
+  host program with it. `link/fpga_regs.h` is
   generated from the model's register map, and `test_regs_header.py` compares it.
 - **The loops' core.** The table [above](#the-tracking-loops-core).
+- **The observation chain.** The table [above](#the-observation-chain); `test_log2rinex.py`
+  for the log's converter.
 - **The target builds.** `test_target_builds.py` builds every program with each option;
   `test_sources.py` and `test_third_party.py` check what the sources and the build must and
   must not carry.
@@ -228,8 +378,9 @@ What the tests cover:
   an acknowledgment, a step pair and a code load (the first two are found and sent again,
   the last ends the run), read measurement sets and write a playback memory beside the
   service, program a slot while the others are served, offer an image of one channel
-  (refused before any write to a slot), and run the loops on three slots through an
-  excerpt's end.
+  (refused before any write to a slot), run the loops on three slots through an
+  excerpt's end, and run the observation chain on two of them through its excerpt's end
+  (cut after one latch set there: no epoch is reached beside the simulated core).
 
 What the co-simulation does not cover: nothing of the board runs in it. The clock tree, the
 OCTOSPI with either mover, the timer capture, the console and the FreeRTOS shell are compiled
@@ -326,6 +477,12 @@ that second ends in), and a record that counts fewer gets no verdict. A record f
 the `SERVICE` line named the excerpt's length is judged without that bound, and the
 verdict says so when a dump was lost.
 
+A row with `OBS=1` (and `OBS_HZ`) runs the observation chain as well
+([In the service program](#in-the-service-program)). After the service's verdict the row
+script holds the records of the same console to the model's log with `check_obs.py`,
+prints that verdict behind the first (`HOLDS; records EQUAL`) and exits with the worse
+status of the two.
+
 A mark is the program's own: the dump after which a commit was not shown to be in time, or
 the last one before a dump was lost. The service needs the ten-channel image and the edges
 on the event input (without them it programs no slot), and two settings beside them:
@@ -356,6 +513,10 @@ D KERNEL=1 QUAD=1 CLOCK=pll PRESCALER=7 SSHIFT=1 IOSPEED=0 MOVER=dma SET_READ=1
 E KERNEL=1 QUAD=1 CLOCK=pll PRESCALER=7 SSHIFT=1 IOSPEED=0 MOVER=dma SET_READ=1 BULK=1
 F1 KERNEL=1 QUAD=1 CLOCK=pll PRESCALER=7 SSHIFT=1 IOSPEED=0 MOVER=dma SET_READ=1 PERIOD_SAMPLES=30000
 G KERNEL=1 QUAD=1 CLOCK=pll PRESCALER=7 SSHIFT=1 IOSPEED=0 MOVER=dma SET_READ=1 SECONDS=600
+# O: the observation chain beside the loops, at 1, 5 and 10 observations a second
+O1 KERNEL=1 QUAD=1 CLOCK=pll PRESCALER=7 SSHIFT=1 IOSPEED=0 MOVER=dma SET_READ=1 LOOPS=1 OBS=1 OBS_HZ=1 SECONDS=120
+O5 KERNEL=1 QUAD=1 CLOCK=pll PRESCALER=7 SSHIFT=1 IOSPEED=0 MOVER=dma SET_READ=1 LOOPS=1 OBS=1 OBS_HZ=5 SECONDS=120
+O10 KERNEL=1 QUAD=1 CLOCK=pll PRESCALER=7 SSHIFT=1 IOSPEED=0 MOVER=dma SET_READ=1 LOOPS=1 OBS=1 OBS_HZ=10 SECONDS=120
 ```
 
 ```
@@ -563,6 +724,10 @@ updates compared are those whose step words were checked against the excerpt's.
   of 16 settings: one lane and four at 4.27, 16 and 21.3 MHz and at 32 MHz sampled half a
   clock late, on the boot clock with the blocking mover, and one lane and four at 25 MHz
   on the PLL, sampled on time and half a clock late, with each mover.
+
+### With the observation chain
+
+The rows O have not been run on the boards.
 
 ## Third-party sources
 
