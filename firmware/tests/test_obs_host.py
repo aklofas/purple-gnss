@@ -435,7 +435,7 @@ globals().update(DECODE_CASES | STORE_CASES | RULES_CASES | LATCH_CASES | FIX_CA
 
 def test_the_model_s_cases_are_run():
     # by number, so that a case renamed or marked in the model's files is missed here
-    assert len(DECODE_CASES) == 38 and len(STORE_CASES) == 24
+    assert len(DECODE_CASES) == 41 and len(STORE_CASES) == 26
     assert not set(DECODE_CASES) & set(STORE_CASES)
     # and a case run from here goes through the core: its dumps and its blocks are counted
     dumps, sets = Decoder.taken, Store.compared
@@ -490,6 +490,34 @@ def test_a_dump_that_is_not_after_the_last_is_not_taken(obs):
     for n, p in enumerate(prompts.tolist()):
         model.dump(n, p)
     assert same_step(dec.dump(len(prompts), 1000), model.dump(len(prompts), 1000))
+
+
+def test_a_decoder_begun_again_begins_as_a_new_one(obs):
+    # a structure that has decoded one channel is given to another: nothing of the first
+    # is left in it, the last dump it took among it
+    prompts = handmade.lnav_prompts(handmade.subframes(4801, 3), 7, 4007).tolist()
+    dec = obslib.Nav(obs, 4)
+    for n, p in enumerate(prompts):
+        last = dec.step(n, -p)
+    assert last.tagged and last.inverted
+    obs.lib.nav_init(dec.state, 9)
+    assert dec.state.raw == obslib.Nav(obs, 9).state.raw
+    model = nav.Decoder(9)
+    for n, p in enumerate(prompts):
+        assert same_step(dec.dump(n, p), model.dump(n, p)), n
+    assert model.tagged and not model.inverted
+
+
+def test_the_core_s_step_without_a_phase_and_with_a_block(obs):
+    # what the model has as None and as a block the core's step has as numbers: a phase of
+    # -1 until one is committed, and has_block at 1 with a block and at 0 without
+    prompts = handmade.lnav_prompts(handmade.subframes(4801, 3), 7, 4007).tolist()
+    dec = obslib.Nav(obs, 4)
+    steps = [dec.step(n, p) for n, p in enumerate(prompts)]
+    assert {s.phase for s in steps[:3499]} == {-1} and {s.phase for s in steps[3499:]} == {7}
+    blocks = [n for n, s in enumerate(steps) if s.events & NAV_EV_BLOCK]
+    assert blocks == [4007 + 7200 - 1, 4007 + 12000 - 1, 4007 + 18000 - 1]
+    assert [s.has_block for s in steps] == [int(n in blocks) for n in range(len(steps))]
 
 
 def test_a_prompt_outside_32_bits_does_not_reach_the_core(obs):
@@ -633,6 +661,104 @@ def test_a_page_with_another_data_id_is_not_taken(sf_id, data_id):
     assert [b.sf_id for b in blocks] == [
         f[0] for i, f in enumerate(frames) if data_id == 1 or i != at
     ]
+
+
+@pytest.mark.parametrize("at", [0, 2], ids=["first", "third"])
+@pytest.mark.parametrize("sf_id", [0, 6, 7])
+def test_a_block_whose_id_is_no_subframe_s_is_not_taken(sf_id, at):
+    # a HOW can pass parity with an ID of 0, 6 or 7 and the count of its place, here with a
+    # page's words behind it: that is no block and no header to name a frame by
+    frames = handmade.subframes(4801, 7, 3)
+    bits = handmade.lnav_bits(frames).reshape(7, 300)
+    bits[at] = page(sf_id, frames[at][1], 1)
+    both = Decoder(4)
+    prompts = handmade.bit_prompts(bits.ravel(), 4007).tolist()
+    steps = [both.dump(n, p) for n, p in enumerate(prompts)]
+    assert [s.block.first_dump for s in steps if s.block] == [
+        handmade.first_dump(4007, i) for i in range(7) if i != at
+    ]
+    # as the stream's first subframe it leaves the frame to the next pair of headers; in
+    # a frame that stands it is dropped alone
+    named = handmade.first_dump(4007, 1 if at == 0 else 0) + 7200 - 1
+    assert steps[named - 1].chain_end == -1 and steps[named].chain_end == named
+    assert [n for n, s in enumerate(steps) if s.events & NAV_EV_TAG] == [named]
+    assert not any(s.events & NAV_EV_TAG_DROPPED for s in steps) and steps[-1].tagged
+
+
+@pytest.mark.parametrize("turned", [False, True], ids=["zeros", "ones"])
+@pytest.mark.parametrize("sf_id", [1, 2, 3])
+def test_a_flat_block_in_a_frame_that_stands_is_not_taken(sf_id, turned):
+    # the fourth subframe, a 1, a 2 or a 3, is sent with every field zero. With the signs
+    # turned inside the third it is received as all ones against the polarity the frame
+    # was named in, and is no more a block than as all zeros
+    frames = handmade.subframes(4801, 7, (sf_id + 1) % 5 + 1)
+    frames[3] = (sf_id, frames[3][1], {name: 0 for name in handmade.FIELDS[sf_id]})
+    bits = handmade.lnav_bits(frames)
+    assert frames[3][0] == sf_id and not bits[3 * 300 + 60 : 4 * 300].any()
+    prompts = handmade.lnav_prompts(frames, 7, 4007)
+    if turned:
+        prompts[handmade.first_dump(4007, 2) + 2000 :] *= -1  # the third fails by it
+    both = Decoder(4)
+    blocks = [s.block for s in (both.dump(n, p) for n, p in enumerate(prompts.tolist())) if s.block]
+    assert [b.first_dump for b in blocks] == [
+        handmade.first_dump(4007, i) for i in (0, 1, 2, 4, 5, 6) if not (turned and i == 2)
+    ]
+    assert both.model.tagged and both.model.inverted == turned
+
+
+def ending_in_zeros() -> np.ndarray:
+    """A word that is not all zeros, follows a word that ends in two zeros and ends in two
+    itself: it passes parity wherever a word of zeros does."""
+    for value in range(1, 2**24):
+        data = np.array([value >> (23 - i) & 1 for i in range(24)], dtype=np.uint8)
+        word = lnav.encode_word(data, 0, 0)
+        if not (word[28] or word[29]):
+            return word
+    raise AssertionError("no such word")
+
+
+@pytest.mark.parametrize(
+    "words, taken",
+    [("00000000", False), ("W0000000", True), ("0W000000", True), ("0000000W", True),
+     ("0WWWWWWW", True), ("WWWWWWWW", True)],
+)  # fmt: skip
+def test_a_block_is_flat_only_with_eight_words_of_zeros(words, taken):
+    # words 3 to 10 of a subframe 1 as zeros and as one other word: with a word that is
+    # not zeros anywhere among the eight, and with eight equal words that are not zeros,
+    # the block is data
+    word, zeros = ending_in_zeros(), np.zeros(30, dtype=np.uint8)
+    frames = handmade.subframes(4801, 7, 5)
+    bits = handmade.lnav_bits(frames).reshape(7, 300)
+    bits[1, 60:] = np.concatenate([word if w == "W" else zeros for w in words])
+    both = Decoder(4)
+    prompts = handmade.bit_prompts(bits.ravel(), 4007).tolist()
+    blocks = [s.block for s in (both.dump(n, p) for n, p in enumerate(prompts)) if s.block]
+    assert [b.first_dump for b in blocks] == [
+        handmade.first_dump(4007, i) for i in range(7) if taken or i != 1
+    ]
+    assert both.model.tagged and both.model.chain_end == len(prompts) - 1
+
+
+@pytest.mark.parametrize("sign", [1, -1], ids=["as sent", "inverted"])
+def test_a_tlm_that_fails_parity_is_no_header_whichever_of_its_bits_fail(sign):
+    # the first two TLMs with some of their six parity bits turned, every choice of them
+    # in turn (one of them is the word that would pass, received inverted, if the two bits
+    # before it were not turned with it): neither is a header in either polarity, and the
+    # frame is named by the third and the fourth
+    frames = handmade.subframes(4801, 4)
+    named = handmade.first_dump(4007, 2) + 7200 - 1
+    for turned in range(1, 64):
+        bits = handmade.lnav_bits(frames)
+        for first in (0, 300):
+            bits[first + 24 : first + 30] ^= np.array([turned >> k & 1 for k in range(6)], dtype=np.uint8)
+        both = Decoder(4)
+        prompts = (sign * handmade.bit_prompts(bits, 4007)).tolist()
+        steps = [both.dump(n, p) for n, p in enumerate(prompts)]
+        assert steps[named - 1].chain_end == -1 and steps[named].chain_end == named, turned
+        assert [n for n, s in enumerate(steps) if s.events & NAV_EV_TAG] == [named], turned
+        assert [s.block.first_dump for s in steps if s.block] == [
+            handmade.first_dump(4007, i) for i in (2, 3)
+        ], turned
 
 
 def frozen(name: str):

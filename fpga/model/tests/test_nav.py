@@ -228,20 +228,40 @@ def test_a_block_chains_from_the_two_bits_received_before_it(bit):
     assert at(steps, NAV_EV_TAG_DROPPED) == [] and steps[-1].tagged
 
 
+@pytest.mark.parametrize("sign", [1, -1], ids=["as sent", "inverted"])
 @pytest.mark.parametrize("before, chained", [((1,), (0, 0)), ((1, 0), (1, 0))])
-def test_the_first_block_chains_from_the_bits_the_stream_holds_before_it(before, chained):
+def test_the_first_block_chains_from_the_bits_the_stream_holds_before_it(before, chained, sign):
     # the frame begins at the second or the third bit of the stream. Two bits before it
     # are the two its first word is checked against; one bit is not two, and zeros stand
-    # in their place whatever that bit is
+    # in their place whatever that bit is. Received inverted, they are zeros in the
+    # polarity the frame is found in
     start = BIT_START + 7 + 20 * len(before)
     first = encode_subframe(1, 5044, handmade.FIELDS[1], *chained)
     rest = handmade.lnav_bits(handmade.subframes(5045, 2, sf_id=2))
     bits = np.concatenate([np.array(before, dtype=np.uint8), first, rest])
-    _, steps = run(handmade.bit_prompts(bits, BIT_START + 7))
+    _, steps = run(sign * handmade.bit_prompts(bits, BIT_START + 7))
     blocks = [s.block for s in steps if s.block is not None]
     assert [b.first_dump for b in blocks] == [handmade.first_dump(start, i) for i in range(3)]
     assert (blocks[0].d29, blocks[0].d30) == chained
     assert decode_subframe(blocks[0].bits, *chained).tow_s == 5044 * 6 - 6
+
+
+@pytest.mark.parametrize("before", [(0, 1), (1, 0), (1, 1)])
+def test_a_first_word_that_does_not_chain_from_the_two_bits_before_it_is_no_header(before):
+    # the frame begins at the third bit of the stream and its first word was made to follow
+    # two zeros; the stream holds other bits there, either of them or both. That word
+    # fails against them, so the first pair of headers names no frame: the second one
+    # does, and the first block is not among the decoded ones
+    start = BIT_START + 7 + 20 * 2
+    frames = handmade.lnav_bits(handmade.subframes(5044, 4))
+    bits = np.concatenate([np.array(before, dtype=np.uint8), frames])
+    _, steps = run(handmade.bit_prompts(bits, BIT_START + 7))
+    named = handmade.first_dump(start, 1) + PAIR - 1
+    assert all(s.chain_end == -1 for s in steps[:named]) and steps[named].chain_end == named
+    assert at(steps, NAV_EV_TAG) == [named]
+    assert [s.block.first_dump for s in steps if s.block] == [
+        handmade.first_dump(start, i) for i in (1, 2, 3)
+    ]
 
 
 def test_the_time_goes_on_across_the_end_of_the_week():
@@ -395,16 +415,21 @@ def test_the_polarity_is_read_at_a_subframe_s_first_word():
     assert at(steps, NAV_EV_BLOCK)[-2] == read + 9 * WORD
 
 
-def test_a_header_pair_that_contradicts_the_tag_drops_it():
+@pytest.mark.parametrize("sign", [1, -1], ids=["as sent", "inverted"])
+def test_a_header_pair_that_contradicts_the_tag_drops_it(sign):
     # after three subframes the count jumps by one: the next pair of headers names another
     # time for the frame and the tag goes; the pair after it names a frame again
     frames = handmade.subframes(5044, 3) + handmade.subframes(5048, 4, sf_id=4)
-    dec, steps = run(handmade.lnav_prompts(frames, PHASE, START))
+    dec, steps = run(sign * handmade.lnav_prompts(frames, PHASE, START))
     dropped = handmade.first_dump(START, 3) + PAIR - 1
     again = handmade.first_dump(START, 4) + PAIR - 1
     assert at(steps, NAV_EV_TAG_DROPPED) == [dropped]
     assert at(steps, NAV_EV_TAG) == [START + PAIR - 1, again]
     assert not any(s.tagged for s in steps[dropped:again]) and steps[again].tagged
+    # the data polarity goes with the tag and is read again with the next one
+    assert all(s.inverted == (sign < 0) for s in steps[START + PAIR - 1 : dropped])
+    assert not any(s.inverted for s in steps[dropped:again])
+    assert steps[again].inverted == (sign < 0)
     # the chain of words goes with the frame and stands again with the next one
     assert steps[dropped - 1].chain_end == dropped - 1 - (dropped - START) % WORD
     assert all(s.chain_end == -1 for s in steps[dropped:again])
@@ -506,9 +531,12 @@ def test_lost_dumps_count_as_prompts_of_zero():
     ]
 
 
-def test_a_longer_gap_starts_the_decoder_over():
+@pytest.mark.parametrize("start", [START, START - PHASE])
+def test_a_longer_gap_starts_the_decoder_over(start):
+    # with the bit edges at phase 7 and on the windows' own count, where the committed
+    # phase is the first of the twenty
     frames = handmade.subframes(5044, 4)
-    prompts = handmade.lnav_prompts(frames, PHASE, START)
+    prompts = handmade.lnav_prompts(frames, start % 20, start)
     dec = Decoder(4)
     for n in range(15000):
         step = dec.dump(n, int(prompts[n]))
@@ -516,6 +544,59 @@ def test_a_longer_gap_starts_the_decoder_over():
     step = dec.dump(15000 + GAP_LIMIT + 1, 1000)
     assert step.events == NAV_EV_RESTART and step.phase is None and not step.tagged
     assert dec.start == 15000 + GAP_LIMIT + 1
+
+
+@pytest.mark.parametrize("left", ["an edge counted", "the other sign"])
+def test_a_longer_gap_leaves_nothing_of_the_window_under_way(left):
+    # the gap comes 30 dumps into the first window, before any bit phase: the decoder
+    # starts over without an event. Its new window counts from nothing: an edge counted
+    # before the gap is not in it, and the first prompt after the gap has none before it
+    # to differ from. So four edges at the window's first phase are four, and not clear;
+    # a fifth makes the window clear
+    before = np.full(BIT_START + 30, 1000)
+    if left == "an edge counted":
+        before[BIT_START + 20 :] = -1000  # at the first phase of the window under way
+    again = len(before) + GAP_LIMIT + 1
+    after = np.full(SYNC_WINDOW, -1000)
+    for a in (20, 60):
+        after[a : a + 20] = 1000  # edges 20, 40, 60 and 80 dumps after the gap
+    for fifth in (False, True):
+        if fifth:
+            after[100:] = 1000
+        dec = Decoder(4)
+        steps = [dec.dump(n, int(p)) for n, p in enumerate(before)]
+        steps += [dec.dump(again + n, int(p)) for n, p in enumerate(after)]
+        assert dec.start == again and steps[len(before)].events == 0
+        assert [s.events for s in steps[:-1]] == [0] * (len(steps) - 1)
+        assert steps[-1].events == (NAV_EV_PHASE if fifth else 0)
+        assert steps[-1].phase == (again % 20 if fifth else None)
+
+
+@pytest.mark.parametrize("inverted", [False, True])
+def test_a_longer_gap_leaves_nothing_of_the_bit_under_way(inverted):
+    # the gap comes ten prompts into a bit. After it the first bit of the first preamble
+    # stands on the limit, as 20 prompts that sum to -1 for a 1 and to nothing for a 0
+    # (received inverted, it is the 0), and the ten prompts before the gap pull the other
+    # way: the bit reads as it was sent only if it is summed from nothing
+    frames = handmade.subframes(5044, 3)
+    bits = handmade.lnav_bits(frames) ^ int(inverted)
+    first = handmade.lnav_prompts(frames, PHASE, START)[: COMMIT + 18]
+    first[COMMIT + 8 :] = 1000 if bits[0] else -1000
+    start = BIT_START + 7
+    prompts = handmade.bit_prompts(bits, start)
+    prompts[start : start + 20] = 0
+    prompts[start + 19] = -int(bits[0])
+    dec = Decoder(4)
+    steps = [dec.dump(n, int(p)) for n, p in enumerate(first)]
+    assert steps[-1].phase == PHASE
+    again = len(first) + GAP_LIMIT + 1
+    steps = [dec.dump(again + n, int(p)) for n, p in enumerate(prompts[BIT_START:])]
+    assert steps[0].events == NAV_EV_RESTART and dec.start == again
+    blocks = [s.block for s in steps if s.block is not None]
+    assert [b.first_dump for b in blocks] == [
+        handmade.first_dump(again + 7, i) for i in range(3)
+    ]
+    assert steps[-1].inverted == inverted
 
 
 def test_dumps_are_taken_in_order():
