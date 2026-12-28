@@ -125,6 +125,16 @@ def test_an_accuracy_index_of_ten_is_not_usable():
         assert (st.usable("G", 4, WEEK, 28800.0) is not None) == served
 
 
+def test_an_orbit_needs_an_axis_above_zero_and_no_more():
+    # the least square root of the semi-major axis a set can carry is one count of its
+    # field: far from any satellite's, and an orbit that can be evaluated all the same
+    for sqrt_a, served in ((2**-19, True), (1.0, True), (0.0, False)):
+        st = Store()
+        take(st, issue(149, sqrt_a=sqrt_a))
+        assert st.current["G", 4].eph.sqrt_a == sqrt_a
+        assert (st.usable("G", 4, WEEK, 28800.0) is not None) == served
+
+
 def test_the_fit_interval_of_four_hours():
     st = Store()
     take(st, issue(149))  # reference time 28,800 s, the flag clear
@@ -337,6 +347,16 @@ def test_half_a_week_from_a_subframe_1_is_before_it():
     assert st.weeks(18.0) == {("G", 4): week}
     assert st.weeks(17.0) == {("G", 4): week + 1}
     assert st.week(18.0) == week and st.week(17.0) == week + 1
+
+
+def test_a_week_number_names_the_week_nearest_the_last():
+    # a 10-bit number is counted on from the week named last, up to 511 weeks after it
+    # and 512 before: the number half the count away, on either side, is the week before
+    for last, wn, on in ((142, 653, 511), (142, 654, -512), (600, 88, -512), (600, 87, 511)):
+        st = Store()
+        st.block(sf1(4, last))
+        st.block(sf1(9, wn, COUNT + 5))
+        assert st.weeks(28830.0) == {("G", 4): full_week(last), ("G", 9): full_week(last) + on}
 
 
 # The reference tracks
