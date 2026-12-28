@@ -8,7 +8,9 @@ NCOs, the latches that time measurements and outside events, and the link to the
 is slower is the firmware's: acquisition, the tracking loops that steer the NCOs from the
 channels' sums, bit and frame sync, the navigation data and the position. The loops are
 here as well, in the model, as the benches close them around the RTL
-([Closed-loop tracking](#closed-loop-tracking)).
+([Closed-loop tracking](#closed-loop-tracking)), and so is what follows them, from a
+loop's results to observations, a fix and a log, as the reference the firmware's C is
+held to ([Observations and a fix](#observations-and-a-fix)).
 
 ```
 fpga/
@@ -514,6 +516,24 @@ plus the step words over the samples from `CH_START_SAMPLE` on.
 
 A disabled channel keeps its NCO phases, so one enabled again without the three phase words
 starts from where it stopped: write them before every enable, for the code phase's sake.
+
+The latch gives the phase modulo one cycle, and the whole cycles between two strobes are
+the receiver's to count. `fpgamodel.obs.Turns` counts them from the step words the loop
+wrote: the word of a dump's result is in force from the second code period after that
+dump, and with every period between two strobes taken as equally long the words give the
+phase's advance to a small part of a cycle. The latched phases give its fraction exactly,
+so the estimate only has to name the whole turns; what it is off by after that is kept as
+a residual, and a count whose residual is over a quarter of a cycle is not believed (the
+phase then carries the lost-lock bit). The words of the last 19 periods are kept, so a
+set that comes some dumps after its strobe is still counted from the words that were in
+force at it.
+
+A strobe's latches are taken as one record, a latch set: the strobe's sequence number,
+its sample count and the four words of every channel the set holds, read under the one
+`MEAS_SEQ` check. The sequence number, the sample count and the dump counts are extended
+by their differences from one set to the next (`fpgamodel.obs.Extender`), so none wraps
+in a run of any length, as long as a counter moves by less than half its range between
+two sets.
 
 `fpgamodel.channel.Channel.measurement` returns the latch's first four words for the model;
 its `sample`, like `Dump.sample`, is the channel's own count of the samples it processed
@@ -1275,6 +1295,69 @@ two-channel core over SPI, its pilot channel started where the model's stood 2,0
 after the sync, one lane serving both channels: 4,700 C/A dumps,
 1,185 pilot dumps and 118 common latches, every dump, step word and latch equal to what the
 model's two loops give on the same samples.
+
+## Observations and a fix
+
+What the firmware makes of the loops' results is in the model too: the navigation data,
+the observations of every channel at the epochs of one receiver clock, a standalone fix
+and the receiver's log. [From a dump to an observation](../docs/receiver-rules.md) states
+the rules and how they differ from `pyrx`'s, which sees a whole recording; the modules
+below hold them in the form of a receiver that runs, every decision a function of what a
+channel has given up to a dump, and are what
+[the firmware's C](../firmware/README.md#the-observation-chain) repeats.
+
+| Module | What it holds | Its tests (`fpga/model/tests/`) |
+|---|---|---|
+| `fpgamodel.nav` | the navigation data decode of a GPS L1 C/A channel as the dumps arrive: the bit phase, the frame, the time tag, the blocks, the chain of words that pass parity | `test_nav.py`: prompts made by hand, where every decision's dump is known, and the reference tracks' prompts, where `pyrx`'s decode of the whole track says what the bits, the subframes and the time are |
+| `fpgamodel.store` | the data sets a receiver keeps: how a set is assembled, which is current, when it may be used, the week the satellites name | `test_store.py` |
+| `fpgamodel.obs` | the receiver clock, the pseudorange in integers to its last step, the carrier's whole turns, when a channel gives an observation and a phase, the two flag bits and their causes, the epochs | `test_obs_latch.py` (the arithmetic between a latch and an observation), `test_obs_rules.py` (results, decode steps and strobes made by hand) |
+| `fpgamodel.fix` | a standalone fix of an epoch in plain binary64 arithmetic, its contract with another language in the module's text | `test_fix.py`: `pyrx`'s solver on the recorded sessions, 36 skies made by hand (`fix_cases.py`), the fixes that cannot be had |
+| `fpgamodel.obslog` | the log: framed records that share a console with text, and a reader that goes around damage | `test_obslog.py` |
+| `fpgamodel.session` | a session: the tracks of one recording under one receiver clock and a measurement strobe, its file, and the two drivers of the rules | `test_sessionfile.py`, and the three below |
+
+The rules are measured against `pyrx` in two steps, on the two sets of
+[Against pyrx on the recordings](#against-pyrx-on-the-recordings), each at observations
+every second and every 100 ms:
+
+- **Rules against rules** (`test_rules_against_pyrx.py`). The rules are driven by `pyrx`'s
+  own reference tracks (`session.from_tracks`) and laid beside the observations `pyrx`'s
+  builder makes of the same tracks, cell by cell. Where both give a value it is the same
+  one: phase, Doppler and C/N0 bit for bit, the pseudorange within the rounding of
+  `pyrx`'s time of the week in seconds. Where they differ in what they give, the cell
+  falls in a named class, each the consequence of a rule that cannot look ahead (the
+  rules page's [last section](../docs/receiver-rules.md#where-the-two-forms-differ)),
+  the count of every class is pinned, and the class for anything else is empty.
+- **Loops against loops** (`test_loops_under_rules.py`). The recorded sessions, the
+  model's loops on the model's channels, against the same rules on `pyrx`'s tracks at the
+  same strobes. Parked, from 5 s into a track, every track is inside a budget: the
+  pseudoranges within 1 m (L1 C/A) and 0.5 m (the pilots), the phase difference constant
+  within 0.05 cycle and within 0.01 cycle of a whole number of cycles, the Dopplers
+  within 5 cm/s RMS and the C/N0 within 3 dB, with each track's own limit pinned at one
+  and a half times what it measures. On the drive the two sets of loops do not see the
+  same fades, and what each side gives is pinned track by track.
+
+**The sessions of record** (`record_sessions.py`, `test_sessions_of_record.py`) are what
+a receiver in another language is compared with. A session is a set's
+[streams of record](#the-arithmetic) run together under a measurement strobe that runs
+free until the clock is set and falls on the clock's grid from then on; its file holds
+the clock, the strobes and every strobe's latch set, and names the streams it stands on
+(`fpgamodel.session` has the layout). There are five: the parked and the drive set at
+1 s and at 100 ms, and the parked set at 1 s started with the data sets its own run
+decoded. The model's log of a session (`session.run`, then `session.log`: the decode, the
+store, the observations, a fix after every epoch) is its log of record. Sessions and
+logs are kept beside the streams, under `loops/record/sessions/` and `loops/record/logs/`
+of the captures directory, with their digests in `sessions_of_record.sha256` and
+`logs_of_record.sha256` beside the tests. A receiver that is given a session's streams
+and latch sets must write the log of record byte for byte, as the firmware's core does on
+a host; the logs' doubles are those of the C library they were made on, so on another
+library the Doppler, the C/N0 and a fix are held within limits and everything else by
+its bits.
+
+The model's fix makes `pyrx.pvt.solve_epoch`'s decision with the same satellites at every
+epoch of every session and is within a millimeter of its position (`test_fix.py`). The
+parked set gives a fix once its first data sets are whole, at the last of its 18 epochs
+at 1 s, and at all 18 when started with them; the drive, which decodes the data sets of
+three satellites in its minute, gives none.
 
 ## Quantization loss
 
