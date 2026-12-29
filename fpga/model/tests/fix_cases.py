@@ -61,9 +61,12 @@ def seen(e: Ephemeris, tow: float = TOW, x=RX) -> tuple[float, float]:
     return azimuth_elevation(x, satellite_state(e, tow - 0.07).position)
 
 
-def measure(e: Ephemeris, tow: float, x=RX, clock=CLOCK, v=VELOCITY, drift=DRIFT):
+def measure(
+    e: Ephemeris, tow: float, x=RX, clock=CLOCK, v=VELOCITY, drift=DRIFT, iono=IONO_DEFAULT
+):
     """The pseudorange (m) and the L1 Doppler (Hz) of the satellite at a receiver at `x`
-    with the clock error `clock`, moving at `v` with the clock drift `drift`."""
+    with the clock error `clock`, moving at `v` with the clock drift `drift`, under the
+    ionosphere parameters `iono`."""
     lat, lon, h = geodetic(x)
     p = 2.2e7
     for _ in range(5):
@@ -71,7 +74,7 @@ def measure(e: Ephemeris, tow: float, x=RX, clock=CLOCK, v=VELOCITY, drift=DRIFT
         s = satellite_state(e, t - satellite_clock(e, t))
         rho, los = geometric_range(x, s.position)
         az, el = azimuth_elevation(x, s.position, (lat, lon, h))
-        delay = klobuchar(IONO_DEFAULT, lat, lon, az, el, tow) + saastamoinen(lat, h, el)
+        delay = klobuchar(iono, lat, lon, az, el, tow) + saastamoinen(lat, h, el)
         p = rho + clock - C_LIGHT * s.clock + C_LIGHT * e.tgd + delay
     rate = los @ (s.velocity - v) + OMEGA_E / C_LIGHT * (
         s.velocity[0] * x[1] + s.position[0] * v[1] - s.velocity[1] * x[0] - s.position[1] * v[0]

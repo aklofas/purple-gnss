@@ -333,6 +333,14 @@ def test_weeks_named_on_either_side_of_the_end_of_a_week_agree():
     assert st.week(0.0) == full_week(143) and st.week(40.0) == full_week(143)
 
 
+def test_every_satellite_of_both_systems_names_the_week():
+    st, ds = Store(), loaded()
+    for system, count in (("G", 32), ("E", 36)):
+        for prn in range(1, count + 1):
+            st.load(DataSet(replace(ds.eph, system=system, prn=prn), ds.tow1, ds.week))
+    assert len(st.weeks(float(ds.tow1))) == 68 and st.week(float(ds.tow1)) == ds.week
+
+
 def test_half_a_week_from_a_subframe_1_is_before_it():
     # a time is dated in the half week on either side of the subframe 1 that names the
     # week; exactly half a week away it is taken as before the subframe
