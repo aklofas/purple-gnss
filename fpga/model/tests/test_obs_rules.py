@@ -344,6 +344,19 @@ def test_no_cell_after_the_loop_ended():
     assert rig.events == [(EVT_CLOCK_SET, -1), (EVT_TRACK_END, 0)]
 
 
+def test_a_track_that_ends_with_its_first_result():
+    # the sets that hold the slot go on without it, and nothing after the end is taken
+    rig = Rig({0: ("L1CA", 4), 1: ("L1CA", 9)})
+    results = handmade.results(N, ended=0)
+    rig.load(0, results, handmade.nav_steps(N, [(0, 0, TAG_MS)]))
+    rig.load(1, *l1(9))
+    assert [c.prn for c in at_dump(rig, 12_500).cells] == [9]
+    assert rig.events == [(EVT_TRACK_END, 0), (EVT_CLOCK_SET, -1)]
+    rig.rx.dump(0, replace(results[0], epoch=6, ended=handmade.ENDED_LOCK))
+    assert [c.prn for c in at_dump(rig, 12_501).cells] == [9]
+    assert rig.events == [(EVT_TRACK_END, 0), (EVT_CLOCK_SET, -1)]
+
+
 # Doppler and C/N0
 
 
@@ -472,6 +485,12 @@ def test_two_tagged_channels_that_disagree_give_nothing():
     navs = handmade.nav_steps(N, [(TAG_AT, TAG_DUMP, TAG_MS + 6_000)], BLOCKS, prn=9)
     rig.load(1, handmade.results(N), navs)
     assert at_dump(rig, 12_500) is None and rig.rx.clock is None and rig.events == []
+    # nor where the second one's time is the earlier
+    rig = Rig({0: ("L1CA", 4), 1: ("L1CA", 9)})
+    rig.load(0, *l1())
+    navs = handmade.nav_steps(N, [(TAG_AT, TAG_DUMP, TAG_MS - 6_000)], BLOCKS, prn=9)
+    rig.load(1, handmade.results(N), navs)
+    assert at_dump(rig, 12_500) is None and rig.rx.clock is None and rig.events == []
 
 
 def test_three_channels_without_a_majority_give_nothing():
@@ -592,6 +611,16 @@ def test_an_epoch_carries_the_week_the_store_names():
     assert at_dump(rig, 12_501).week is None
     store.load(data_set(4, 2190, TAG_MS // 1000))
     assert at_dump(rig, 12_502).week == 2190
+
+
+@pytest.mark.parametrize("system, prn", [("G", 1), ("G", 32), ("E", 1), ("E", 36)])
+def test_the_week_one_satellite_names_whichever_it_is(system, prn):
+    store = Store()
+    rig = Rig({0: ("L1CA", 4)}, store=store)
+    rig.load(0, *l1())
+    named = data_set(prn, 2190, TAG_MS // 1000)
+    store.load(replace(named, eph=replace(named.eph, system=system)))
+    assert at_dump(rig, 12_500).week == 2190
 
 
 def test_the_week_half_a_week_from_a_subframe_by_the_millisecond():
@@ -740,12 +769,75 @@ def test_an_l5_pilot_loses_its_time_with_its_l1_slots_tag():
     assert cell(epoch, "L5", 27).pseudorange == TRAVEL_MS * M_PER_MS
 
 
+def test_an_l5_pilot_in_the_first_slot_loses_its_time_with_its_l1_slots_tag():
+    tags = [(TAG_AT, TAG_DUMP, TAG_MS), (15_000, TAG_DUMP, TAG_MS + 6_000)]
+    slots = {0: ("L5", 27), 1: ("L1CA", 4), 2: ("L1CA", 9), 3: ("L1CA", 16), 4: ("L1CA", 27)}
+    rig = Rig(slots, {0: 4})
+    for slot in (1, 2, 3):
+        rig.load(slot, *l1(slots[slot][1]))
+    rig.load(4, handmade.results(N), handmade.nav_steps(N, tags, BLOCKS, prn=27))
+    rig.load(0, handmade.results(N, "L5", syncs=[(1_500, 1_480, 1)]), None)
+    assert [(c.signal, c.prn) for c in at_dump(rig, 15_000).cells][3:] == [("L1CA", 27), ("L5", 27)]
+    assert [c.prn for c in at_dump(rig, 15_001).cells] == [4, 9, 16]
+    assert rig.events == [(EVT_CLOCK_SET, -1), (EVT_TAG_DROPPED, 4)]
+
+
 def test_an_l5_pilot_without_a_tagged_l1_slot_gives_nothing():
     rig = with_pilot("L5", partner=False)
+    assert [c.signal for c in at_dump(rig, 12_500).cells] == ["L1CA"]
+    # whichever slot the L1 slot of its satellite is
+    rig = Rig({0: ("L5", 4), 1: ("L1CA", 4)})
+    rig.load(1, *l1())
+    rig.load(0, handmade.results(N, "L5", syncs=[(1_500, 1_480, 1)]), None)
     assert [c.signal for c in at_dump(rig, 12_500).cells] == ["L1CA"]
     rig = with_pilot("L5")
     rig.navs[0] = {}
     assert at_dump(rig, 12_500) is None
+
+
+def from_the_week_s_start(signal, prn, syncs, **marks):
+    """An L1 slot whose dump 0 was sent as the week began, and a pilot slot."""
+    navs = handmade.nav_steps(N, [(TAG_AT, TAG_DUMP, TAG_DUMP)], BLOCKS)
+    rig = Rig({0: ("L1CA", 4), 1: (signal, prn)}, {1: 0} if signal == "L5" else {})
+    rig.load(0, handmade.results(N), navs)
+    rig.load(1, handmade.results(N, signal, syncs=syncs, **marks), None)
+    return rig
+
+
+def test_an_l5_pilot_whose_first_period_was_sent_as_the_week_began():
+    # the time of its dump 0 is then 0 ms of the week: a time like any other
+    rig = from_the_week_s_start("L5", 4, [(1_500, 1_480, 1)])
+    c = cell(at_dump(rig, 12_500), "L5")
+    assert (c.causes, c.pseudorange) == (CAUSE_FIRST, TRAVEL_MS * M_PER_MS)
+    assert cell(at_dump(rig, 12_501), "L5").causes == 0
+    epoch = at_dump(rig, 12_502, code={1: U5 // 2})  # contradicted like any other
+    assert [c.signal for c in epoch.cells] == ["L1CA"]
+    assert cell(at_dump(rig, 12_503), "L5").causes == CAUSE_NAMED
+
+
+def test_an_e5a_pilot_whose_first_period_was_sent_as_the_week_began():
+    # chip 0 of the secondary code left at dump 1,400, a multiple of 100 ms of the week,
+    # and the travel time by the clock is 68 ms; the second sync's chip 0 is 7 dumps
+    # later, so each dump was sent 7 ms earlier than the first sync has it
+    syncs = [(1_500, 1_400, 1), (13_085, 13_007, 1)]
+    rig = from_the_week_s_start("E5A", 13, syncs, dropped={13_000})
+    c = cell(at_dump(rig, 12_500), "E5A", 13)
+    assert (c.causes, c.pseudorange) == (CAUSE_FIRST, TRAVEL_MS * M_PER_MS)
+    assert cell(at_dump(rig, 12_501), "E5A", 13).causes == 0
+    new = 13_087 + 20 * (SYNC_STANDS - 1)  # its sums end at 13,086, 13,106, ...
+    assert [c.signal for c in at_dump(rig, new - 1).cells] == ["L1CA"]
+    c = cell(at_dump(rig, new), "E5A", 13)
+    assert (c.causes, c.pseudorange) == (CAUSE_NAMED, (TRAVEL_MS + 7) * M_PER_MS)
+
+
+def test_an_l5_pilot_named_at_the_strobe_its_l1_slot_s_period_began_the_week():
+    # the L1 slot's period under way at the first strobe was sent at 0 ms of the week
+    start = (TAG_DUMP - 12_500) % WEEK_MS
+    rig = Rig({0: ("L1CA", 4), 1: ("L5", 4)}, {1: 0})
+    rig.load(0, handmade.results(N), handmade.nav_steps(N, [(TAG_AT, TAG_DUMP, start)], BLOCKS))
+    rig.load(1, handmade.results(N, "L5", syncs=[(1_500, 1_480, 1)]), None)
+    epoch = at_dump(rig, 12_500)
+    assert epoch.ms == TRAVEL_MS and [c.signal for c in epoch.cells] == ["L1CA", "L5"]
 
 
 def test_no_time_before_the_sync_has_stood():
@@ -932,6 +1024,10 @@ def test_a_strobe_whose_dump_has_not_been_served_is_refused():
     # the dump before a slot's first is one whose state is not kept: such a set is late
     rx = Receiver(24_000_000, 1, 1, {0: ("L1CA", 4)}, {})
     assert rx.strobe(1, 0, {0: Sampled(-1, 0, 0.0)}) == (None, [(EVT_SET_LATE, -1)])
+    # and so is any dump before the one of a slot's first result
+    rx.dump(0, handmade.results(1, first=5)[5])
+    for seq, n in ((2, 0), (3, 4)):
+        assert rx.strobe(seq, seq * P, {0: Sampled(n, 0, 0.0)}) == (None, [(EVT_SET_LATE, -1)])
 
 
 def unbroken(**kw):
@@ -977,6 +1073,11 @@ def test_sets_at_the_limits_of_their_counters():
     assert rig.events == [(EVT_SET_SKIPPED, -1)] and rig.rx.skipped == 2**31 - 2
     assert at_dump(rig, 12_502, seq=rig.seq + 2**31) is None
     assert rig.events[1:] == [(EVT_SEQ_REPEAT, -1)]
+    # and the set after the long step is the next one
+    rig = rig_l1()
+    at_dump(rig, 12_501, seq=rig.seq + 2**31 - 1)
+    rig.events.clear()
+    assert cell(at_dump(rig, 12_502)).causes == 0 and rig.events == []
     # a sample count goes on by up to 2^47: here by the last whole millisecond under it
     rig = rig_l1()
     rig.events.clear()
@@ -986,11 +1087,36 @@ def test_sets_at_the_limits_of_their_counters():
     epoch = at_dump(rig, 12_501)
     assert epoch.sample == on + 12_500 * P and rig.events == []
     assert epoch.ms == (TAG_MS + 7_768 + on // P) % WEEK_MS
+    assert at_dump(rig, 12_502).ms == (TAG_MS + 7_769 + on // P) % WEEK_MS and rig.events == []
     # a set on the sample count of the one before is no set
     rig = rig_l1()
     assert rig.strobe(12_500 * P) is None
     assert rig.events == [(EVT_CLOCK_SET, -1), (EVT_SEQ_REPEAT, -1)]
     assert cell(at_dump(rig, 12_501)).causes == 0
+
+
+def test_two_slots_on_one_signal_are_in_the_slots_order():
+    rig = Rig({0: ("L1CA", 9), 1: ("L1CA", 4), 2: ("L1CA", 4)})
+    for slot, (_, prn) in rig.slots.items():
+        rig.load(slot, *l1(prn))
+    cells = at_dump(rig, 12_500).cells
+    assert [c.prn for c in cells] == [4, 4, 9]
+    assert [c.phase for c in cells[:2]] == [-(101.0 + 12_500 / 8), -(102.0 + 12_500 / 8)]
+
+
+def test_thirty_two_slots_that_agree():
+    # tracks as no loop starts them: a tag at the first dump, a window closed at the next
+    slots = {slot: ("L1CA", 32 - slot) for slot in range(32)}
+    rig = Rig(slots)
+    for slot, (_, prn) in slots.items():
+        results = handmade.results(40)
+        results[1] = replace(results[1], events=EV_WINDOW, phase_lock=0.9, lock_valid=True)
+        rig.load(slot, results, handmade.nav_steps(40, [(0, 0, TAG_MS + slot % 3)], prn=prn))
+    for k in (1, 2, 3):
+        cells = at_dump(rig, k).cells
+        assert [c.prn for c in cells] == list(range(1, 33))
+        assert all((c.phase is not None) == (k > 1) for c in cells)
+    assert rig.events == [(EVT_CLOCK_SET, -1)] and rig.rx.clock_slot == 2
 
 
 # What a receiver refuses
@@ -1073,10 +1199,10 @@ def test_a_word_that_ends_with_the_event_does_not_settle_it():
 # A slot's first dumps, and the numbers of the causes and the events
 
 
-def early(lock):
+def early(lock, **marks):
     """An L1 slot as no loop and no decode start one: its first result closes a window
     with the lock value `lock`, and the decode's first step carries a tag."""
-    results = handmade.results(N)
+    results = handmade.results(N, **marks)
     results[0] = replace(results[0], events=EV_WINDOW, phase_lock=lock, lock_valid=True)
     rig = Rig({0: ("L1CA", 4)})
     rig.load(0, results, handmade.nav_steps(N, [(0, 0, TAG_MS)]))
@@ -1099,6 +1225,15 @@ def test_an_event_at_a_slots_first_dump_is_an_event():
         c = cell(at_dump(rig, k))
         assert c.phase is None and c.lli == lli, k
     assert cell(at_dump(rig, 1_000)).causes == CAUSE_FIRST | CAUSE_START
+
+
+def test_a_held_first_dump_leaves_the_five_hundred_like_any_other():
+    # the first dump and forty-nine from 600 on are held: by then the first is no longer
+    # one of the five hundred, though dump 499, after which it leaves, was lost
+    rig = early(0.9, held={0, *range(600, 649)}, gaps={500: 1})
+    assert cell(at_dump(rig, 560)).causes == CAUSE_FIRST | CAUSE_START
+    c = cell(at_dump(rig, 649))
+    assert c.phase is not None and c.causes == CAUSE_START
 
 
 def test_the_causes_and_the_events_by_number():

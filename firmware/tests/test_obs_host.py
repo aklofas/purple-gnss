@@ -17,9 +17,11 @@ bytes that come out are the session's log of record.
 
 import ctypes
 import functools
+import itertools
 import os
 import zlib
 from collections import Counter
+from ctypes import byref, c_double, c_int32, c_uint32
 from dataclasses import replace
 from fractions import Fraction
 from math import inf, nan, nextafter, pi
@@ -65,9 +67,9 @@ SESSIONS = ("parked-1s", "drive-100ms") if os.environ.get("OBS_LIB") else record
 NAV_BYTES = 8200  # sizeof(struct nav)
 STORE_BYTES = 20808  # sizeof(struct eph_store)
 RX_BYTES = 88712  # sizeof(struct obs_rx) with its 32 slots
-RULES, LATCHES = 68, 18  # the model's cases on the observations and on the latches
+RULES, LATCHES = 77, 18  # the model's cases on the observations and on the latches
 FIX_BYTES = 4896  # sizeof(struct fix_state) with its 32 satellites
-FIXES = 38  # the model's cases on the fix that need no recording
+FIXES = 50  # the model's cases on the fix that need no recording
 FROZEN = "loops/frozen"
 PLAIN = ("events", "phase", "tagged", "inverted", "tag_dump", "tag_ms", "chain_end")
 BLOCK = ("prn", "first_dump", "sf_id", "tow_count", "d29", "d30")
@@ -342,9 +344,12 @@ def same_fix(got: fix.Fix, want: fix.Fix) -> bool:
     plain = ("ms", "week", "status", "used")
     if any(getattr(got, name) != getattr(want, name) for name in plain):
         return False
-    if list(got.clock) != list(want.clock):
+    # a clock for each system used: the model lists them as the systems come in the
+    # epoch, the core in the order of its record
+    if {s: c.hex() for s, c in got.clock.items()} != {s: c.hex() for s, c in want.clock.items()}:
         return False
-    return [x.hex() for x in test_fix.numbers(got)] == [x.hex() for x in test_fix.numbers(want)]
+    rest = [[x.hex() for x in (*f.position, *f.velocity, f.drift)] for f in (got, want)]
+    return rest[0] == rest[1]
 
 
 class FixState:
@@ -435,7 +440,7 @@ globals().update(DECODE_CASES | STORE_CASES | RULES_CASES | LATCH_CASES | FIX_CA
 
 def test_the_model_s_cases_are_run():
     # by number, so that a case renamed or marked in the model's files is missed here
-    assert len(DECODE_CASES) == 41 and len(STORE_CASES) == 26
+    assert len(DECODE_CASES) == 41 and len(STORE_CASES) == 27
     assert not set(DECODE_CASES) & set(STORE_CASES)
     # and a case run from here goes through the core: its dumps and its blocks are counted
     dumps, sets = Decoder.taken, Store.compared
@@ -924,6 +929,24 @@ def test_a_satellite_the_store_has_no_place_for(obs):
     assert st.current == {} and st.weeks(0.0) == {}
 
 
+def test_the_store_s_answers_are_the_header_s(obs):
+    # the binding reads them as true or false: each is the number the header gives
+    st, lib, week = obslib.Store(obs), obs.lib, c_int32(-7)
+    ds = test_store.loaded()
+    assert lib.eph_block(st.state, byref(obslib.Step())) == 0  # a step without a block
+    for system, prn in (("G", 0), ("G", 33), ("E", 0), ("E", 37), ("R", 4)):
+        outside = DataSet(replace(ds.eph, system=system, prn=prn), ds.tow1, ds.week)
+        assert lib.eph_load(st.state, byref(obslib.set_c(outside))) == -1
+        assert lib.eph_named(st.state, ord(system), prn, 0.0, byref(week)) == 0
+    assert lib.eph_week(st.state, 0.0, byref(week)) == 0 and week.value == -7
+    for count, prn in enumerate((4, 9, 16), 1):  # one satellite, then two and a majority
+        named = DataSet(replace(ds.eph, prn=prn), ds.tow1, ds.week)
+        assert lib.eph_load(st.state, byref(obslib.set_c(named))) == 0
+        assert lib.eph_named(st.state, ord("G"), prn, float(ds.tow1), byref(week)) == 1
+        assert lib.eph_week(st.state, float(ds.tow1), byref(week)) == 1, count
+        assert week.value == ds.week
+
+
 def test_a_set_the_structure_does_not_hold_is_refused_by_the_binding(obs):
     ds = test_store.loaded()
     st = obslib.Store(obs)
@@ -1023,6 +1046,92 @@ def test_a_receiver_the_core_has_no_arithmetic_for(obs):
         obslib.Receiver(obs, fs_num, fs_den, 100, {}, {})
 
 
+def test_the_core_s_answers_are_the_header_s(obs):
+    # the binding takes any answer but 0 as a refusal: each is the number the header gives
+    lib, sizes = obs.lib, obs.sizes()
+    for fs_num, fs_den in ((0, 1), (24_000_000, 0), (1000, 32_768)):
+        assert lib.obs_clock_rate(byref(obslib.ClockC()), fs_num, fs_den) == -1
+    turns = ctypes.create_string_buffer(sizes["obs_turns"])
+    adr, residual = c_double(), c_double()
+    assert lib.obs_turns_init(turns, 0, 1, 0) == -1
+    assert lib.obs_turns_init(turns, 0, 1, 4) == 0
+    assert (lib.obs_turns_word(turns, 5, 0), lib.obs_turns_word(turns, 4, 0)) == (0, -1)
+    assert lib.obs_turns_at(turns, 8, 0.5, 0, 0, byref(adr), byref(residual)) == -1
+    rx = ctypes.create_string_buffer(sizes["obs_rx"])
+    for fs_num, interval in ((24_000_000, 0), (52_481_000, 1)):
+        assert lib.obs_init(rx, byref(obslib.Config(fs_num, 1, interval, None))) == -1
+    assert lib.obs_init(rx, byref(obslib.Config(24_000_000, 1, 1, None))) == 0
+
+    def slot(at, signal, prn, partner=-1, if_den=1):
+        start = obslib.SlotConfig(corelib.SIGNALS.get(signal, 3), prn, partner, 0, 0, if_den, False)
+        return lib.obs_slot(rx, at, byref(start))
+
+    assert slot(0, "L1CA", 4) == 0
+    refused = [
+        slot(obs.slots, "L1CA", 5),
+        slot(0, "L1CA", 5),
+        slot(1, "E1", 5),
+        slot(1, "L1CA", 256),
+        slot(1, "E5A", 4, 0),
+        slot(1, "L5", 4, 2),
+        slot(1, "L5", 9, 0),
+        slot(1, "L1CA", 5, if_den=0),
+    ]
+    assert refused == [-1] * 8
+    entries, out, word = (obslib.SampledC * obs.slots)(), obs.Epoch(), c_uint32()
+    assert lib.obs_strobe(rx, 1, 0, 1 << 3, entries, byref(out)) == -1  # a slot not started
+    assert lib.obs_strobe(rx, 1, 0, 1, entries, byref(out)) == -1  # dump 0 has not come
+    entries[0] = obslib.SampledC(-1, UNITS["L1CA"], 0.0, 0.0)
+    assert lib.obs_strobe(rx, 1, 0, 1, entries, byref(out)) == -1  # a code phase of a period
+    entries[0] = obslib.SampledC(-1, 0, 0.0, 0.0)
+    assert lib.obs_strobe(rx, 1, 0, 1, entries, byref(out)) == 0  # too late: an event
+    assert [lib.obs_event(rx, byref(word)) for _ in range(2)] == [1, 0]
+    # a set that is not after the one before is an event, whatever slots it names
+    for seq, sample in ((2, 0), (1, P)):
+        assert lib.obs_strobe(rx, seq, sample, 1 << 3, entries, byref(out)) == 0
+        assert lib.obs_event(rx, byref(word)) == 1
+        assert obslib.event_of(word.value) == (rules.EVT_SEQ_REPEAT, -1)
+    latches = obs.LatchSet(seq_raw=2, sample_raw=P, mask=1)
+    latches.slot[0] = obslib.LatchC(0, 4 * 1023, 0, 0)
+    assert lib.obs_set(rx, byref(latches)) == -1  # a quarter chip past the code
+    latches.slot[0] = obslib.LatchC(0, 0, 0, 0)
+    assert [lib.obs_set(rx, byref(latches)) for _ in range(obs.queue + 1)] == [0] * obs.queue + [-1]
+
+
+def test_a_receiver_begun_again_begins_as_a_new_one(obs):
+    # a receiver and a count of turns that have run are started again where they lie:
+    # nothing of the run is left in them
+    rig = R.early(0.9)
+    assert R.cell(R.at_dump(rig, 3)).phase is not None
+    used, new = rig.rx.core, obslib.Receiver(obs, 24_000_000, 1, 1, {0: ("L1CA", 4)}, {})
+    assert used.state.raw != new.state.raw
+    assert obs.lib.obs_init(used.state, byref(obslib.Config(24_000_000, 1, 1, None))) == 0
+    used.slot(0, "L1CA", 4)
+    assert used.state.raw == new.state.raw
+    turns = obslib.Turns(obs, 1000, 1, 4)
+    for d in range(8):
+        turns.word(d, 1000 + d)
+    turns.at(4, 0.25, 77, 100_000)
+    assert obs.lib.obs_turns_init(turns.state, 1000, 1, 4) == 0
+    assert turns.state.raw == obslib.Turns(obs, 1000, 1, 4).state.raw
+
+
+def test_a_cell_without_a_phase_holds_a_phase_of_zero(obs):
+    # the binding gives no phase without the flag: the field is 0.0, whatever the
+    # caller's epoch held before
+    rx = obslib.Receiver(obs, 24_000_000, 1, 1, {0: ("L1CA", 4)}, {})
+    steps = handmade.nav_steps(8, [(0, 0, R.TAG_MS)])
+    for d, r in handmade.results(8).items():
+        rx.dump(0, r, steps[d])
+    entries, out = (obslib.SampledC * obs.slots)(), obs.Epoch()
+    for k in (1, 2, 3):
+        out.cell[0].phase = 7.5
+        entries[0] = obslib.SampledC(k, 0, 1.5, 0.0)
+        assert obs.lib.obs_strobe(rx.state, k, k * P, 1, entries, byref(out)) == 1
+        assert out.count == 1 and not out.cell[0].flags & obslib.FLAG_PHASE
+        assert out.cell[0].phase.hex() == (0.0).hex()
+
+
 def test_slots_the_core_refuses(obs):
     rx = obslib.Receiver(obs, 24_000_000, 1, 1000, {0: ("L1CA", 4)}, {})
     for slot in (-1, obs.slots):
@@ -1039,6 +1148,23 @@ def test_slots_the_core_refuses(obs):
     rx.slot(2, "L1CA", 7)  # a slot that was refused is free still
     rx.slot(obs.slots - 1, "L5", 4, 0)
     with pytest.raises(ValueError):
+        rx.slot(3, "L5", 4, obs.slots)  # a partner that is no slot
+    # whatever lies behind the last slot: here the bytes of a started L1 slot of PRN 4
+    blank = obslib.Receiver(obs, 24_000_000, 1, 1000, {}, {})
+    raw = [blank.state.raw]
+    for slot in (0, 1):
+        blank.slot(slot, "L1CA", 4)
+        raw.append(blank.state.raw)
+    first = [
+        next(i for i, (a, b) in enumerate(zip(x, y, strict=True)) if a != b)
+        for x, y in itertools.pairwise(raw)
+    ]
+    size, behind = first[1] - first[0], first[0] + obs.slots * (first[1] - first[0])
+    assert behind + size <= len(raw[2])
+    ctypes.memmove(ctypes.addressof(blank.state) + behind, raw[2][first[0] : first[0] + size], size)
+    with pytest.raises(ValueError):
+        blank.slot(3, "L5", 4, obs.slots)
+    with pytest.raises(ValueError):
         rx.slot(3, "E5A", 4, 0)  # only a GPS L5 slot takes its time from an L1 slot
 
 
@@ -1048,6 +1174,9 @@ def test_a_result_that_is_not_after_the_last_is_not_taken(obs):
     results, steps = R.l1()
     pair = [obslib.Receiver(obs, 24_000_000, 1, 1, {0: ("L1CA", 4)}, {}) for _ in range(2)]
     stale = replace(results[11_000], events=R.EV_WINDOW, phase_lock=0.0, ended=1, fading=True)
+    pair[1].dump(0, replace(stale, epoch=0, carr_step=12_345), None)
+    for no_slot in (-1, obs.slots):
+        obs.lib.obs_dump(pair[1].state, no_slot, byref(obslib.result_c(stale)), None)
     for d in range(12_600):
         for rx in pair:
             rx.dump(0, results[d], steps[d])
@@ -1347,10 +1476,12 @@ def test_the_order_of_arrival_does_not_matter(obs):
         core.served(s, 16)
         core.rx.set(i, s, core.ch.latches(s))
         assert same_records(core.rx.ready(), late[i]), i
-    for only in ((), (0, 2)):  # no slot, then two of the four, served before the set comes
+    # no slot, then two of the four, then all but the first, served before the set comes
+    for only in ((), (0, 2), (1, 2, 3)):
         core, waited = ByTheCore(obs, four_channels()), 0
+        late = (1, 3) if len(only) < 3 else (0,)
         for i, s in enumerate(STROBES):
-            new = any(core.ch.under_way(slot, s) >= core.fed[slot] for slot in (1, 3))
+            new = any(core.ch.under_way(slot, s) >= core.fed[slot] for slot in late)
             core.served(s, only=only)
             core.rx.set(i, s, core.ch.latches(s))
             if new:
@@ -1389,7 +1520,9 @@ def test_a_latch_set_that_cannot_be_and_slots_it_leaves_out(obs):
         core.served(s)
         latches = core.ch.latches(s)
         core.rx.set(i, s, change(latches) if change else latches)
-        assert same_records(core.rx.ready(), ref.set(i, s, ref.ch.latches(s, **kw))), i
+        want = ref.set(i, s, ref.ch.latches(s, **kw))
+        assert same_records(core.rx.ready(), want), i
+        return want
 
     for i, s in enumerate(STROBES[:40]):
         step(i, s)
@@ -1405,6 +1538,13 @@ def test_a_latch_set_that_cannot_be_and_slots_it_leaves_out(obs):
     step(41, STROBES[41], lambda held: held | {7: held[1], obs.slots - 1: held[0]})
     step(42, STROBES[42], lambda held: {k: v for k, v in held.items() if k != 1}, leave={1})
     step(43, STROBES[43])
+    # a slot whose latches are those of the set before has no count of turns over the
+    # two sets: it is left out of the second, and counted on from the first after it
+    step(44, STROBES[44])
+    before = core.ch.latches(STROBES[44])
+    ((kind, epoch),) = step(45, STROBES[45], lambda held: held | {3: before[3]}, leave={3})
+    assert kind == obslib.OBS_EPOCH and [c.signal for c in epoch.cells] == ["L1CA", "L5", "L1CA"]
+    assert len(step(46, STROBES[46])[0][1].cells) == 4
 
 
 def test_a_count_of_dumps_before_the_first_whole_dump(obs):
@@ -1448,6 +1588,16 @@ def test_a_track_that_ended_is_not_waited_for(obs):
     last = [r[1] for r in seen if r[0] == obslib.OBS_EPOCH][-1]
     # its L5 pilot goes on with the time it has
     assert [(c.signal, c.prn) for c in last.cells] == [("E5A", 13), ("L5", 4), ("L1CA", 9)]
+    # nor is one that ended with its first result
+    ch = four_channels(first={"ended": 0})
+    ref, core, epochs = ByTheModel(ch), ByTheCore(obs, ch), 0
+    for i, s in enumerate(STROBES[:30]):
+        core.served(s)
+        core.rx.set(i, s, ch.latches(s))
+        want = ref.set(i, s, ch.latches(s))
+        assert same_records(core.rx.ready(), want), i
+        epochs += sum(kind == obslib.OBS_EPOCH for kind, _ in want)
+    assert epochs == 24
 
 
 def test_a_set_whose_turns_are_no_longer_kept_is_late(obs):
@@ -1469,6 +1619,54 @@ def test_a_set_whose_turns_are_no_longer_kept_is_late(obs):
     core.rx.set(41, s, core.ch.latches(s))
     (found,) = core.rx.ready()
     assert found[0] == obslib.OBS_EPOCH and len(found[1].cells) == 4
+
+
+def test_the_queue_s_counters_across_their_ends_and_half_their_range_on(obs):
+    # latch sets of channels at rest (every carrier word and every code phase is 0)
+    # against the same sets sampled by hand: the sequence across 2^32, the sample count
+    # across 2^48 and the dump counts across 2^32; then each counter all but half its
+    # range on between two sets, and a set after it
+    base, far = 2**32 - 13_000, 2**31 - 1
+    slots = {0: ("L1CA", 4), 1: ("L5", 4), 2: ("E5A", 13)}
+    rig = R.Rig(slots, {1: 0}, origin=2**48 - 12_900 * P, seq0=2**32 - 400)
+    core = obslib.Receiver(obs, 24_000_000, 1, 1, slots, {1: 0})
+    navs = handmade.nav_steps(R.N, [(R.TAG_AT, R.TAG_DUMP + base, R.TAG_MS)], R.BLOCKS)
+    sync = [(base + 1_500, base + 1_480, 1)]
+    rig.load(0, handmade.results(R.N, first=base), navs, base=base)
+    for slot, signal in ((1, "L5"), (2, "E5A")):
+        rig.load(slot, handmade.results(R.N, signal, first=base, syncs=sync), None, base=base)
+    fed = dict.fromkeys(slots, base)
+
+    def step(k: int, **kw) -> list:
+        events = len(rig.events)
+        epoch = rig.strobe(k * P, adr=dict.fromkeys(slots, 0.0), **kw)
+        want = records(epoch, rig.events[events:])
+        latches = {}
+        for slot in slots:
+            n = rig.under_way(slot, k * P)
+            for d in range(fed[slot], n + 1):
+                core.dump(slot, rig.results[slot][d], rig.navs[slot].get(d - base))
+            fed[slot] = n + 1
+            latches[slot] = Measurement(0, 0, 0, n % 2**32, 0)
+        core.set(rig.seq % 2**32, (rig.origin + k * P) % 2**48, latches)
+        got = core.ready()
+        assert same_records(got, want), (k, got, want)
+        return want
+
+    cells = sum(len(step(k)[-1][1].cells) for k in range(12_500, 13_500))
+    assert cells == 3000 and rig.seq == 2**32 + 600 and fed[0] == 2**32 + 500
+    assert step(13_500, seq=rig.seq + far)[0] == (obslib.OBS_EVENT, (rules.EVT_SET_SKIPPED, -1))
+    assert len(step(13_501)) == 1
+    rig.origin += (2**47 // P) * P - P
+    assert len(step(13_502)[-1][1].cells) == 3 and len(step(13_503)) == 1
+    for slot in slots:  # a result, and the next set's dump, all but 2^31 dumps on
+        n = rig.under_way(slot, 13_503 * P) + far
+        result = replace(rig.results[slot][fed[slot]], epoch=n + 1)
+        rig.rx.dump(slot, result, None)
+        core.dump(slot, result, None)
+        rig.base[slot] += far - 1
+        rig.results[slot][n], rig.fed[slot], fed[slot] = result, n + 1, n + 1
+    assert len(step(13_504)[-1][1].cells) == 3
 
 
 def drawn_run(seed: int, store) -> tuple:
@@ -1577,6 +1775,8 @@ def test_two_strobes_no_time_apart_are_no_count(obs):
     assert a.core.state.raw == b.core.state.raw
     # the model of `a` has taken none of them either, and `b` never saw them
     assert a.at(6, 0.5, 5, 148_500) == b.core.at(6, 0.5, 5, 148_500)
+    # a strobe a whole period before the last one is a count like any other
+    assert a.at(5, 0.5, 9, 124_500)[0] != 0.0
 
 
 def test_the_words_run_on_through_many_lost_dumps_at_once(obs):
@@ -1676,6 +1876,33 @@ def test_an_epoch_as_full_as_the_build(obs):
     assert len(test_fix.prns(f)) == 10
     with pytest.raises(ValueError):  # one cell more than the build holds
         obslib.solve(obslib.FixState(obs), cases.epoch([*cells, first[0]]), held.core)
+
+
+def test_an_epoch_is_read_up_to_its_count_and_the_build_s(obs):
+    cases = test_fix.fix_cases
+    sets = cases.sky(7)
+    held = obslib.Store(obs)
+    for s in sets:
+        held.load(cases.data_set(s))
+    cells = [cases.cell(s, cases.TOW) for s in sets]
+
+    def solved(c) -> tuple[int, bytes]:
+        out = obslib.FixC()
+        status = obs.lib.fix_solve(obslib.FixState(obs).state, byref(c), held.state, byref(out))
+        return status, bytes(out)
+
+    # the cell after the last is not read: here it is a seventh satellite's, 500 m off
+    six = solved(obslib.epoch_c(obs, cases.epoch(cells[:6])))
+    stale = replace(cells[6], pseudorange=cells[6].pseudorange + 500.0)
+    seven = obslib.epoch_c(obs, cases.epoch([*cells[:6], stale]))
+    assert six[0] == fix.FIX_OK and solved(seven)[0] == fix.FIX_RESIDUAL
+    seven.count = 6
+    assert solved(seven) == six
+    # and a count past the build's cells is read up to them
+    full = obslib.epoch_c(obs, cases.epoch((cells * 5)[: obs.slots]))
+    want = solved(full)
+    full.count = 255
+    assert want[0] == fix.FIX_OK and solved(full) == want
 
 
 def test_a_fix_keeps_its_seed_through_an_epoch_without_one(obs):
