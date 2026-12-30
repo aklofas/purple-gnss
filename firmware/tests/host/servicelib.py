@@ -323,14 +323,15 @@ class Program:
 
     With `obs`, observations a second, the program has ten slots and runs the observation
     chain on the session excerpt of `obs_tracks`, cut at `obs_dumps` (the generator's own
-    when None); `obs_damage` changes the generated session's text before the build."""
+    when None); `obs_damage` changes the generated session's text before the build.
+    With `set_read` the program asks for the latch sets as well."""
 
     SLOTS = ("--short", "2", "--long", "1", "--short-len", "64", "--long-len", "128")
     TEN = ("--short", "5", "--long", "5", "--short-len", "64", "--long-len", "128")
 
     def __init__(self, directory: Path, *, loops: int = 1, excerpt_dumps: int = 40, seconds: int = SECONDS,
                  period: int = 2000, damage=None, step: int = 3, obs: int = 0, obs_dumps: int | None = None,
-                 obs_tracks=None, obs_damage=None):  # fmt: skip
+                 obs_tracks=None, obs_damage=None, set_read: int = 0):  # fmt: skip
         sys.path.insert(0, str(FIRMWARE / "tools"))
         import gen_excerpt
         import gen_session
@@ -365,6 +366,7 @@ class Program:
                 ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-ffp-contract=off", "-fPIC", "-shared",
                  *SANITIZE,
                  f"-DSERVICE_LOOPS={loops}", f"-DSERVICE_SECONDS={seconds}", f"-DSERVICE_OBS={int(bool(obs))}",
+                 f"-DSERVICE_SET_READ={set_read}",
                  f"-I{TARGET}", f"-I{FIRMWARE / 'link'}", f"-I{FIRMWARE / 'core'}", f"-I{directory}",
                  "-o", str(library), *map(str, sources), "-lm"],
                 check=True,

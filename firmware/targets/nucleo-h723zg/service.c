@@ -98,6 +98,12 @@ struct figures {
     link_ticks pass_max, work, standin;
     uint32_t n_sets, set_seq[SETS];
     struct link_meas sets[SETS][N];
+#if SERVICE_OBS
+    /* the sets as they came in hand: how many, and of each one's lateness in dumps
+       (set_lateness) the sum, the least and the most */
+    uint32_t n_late;
+    int32_t late_sum, late_min, late_max;
+#endif
 };
 
 /* a second set aside for printing */
@@ -295,6 +301,40 @@ static int capture(link_ticks *t)
     return got;
 }
 
+#if SERVICE_OBS
+/* A set is in hand. Its lateness: how many dumps the last one handed out lies past
+   the one that was under way at the strobe, in the slot where that is most, among
+   the slots that have had a dump; below zero while every slot's is still to come.
+   The core forms the set's epoch while it is less than OBS_HISTORY. */
+static void set_lateness(void)
+{
+    int32_t most = 0;
+    int any = 0;
+
+    for (int k = 0; k < N; k++) {
+        if (slot_[k].count != 0u) {
+            const int32_t late = (int32_t)(slot_[k].count - set_[k].dump_cnt - 1u);
+
+            if (!any || late > most) {
+                most = late;
+            }
+            any = 1;
+        }
+    }
+    if (!any) {
+        return;
+    }
+    if (now_.n_late == 0u || most < now_.late_min) {
+        now_.late_min = most;
+    }
+    if (now_.n_late == 0u || most > now_.late_max) {
+        now_.late_max = most;
+    }
+    now_.n_late++;
+    now_.late_sum += most;
+}
+#endif
+
 /* ---- the traffic beside the dumps ---- */
 
 static int due(link_ticks at)
@@ -467,6 +507,7 @@ static void request_done(void *ctx, struct link_request *r, int status)
             /* each strobe once for the chain too, which takes its own set at it */
             if (status == LINK_OK && r->set.seq != obs_seq_ && r->set.seq != 0u) {
                 obs_seq_ = r->set.seq;
+                set_lateness();
                 obsx_strobe();
             }
 #endif
@@ -871,6 +912,10 @@ void service_print(void)
            all, the count and the longest one's ticks */
         const struct obsx_times *t[4] = {&o->decode, &o->rules, &o->epoch, &o->fix};
         uint32_t w[13] = {r->sec};
+        /* the second's real sets: how many, and of their lateness in dumps the sum,
+           the least and the most */
+        const uint32_t s[5] = {r->sec, f->n_late, (uint32_t)f->late_sum, (uint32_t)f->late_min,
+                               (uint32_t)f->late_max};
 
         for (int i = 0; i < 4; i++) {
             w[1 + 3 * i] = t[i]->ticks;
@@ -879,6 +924,7 @@ void service_print(void)
         }
         line("O", v, 10);
         line("OT", w, 13);
+        line("OS", s, 5);
     }
 #endif
     if (r->last) {

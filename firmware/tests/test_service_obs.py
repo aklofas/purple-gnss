@@ -20,7 +20,8 @@ import record_sessions
 
 import check_service
 from fpgamodel import loop, obs, obslog, regmap, session
-from servicelib import Program
+from linklib import OK
+from servicelib import REQ_SET, Program, Request
 
 RATES = (1, 2, 5, 10)
 SHORT = (
@@ -113,6 +114,45 @@ def test_a_pass_of_the_excerpt_gives_the_model_s_log(hz, program):
     assert times["epoch"][1] == o["epochs"] == times["fix"][1]
     # the host's clock moves three ticks a reading
     assert all(ticks == 3 * n and longest == 3 for ticks, n, longest in times.values())
+
+
+def test_the_program_counts_how_far_past_its_strobe_a_set_comes(program):
+    p = program("late", obs_dumps=SHORT, set_read=1)
+    cfg = p.cfg
+
+    def read(seq: int, latched: list[int]) -> None:
+        """The program's next request for a set, answered with these latched dump counts."""
+        p.lib.service_host_advance(100_000)
+        r = Request.from_address(cfg.next_request(cfg.request_ctx))
+        assert r.kind == REQ_SET
+        for k, n in enumerate(latched):
+            r.set.out[k].dump_cnt = n
+        r.set.seq = seq
+        cfg.request_done(cfg.request_ctx, ctypes.addressof(r), OK)
+
+    def line(lines: list[str]) -> list[int]:
+        (s,) = _lines(lines)["OS"]
+        return [s[0], s[1], *(v - (1 << 32) if v >> 31 else v for v in s[2:])]
+
+    # no slot has had a dump: there is nothing to count the set by
+    read(1, [0] * 10)
+    # every slot's fortieth dump is handed out; at the strobe the fortieth was under way
+    # in eight slots, the thirty-first in slot 3, and slot 7 has five to go to its own
+    p.dumps(1, 40)
+    read(2, [39, 39, 39, 30, 39, 39, 39, 44, 39, 39])
+    # the same set read again is not a set
+    read(2, [0] * 10)
+    p.dumps(41, 20)
+    read(3, [42] * 10)
+    # two sets, their latest slots 9 and 17 dumps on
+    assert line(p.second()) == [1, 2, 26, 9, 17]
+    # a second without a set, one whose set is late in every slot, and one whose set
+    # waits for its dumps in every slot
+    assert line(p.second()) == [2, 0, 0, 0, 0]
+    read(4, [50] * 10)
+    assert line(p.second()) == [3, 1, 9, 9, 9]
+    read(5, [63] * 10)
+    assert line(p.second()) == [4, 1, -4, -4, -4]
 
 
 def test_the_excerpt_starts_over_with_the_core_set_up_anew(program):

@@ -272,9 +272,16 @@ What runs where:
 At the excerpt's end the chain is set up anew and the excerpt starts over, as the log
 does with a new header. Each second the program prints an `O` line (since the setup: the
 dumps given to the chain, the sets, the epochs, the fixes, the records queued and
-dropped, the excerpt's restarts, the lost dumps and late commits told) and an `OT` line
+dropped, the excerpt's restarts, the lost dumps and late commits told), an `OT` line
 (for the decode's step, the observations' part of a dump, a set's epoch work and a fix:
-the timer counts spent, the calls and the longest call).
+the timer counts spent, the calls and the longest call) and an `OS` line, which is of
+the core's own latch sets, the ones the program reads at the strobes: how many came in
+the second and how late, as the sum, the least and the most. A set's lateness is counted
+in dumps: how many dumps past the one that was under way at the strobe a slot had been
+handed when the set was in hand, in the slot where that is most (below zero while
+every slot's dump of the strobe is still to come). The chain forms a set's epoch from
+each slot's state after that dump and keeps the state for sixteen dumps, so a set that
+is sixteen dumps late or more would give no epoch.
 
 `tools/check_obs.py CONSOLE --log build/session_<hz>.olog` holds the records of a console
 capture to the model's log, around again each time the excerpt starts over, by the rule
