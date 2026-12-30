@@ -75,6 +75,9 @@ FORMS = {
     "O": (W,) * 10,
     # second, then ticks, count and longest of a decode, a slot's rules, an epoch, a fix
     "OT": (W,) * 13,
+    # second, the real sets read in it, and of their lateness (the dumps handed out past
+    # the one under way at the strobe, in the latest slot) the sum, the least and the most
+    "OS": (W,) * 5,
     "END": (W,),
 }
 WORD = re.compile(r"0x[0-9A-F]{8}")
@@ -272,7 +275,7 @@ def _judge(text, period, slots, row, cache, jobs) -> tuple[list[str], list[str]]
             m_lines.append(v)
         elif kind == "W":
             once(w_lines, v[0], v[1:], line)
-        elif kind in ("O", "OT"):
+        elif kind in ("O", "OT", "OS"):
             pass  # the observation chain's: check_obs.py holds its records to the model's log
         else:
             once({"T": t, "L": l, "Q": q, "X": x}[kind], v[0], v[1:], line)

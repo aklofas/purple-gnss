@@ -171,9 +171,9 @@ void link_slot_begin(struct link_slot_job *j, int k, const struct link_slot_cfg 
 
 void link_set_begin(struct link_set_job *j, uint32_t mask, struct link_meas *out)
 {
-    (void)j;
-    (void)mask;
-    (void)out;
+    /* a test answers the request: it fills the set where the link would */
+    j->mask = mask;
+    j->out = out;
 }
 
 int link_service_pass(void)
