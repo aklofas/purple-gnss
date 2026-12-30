@@ -70,11 +70,14 @@ def captures_dir(recording: str = RECORDING) -> Path | None:
 
 def frozen_track(signal: str, prn: int) -> TrackResult:
     """pyrx's track of a satellite of the benches' recordings, from the frozen baseline: the
-    reference a loop of the bench is compared with."""
-    sys.path.append(str(Path(__file__).resolve().parents[2] / "pyrx" / "tests"))
+    reference a loop of the bench is compared with. The file is the listed one, or the
+    call raises: a bench asks for it before it simulates."""
+    tests = str(Path(__file__).resolve().parents[2] / "pyrx" / "tests")
+    if tests not in sys.path:
+        sys.path.append(tests)
     import baseline
 
-    path = Path(os.environ["PYRX_CAPTURES"]) / f"loops/frozen/tracks/parked-{signal}-{prn:02d}.track"
+    path = baseline.frozen(os.environ["PYRX_CAPTURES"], f"tracks/parked-{signal}-{prn:02d}.track")
     return baseline.to_track(baseline.read(path))
 
 

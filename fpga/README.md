@@ -113,7 +113,13 @@ the tests that need Yosys or ruff when the tool is missing. A switch (`PYRX_REQU
 `FPGA_SLOW`, `WAVES`) is off when it is unset, empty or 0.
 The closed-loop RTL runs are skipped unless `FPGA_SLOW=1` is set as well; run them with
 `PYRX_CAPTURES=… FPGA_SLOW=1 SIM=verilator .venv/bin/pytest fpga/tb/test_loop.py` (about three
-minutes for L1 C/A, one for the L5 pilot and five for the two bands at common latches). Lint: `verilator --lint-only -Wall fpga/rtl/*.v --top-module rx_spi` is clean,
+minutes for L1 C/A, one for the L5 pilot and five for the two bands at common latches). The
+same switch runs the two recorders: `test_streams_of_record.py` makes the 37 streams of
+record again from the samples and `test_sessions_of_record.py` the sessions and their logs,
+each compared with the kept files (two minutes and five on 16 processes, 4 GB of
+temporary files each). Run all three before a change to the model's loops, its channel
+or its receiver is merged: the default run shows that the model gives the kept files'
+results from their inputs, these that the files still come from the samples. Lint: `verilator --lint-only -Wall fpga/rtl/*.v --top-module rx_spi` is clean,
 and so is the build with 1,023-chip code memories and no data code (add
 `-GCODE_LEN=1023 -GDATA_CODE=0`); the
 board top adds the Lattice primitives, see the target README.
@@ -1132,7 +1138,9 @@ among them:
   field (`fpgamodel.stream` has the layout). They are kept beside the recordings, under
   `loops/record/` of the captures directory, with their digests in
   `fpga/model/tests/streams_of_record.sha256`; a loop fed a stream's sums gives the
-  stream's results in every field (`test_streams_of_record.py`).
+  stream's results in every field (`test_streams_of_record.py`). A kept file (a stream,
+  a session, a log, a reference track of `pyrx`) is read by its listed digest: a file
+  with other bytes stops the test or the tool that asks for it, with the file's name.
 - **The edge vectors**: 38 small streams in `fpga/model/tests/vectors/` whose dumps are
   made by hand (`make_vectors.py`), for what a recording does not reach: the schedules'
   boundaries, undefined angles, lost dumps, a sync on a wrong alignment, sums at the limit

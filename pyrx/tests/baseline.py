@@ -13,6 +13,7 @@ Nothing in it depends on when it is written. There is no pickle in it and no arc
 """
 
 import dataclasses
+import functools
 import hashlib
 import json
 import platform
@@ -105,6 +106,30 @@ def _parse(path) -> tuple[dict, bytes, int]:
     if crc(data[:-4]) != data[-4:]:
         raise ValueError(f"{path}: the CRC does not fit the content: damaged")
     return header, data, second + 1
+
+
+def listed(listing) -> dict[str, str]:
+    """The files of a digest listing (lines of a SHA-256 and a name): name to digest."""
+    return dict(reversed(line.split()) for line in Path(listing).read_text().splitlines())
+
+
+FROZEN = listed(Path(__file__).parent / "golden" / "track_baselines.sha256")
+
+
+@functools.cache
+def kept(path, digest: str) -> Path:
+    """`path`, once its bytes are found to have the listed digest; ValueError with the
+    file's name otherwise. A kept file is read through this, so that nothing stands on
+    other bytes than the listed ones."""
+    if hashlib.sha256(Path(path).read_bytes()).hexdigest() != digest:
+        raise ValueError(f"{path} is not the listed file: its SHA-256 is not {digest[:12]}...")
+    return Path(path)
+
+
+def frozen(captures, name: str) -> Path:
+    """A frozen acquisition or track file of the captures directory by its listed name
+    (`tracks/parked-L1CA-29.track`), its bytes the listed ones."""
+    return kept(Path(captures) / "loops" / "frozen" / name, FROZEN[name])
 
 
 def read_header(path) -> dict:

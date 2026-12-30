@@ -317,7 +317,8 @@ PYRX_CAPTURES=… PYRX_REQUIRE_CAPTURES=1 .venv/bin/pytest firmware/tests
 tests: the playback programs are built with their samples. The loops' tests read the
 streams of record from its `loops/record/`, and the service program with the loops is
 built with excerpts of them; both take a stream only when its bytes have the digest the
-repository lists for it. Without the recordings, the streams, the cross compiler, the
+repository lists for it, and so are the sessions, their logs and `pyrx`'s reference
+tracks read. Without the recordings, the streams, the cross compiler, the
 emulator, the submodules or a sanitizer runtime the tests that need them skip, and with
 `PYRX_REQUIRE_CAPTURES=1` they fail instead, so a gate run cannot pass by skipping. The run
 takes about twenty minutes, most of them the co-simulation (`tests/test_cosim.py`) and

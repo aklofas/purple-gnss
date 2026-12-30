@@ -788,8 +788,8 @@ def frozen(name: str):
     captures = os.environ.get("PYRX_CAPTURES")
     if not captures:
         skip_or_fail("PYRX_CAPTURES not set")
-    path = capture_file(Path(captures), f"{FROZEN}/tracks/{name}.track")
-    return baseline.to_track(baseline.read(path))
+    capture_file(Path(captures), f"{FROZEN}/tracks/{name}.track")
+    return baseline.to_track(baseline.read(baseline.frozen(captures, f"tracks/{name}.track")))
 
 
 @pytest.mark.parametrize("name", test_nav.l1_tracks())
@@ -2271,6 +2271,23 @@ def test_a_difference_of_two_logs_is_named():
 
 
 _streams = functools.cache(record_sessions.streams_of)
+
+
+def test_a_session_of_record_with_another_byte_is_refused_by_name(tmp_path, monkeypatch):
+    # the files of record are read by their digests: a changed one stops the test that
+    # asks for it, with its name
+    needs_record()
+    for kind, name, read in (("sessions", "parked-1s.session", record_sessions.session_file),
+                             ("logs", "parked-1s.log", record_sessions.log_file)):  # fmt: skip
+        data = bytearray(read("parked-1s").read_bytes())
+        data[100] ^= 1
+        changed = tmp_path / "loops" / "record" / kind / name
+        changed.parent.mkdir(parents=True)
+        changed.write_bytes(data)
+    monkeypatch.setenv("PYRX_CAPTURES", str(tmp_path))
+    for name, read in (("parked-1s.session", record_sessions.session_file), ("parked-1s.log", record_sessions.log_file)):
+        with pytest.raises(ValueError, match=f"{name} is not the listed file"):
+            read("parked-1s")
 
 
 @pytest.mark.parametrize("name", SESSIONS)

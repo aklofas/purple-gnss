@@ -10,13 +10,14 @@ record, byte for byte.
 """
 
 import hashlib
+import os
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 import record_sessions
-from conftest import capture_file
+from conftest import capture_file, env_switch
 
 from fpgamodel import obslog, regmap, session
 from fpgamodel.fix import FIX_OK
@@ -61,6 +62,50 @@ def test_the_sessions_and_logs_of_record_are_the_ones_listed(captures):
             assert hashlib.sha256(path.read_bytes()).hexdigest() == digest, name
         kept = {p.name for p in (captures / RECORD / folder).iterdir()}
         assert kept == set(files)  # no file beside the listed ones
+
+
+# a reader of kept files and the one file its call must refuse
+READERS = {
+    "sessions/parked-1s.session": (lambda: record_sessions.session_file("parked-1s"), "record"),
+    "logs/drive-1s.log": (lambda: record_sessions.log_file("drive-1s"), "record"),
+    "parked-L5-18.stream": (lambda: record_sessions.streams_of("parked"), "record"),
+    "acq/parked.acq": (lambda: record_sessions.track_names("parked"), "frozen"),
+    "tracks/drive-E5A-13.track": (lambda: record_sessions.frozen_tracks("drive"), "frozen"),
+    "obs/parked-1s.obsb": (lambda: record_sessions.baseline_cells("parked-1s"), "frozen"),
+}
+
+
+@pytest.mark.needs_captures(RECORD, "loops/frozen")
+@pytest.mark.parametrize("name", READERS)
+def test_a_kept_file_with_another_byte_is_refused_by_name(captures, tmp_path, monkeypatch, name):
+    # the captures directory's kept files by links, and one of them with one bit changed
+    read, folder = READERS[name]
+    for kept in (captures / "loops").rglob("*"):
+        there = tmp_path / kept.relative_to(captures)
+        if kept.is_dir():
+            there.mkdir(parents=True, exist_ok=True)
+        else:
+            there.parent.mkdir(parents=True, exist_ok=True)
+            os.symlink(kept, there)
+    monkeypatch.setenv("PYRX_CAPTURES", str(tmp_path))
+    changed = tmp_path / "loops" / folder / name
+    data = bytearray(changed.read_bytes())
+    data[len(data) // 2] ^= 0x10
+    changed.unlink()
+    changed.write_bytes(data)
+    with pytest.raises(ValueError, match=f"{name} is not the listed file"):
+        read()
+
+
+@pytest.mark.skipif(not env_switch("FPGA_SLOW"), reason="set FPGA_SLOW=1 for the sessions made again")
+def test_the_recorder_gives_the_sessions_and_logs_of_record(captures, tmp_path):
+    # every session from the samples and its log from the session: five minutes on 16
+    # processes, and 4 GB of quantized samples in the temporary directory while it runs
+    record_sessions.main([str(tmp_path)])
+    record_sessions.main([str(tmp_path), "--logs"])
+    for name in NAMES:
+        assert (tmp_path / f"{name}.session").read_bytes() == record_sessions.session_file(name).read_bytes(), name
+        assert (tmp_path / f"{name}.log").read_bytes() == record_sessions.log_file(name).read_bytes(), name
 
 
 @pytest.mark.parametrize("name", NAMES)
