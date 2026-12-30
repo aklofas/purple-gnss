@@ -38,7 +38,6 @@ from fpgamodel import obslog, regmap, stream
 from fpgamodel.channel import Measurement, nco_step
 from fpgamodel.fix import FixState, solve
 from fpgamodel.loop import (
-    ENDED_LOCK,
     ENDED_NO,
     EV_COAST,
     EV_SUM,
@@ -400,9 +399,10 @@ class _TrackFeed:
         self.error = np.nan_to_num(tr.carrier_error, nan=np.nan)
 
     def feed(self, through: int, rx: Receiver, store: Store) -> None:
+        # No strobe samples a track in its last period, so its last dump is never
+        # fed and the rules are not told of a track's end.
         tr = self.tr
-        last = len(tr.t) - 1
-        for k in range(self.at, min(through, last) + 1):
+        for k in range(self.at, through + 1):
             events, error, valid, fading = 0, 0.0, not self.pilot, False
             lock, lock_valid = 0.0, False
             if k % WINDOW_DUMPS == WINDOW_DUMPS - 1:
@@ -426,7 +426,7 @@ class _TrackFeed:
                 carr_step=0,
                 code_step=0,
                 doppler=float(tr.doppler[k]),
-                ended=ENDED_LOCK if k == last and not tr.locked else ENDED_NO,
+                ended=ENDED_NO,
                 events=events,
                 sync_origin=int(tr.sec_origin) if synced else 0,
                 sync_polarity=int(tr.sec_polarity) if synced else 0,
@@ -443,4 +443,4 @@ class _TrackFeed:
                 if step.block is not None:
                     store.block(step.block)
             rx.dump(self.slot, result, step)
-        self.at = max(self.at, min(through, last) + 1)
+        self.at = max(self.at, through + 1)
