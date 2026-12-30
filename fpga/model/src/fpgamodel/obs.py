@@ -563,11 +563,18 @@ class Receiver:
         if not named:
             return {}, None
         order = sorted(named)
-        # each slot's time in ms about the first one's, whichever week each is counted in
-        whole = [
-            (named[slot] - named[order[0]] + WEEK_MS // 2) % WEEK_MS - WEEK_MS // 2
+        # Each slot's time in ms after the one that follows the widest gap between the
+        # times around the week, whichever week each is counted in: times that agree
+        # are then never on both sides of the place where the count starts over.
+        gaps = [
+            min(
+                ((named[slot] - named[other]) % WEEK_MS for other in order if named[other] != named[slot]),
+                default=WEEK_MS,
+            )
             for slot in order
         ]
+        first = order[gaps.index(max(gaps))]
+        whole = [(named[slot] - named[first]) % WEEK_MS for slot in order]
         times = [w + sampled[slot].code / U_L1 for w, slot in zip(whole, order, strict=True)]
         keep = agreement(times, AGREE_MS)
         if keep is None:
