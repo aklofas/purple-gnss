@@ -262,6 +262,12 @@ def test_the_tool_refuses_what_it_cannot_date(tmp_path, capsys):
     refused(log + b"O 0x1\r\n" + log, tmp_path, capsys, "2 logs in one file")
     # and when the console had no room for the second one's header
     refused(log + log[frames[1][0] :], tmp_path, capsys, "not after the one before")
+    # one epoch twice is not after itself
+    at, _, payload = next(f for f in frames if f[1] == obslog.REC_EPOCH)
+    again = obslog.frame(obslog.REC_EPOCH, payload)
+    end = at + len(again)
+    assert log[at:end] == again
+    refused(log[:end] + again + log[end:], tmp_path, capsys, "not after the one before")
     # another format's header
     other = np.frombuffer(frames[0][2], obslog.HEADER).copy()
     other["format"] = obslog.FORMAT + 1
