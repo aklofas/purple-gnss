@@ -13,7 +13,10 @@ last; it is not written when the blocks complete none.
 
 Frames the capture has damaged or cut short are left out and named on the error output
 with their offsets. Exit status 2, with one line that says why, for a capture without a
-whole record, a log without a header or of another format, and a log that names no week.
+whole record, a log without a header or of another format, a log that names no week,
+and a file of more than one log: a second header, or an epoch whose sample count is not
+past the one before it. A second log without its header whose epochs begin later than
+the first one's end is not told from the first.
 """
 
 import argparse
