@@ -24,7 +24,8 @@ them has run on the boards, where no word of a loop differed from its stream of 
 ([With the tracking loops](#with-the-tracking-loops)). The observation chain has run on a
 host and in the emulator, where it writes the model's logs
 ([The observation chain](#the-observation-chain)); the service program built with it has
-run on a host and against the simulated core, and not on the boards.
+run on the boards, where no record differed from the model's
+([With the observation chain](#with-the-observation-chain)).
 
 ```
 firmware/
@@ -814,8 +815,8 @@ served meanwhile.
   same sources, holds as before with each mover: 613,258 and 613,398 updates
   compared, the loops at 2.74 % of the processor and 2.68 us an update (2.59 % and
   2.53 us in the table above, measured before the loop gained its check of a sum past
-  the channel's limit). With the chain the loops' excerpts are 1,000 dumps and the
-  loops take 2.73 to 2.83 %.
+  the channel's limit, its one change since). With the chain the loops' excerpts are
+  1,000 dumps and the loops take 2.73 to 2.83 %.
 - **The chain's time.** At a dump a millisecond the chain takes 1.15 to 1.34 % of the
   processor at every rate, nearly all of it where the dumps are served: the decode's
   step 0.68 us for each dump of an L1 slot, the rules 0.78 to 0.89 us for each
@@ -825,17 +826,25 @@ served meanwhile.
   having the data sets a position needs only in its last seconds.
 - **The decode's longest step is 125 to 126 us**, the one that commits a slot's bit
   phase: it takes the 2,000 prompts kept of the window at once. The excerpt's five L1
-  tracks commit at the same dump, so one pass of the link's task carries five such
-  steps. At the default period that fits: no dump was lost in any of these rows. By
-  the same figure 8 L1 slots that commit at one dump would take a whole period of
-  978 us; no row had more than five.
+  tracks commit at the same dump, so one pass of the link's task can carry up to five
+  such steps. Each row's longest latency is of a second with that dump, 741 to 756
+  us with the DMA mover and 552 to 562 us with the blocking one, of the 0.98 ms
+  allowed; in the other seconds it is at most 441 us. No dump was lost in any of
+  these rows. Each further L1 slot that commits at the same dump adds a step: by that
+  arithmetic, which no row has tried, the default period has room for one more with
+  the DMA mover and for three more with the blocking one.
 - **Row OGs does not hold.** At 13,000 samples a period is 0.34 ms, of which the link's
-  task leaves 33 % in the mean, and the five steps together take 0.6 ms. Once in
-  every round of the excerpt commits came late there and dumps were lost, 814 lost
-  dumps and 626 late commits told to the chain in the ten minutes. Every slot was marked,
-  so the row's dumps are judged through their first marks only. The records were still
-  the model's, 16,959 of them, since the chain is told of each lost dump and each late
-  commit as the loops are. The loops alone held at this period (row F5 above).
+  task leaves 33 % in the mean, 112 us: one such step is longer than that, and the
+  five together take 0.6 ms. Once in every round of the excerpt commits came late
+  there and dumps were lost, 814 lost dumps and 626 late commits told to the chain in
+  the ten minutes, and 7 dumps were torn and read again. Every slot was marked, so the
+  row's dumps are judged through their first marks only. The records were still the
+  model's, 16,959 of them: the chain is told of each lost dump and each late commit
+  as the loops are, and these fell where the slots commit, 1.2 s into a round and
+  long before a slot's first tag, where they change no record. Told of the same after
+  the tags, the model gives one record of the round another content, so a loss there
+  would fail the comparison with the excerpt's log for a program that is right. The
+  loops alone held at this period (row F5 above).
 - **The console.** The text lines are 9,600 bytes a second, of the 11,520 a line at
   115,200 baud carries. A row at 1 observation a second sent every record
   (253 in 120 s); at 5 a second 56 to 58 of the records were dropped and at 10 a
@@ -844,14 +853,17 @@ served meanwhile.
   record was dropped at 5 or at 10 a second (853 and 1,597 in 120 s), and the tasks
   took 31.7 to 38.5 %. Row OGs goes through the excerpt 57 times in its ten minutes where
   row OG goes through it 20 times, and the text and the records it sent came to 16,224
-  bytes a second. That is what the port is given at most, sixteen characters a tick of
-  a millisecond, whatever its rate: 5,785 of the row's records were dropped.
-- **A latch set in hand.** The program asks for the core's own set every 5 ms. The
-  18,392 sets of these rows were in hand -1 to 10 dumps after the dump that was under
-  way at their strobe (below zero: before every slot's dump of the strobe had been
-  served), inside the sixteen dumps the chain keeps a slot's state for. Asked for
-  every 50 ms, as the rows without the chain ask, the sets of the same rows had come
-  up to 61 dumps late.
+  bytes a second. That is about what the port is given, sixteen characters at a tick
+  of a millisecond as a rule, whatever its rate: 5,785 of the row's records were
+  dropped.
+- **A latch set in hand.** The program asks for the core's own set every 5 ms. At the
+  default period the rows' 18,392 sets were in hand -1 to 10 dumps after the dump that
+  was under way at their strobe (below zero: before every slot's dump of the strobe
+  had been served), inside the sixteen dumps the chain keeps a slot's state for.
+  Asked for every 50 ms, the sets of the same rows had come up to 61 dumps late. In
+  row OGs 5 ms is nearly fifteen periods, and its sets came 1 to 33 dumps late, past
+  the sixteen in all but 1 of its 600 seconds: a receiver at that period has to
+  ask oftener. No record of a row depends on it, the rows' sets being the excerpt's.
 
 ## Third-party sources
 
