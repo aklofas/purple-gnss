@@ -27,8 +27,12 @@ the SERVICE line names (a console from before it did is judged without that boun
 verdict says so). A slot that was marked is compared through its mark and left out from there
 on, and the run DOES NOT HOLD. A CRC or a latch that differs from the model's with no mark
 before it on that slot is an UNMARKED MISMATCH. A log that is not one whole run of the row
-asked for, line for line, gets NO VERDICT. Exit status 0 holds, 1 does not hold, 2 an
-unmarked mismatch or no verdict.
+asked for, line for line, gets NO VERDICT, and so does a run with a damaged record of the
+receiver's log in it (the lines up to the next whole record went with it), a run whose
+counts or latches lie past what its seconds can hold (the model is not replayed there),
+and anything that keeps the checker from judging, a file it cannot read among them: the
+last line then names the error, and the traceback goes to the error output. Exit status 0
+holds, 1 does not hold, 2 an unmarked mismatch or no verdict.
 
 The run judged is the first one after the program's last banner in the log, from its
 OPTIONS line to its END line: a board's record begins with what was sent before it was
@@ -38,27 +42,33 @@ ended in a failure or has no END line, gets NO VERDICT with the line the run end
 Any other run of the log that ended, whole or failed, is named in a line of its own and is
 not judged. check_obs.py takes the same run.
 The model's streams are kept under --cache (default build/service_cache) by the slot's
-parameters. The slots are gen_service.py's (default build/service_slots.json).
+parameters and a digest of the model's sources, so a changed model replays; a kept file
+that does not load is made again. The slots are gen_service.py's (default
+build/service_slots.json).
 """
 
 import argparse
 import collections
 import copy
 import dataclasses
+import functools
 import hashlib
+import inspect
 import itertools
 import json
 import re
 import struct
 import sys
+import traceback
 import zlib
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
 
+import console
+import fpgamodel
 import schedule
-from console import text_of
 from fpgamodel.channel import Channel
 from paths import BUILD, named_baud
 
@@ -89,6 +99,9 @@ FORMS = {
     "END": (W,),
 }
 WORD = re.compile(r"0x[0-9A-F]{8}")
+# more samples a second than a sample clock of the core gives: what a run's seconds can
+# hold at this rate bounds its counts and latches before the model is replayed to them
+RATE_CEILING = 50_000_000
 
 
 # the lines a run ends with when it does not reach its END line
@@ -106,10 +119,12 @@ class NoVerdict(Exception):
 @dataclasses.dataclass(frozen=True)
 class Run:
     """The run a capture is judged by: its bytes from the OPTIONS line through the END
-    line, and a line for the other runs of the capture that ended."""
+    line, a line for the other runs of the capture that ended, and where in the capture
+    the run begins."""
 
     capture: bytes
     others: list[str]
+    start: int = 0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -192,6 +207,27 @@ def model_stream(slot: schedule.Slot, n_dumps: int, cache: Path | None = None) -
     return _job((slot, n_dumps, (), cache))[0]
 
 
+@functools.cache
+def model_digest() -> str:
+    """A digest of what a slot's stream comes from beside the slot: the model's sources,
+    the schedule's and the replay's."""
+    sources = [*sorted(Path(fpgamodel.__file__).parent.glob("*.py")), Path(schedule.__file__)]
+    h = hashlib.sha256(inspect.getsource(replay).encode())
+    for path in sources:
+        h.update(path.read_bytes())
+    return h.hexdigest()
+
+
+def _kept(file: Path, n_dumps: int):
+    """The stream kept in a cache file when it holds n_dumps; None without the file, for
+    one that does not load and for a shorter one."""
+    try:
+        kept = np.load(file)
+    except (OSError, ValueError, EOFError):
+        return None
+    return kept if kept.dtype == np.uint32 and kept.ndim == 1 and len(kept) >= n_dumps else None
+
+
 def model_latches(slot: schedule.Slot, start_sample: int, samples) -> list[tuple]:
     """(code_frac, code_chip, carr_phase, dump_cnt) of the slot at each MEAS_SAMPLE of
     `samples`: the model stepped that many samples less the slot's CH_START_SAMPLE."""
@@ -202,12 +238,13 @@ def _job(job) -> tuple[list[int], list[tuple]]:
     slot, n_dumps, offsets, cache = job
     if cache is None:
         return replay(slot, n_dumps, offsets)
-    key = hashlib.sha256(json.dumps(dataclasses.asdict(slot), sort_keys=True).encode()).hexdigest()[:32]
-    file = Path(cache) / f"{key}.npy"
-    if not offsets and file.exists() and len(kept := np.load(file)) >= n_dumps:
+    of = json.dumps(dataclasses.asdict(slot) | {"model": model_digest()}, sort_keys=True)
+    file = Path(cache) / f"{hashlib.sha256(of.encode()).hexdigest()[:32]}.npy"
+    kept = _kept(file, n_dumps)
+    if not offsets and kept is not None:
         return [int(c) for c in kept[:n_dumps]], []
     crcs, latches = replay(slot, n_dumps, offsets)
-    if not file.exists() or len(np.load(file)) < n_dumps:
+    if kept is None:
         Path(cache).mkdir(parents=True, exist_ok=True)
         np.save(file, np.array(crcs, dtype=np.uint32))
     return crcs, latches
@@ -233,11 +270,14 @@ def fields(line: str) -> tuple[str, list[int]]:
     return f[0], values
 
 
+def text_lines(text: str) -> list[str]:
+    """Text's lines, the terminal's color codes taken out, no empty line."""
+    return [s for raw in re.sub(r"\x1b\[[0-9;]*m", "", text).splitlines() if (s := raw.strip())]
+
+
 def lines_of(capture: bytes) -> list[str]:
-    """A capture's lines of text: the log's records and the terminal's color codes taken
-    out, no empty line."""
-    text = re.sub(r"\x1b\[[0-9;]*m", "", text_of(capture))
-    return [s for raw in text.splitlines() if (s := raw.strip())]
+    """A capture's lines of text, the log's records taken out."""
+    return text_lines(console.text_of(capture))
 
 
 def _ended(part: bytes) -> tuple[re.Match | None, str | None]:
@@ -280,7 +320,7 @@ def find_run(capture: bytes) -> Run:
         if count:
             others.append(f"not judged, a run {where}: " + ", ".join(
                 f"{n} whole" if how == "whole" else f"{n} ended with {how}" for how, n in sorted(count.items())))  # fmt: skip
-    return Run(part[: end.end()], others)
+    return Run(part[: end.end()], others, start)
 
 
 def once(table: dict, key, values, line: str):
@@ -296,7 +336,11 @@ def judge(capture: bytes, period: int, slots: list[schedule.Slot], row: Row,
     slot; 1: in this one)."""
     try:
         run = find_run(capture)
-        mismatches, reasons = _judge(lines_of(run.capture), period, slots, row, cache, jobs)
+        text, dropped = console.split(run.capture)
+        if dropped:
+            raise NoVerdict(f"{len(dropped)} damaged records in the run, the first at byte "
+                            f"{run.start + dropped[0][0]} of the log: lines may be missing")  # fmt: skip
+        mismatches, reasons = _judge(text_lines(text), period, slots, row, cache, jobs)
     except NoVerdict as e:
         return Verdict(False, False, True, [str(e)])
     return Verdict(not mismatches and not reasons, bool(mismatches), False, mismatches + reasons, run.others)
@@ -310,6 +354,8 @@ def _judge(lines, period, slots, row, cache, jobs) -> tuple[list[str], list[str]
     if kind != "SERVICE":
         raise NoVerdict("no SERVICE line after the OPTIONS line")
     seconds, set_read, loops, n_slots = service[1], service[2], service[5], service[6]
+    if not seconds or not n_slots:
+        raise NoVerdict(f"a run of no second or of no slot: {lines[1]}")
     excerpt = service[9] if len(service) > 9 else None
     asked = (period, row.seconds, row.set_read, row.bulk, row.standin, row.loops, len(slots), row.build_id,
              row.channels)  # fmt: skip
@@ -345,6 +391,8 @@ def _judge(lines, period, slots, row, cache, jobs) -> tuple[list[str], list[str]
             once({"T": t, "L": l, "Q": q, "X": x}[kind], v[0], v[1:], line)
     if fields(lines[-1])[1] != [seconds]:
         raise NoVerdict(f"the run of {seconds} seconds ends with {lines[-1]}")
+    if len(t) != seconds:  # before anything is built of the seconds two lines name
+        raise NoVerdict(f"the run names {seconds} seconds and has the lines of {len(t)}")
     secs = range(1, seconds + 1)
     whole = (set(start) == set(range(n_slots)) and set(s) == {(sec, k) for sec in secs for k in range(n_slots)}
              and all(set(table) == set(secs) for table in (t, l, q)))  # fmt: skip
@@ -362,6 +410,7 @@ def _judge(lines, period, slots, row, cache, jobs) -> tuple[list[str], list[str]
     # what the model must give: each slot's stream through the last count that is compared,
     # and its latches up to the mark
     jobs_, compared, stalled = [], [], {}
+    most = (seconds + 1) * RATE_CEILING  # samples
     for k in range(n_slots):
         mark = k_lines.get(k)
         rows = [s[sec, k] for sec in secs]
@@ -379,6 +428,8 @@ def _judge(lines, period, slots, row, cache, jobs) -> tuple[list[str], list[str]
             raise NoVerdict(f"slot {k}: a latch from before the slot's start")
         offsets = tuple((v[8] << 32 | v[7]) - start[k] for v in latches)
         n = max([count for count, _ in points] + ([mark[0]] if mark else [0]))
+        if n * schedule.period_samples(slots[k].code_len, slots[k].code0) > most or any(at > most for at in offsets):
+            raise NoVerdict(f"slot {k}: a count or a latch past what {seconds} seconds can hold")
         jobs_.append((slots[k], n, offsets, cache))
         compared.append((points, mark, latches))
     if jobs == 1:
@@ -495,10 +546,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--slots", type=Path, default=BUILD / "service_slots.json", help="the slots the program was built with")
     p.add_argument("--cache", type=Path, default=BUILD / "service_cache", help="where the model's streams are kept")
     args = p.parse_args(argv)
-    period, slots = read_slots(args.slots)
     row = Row(tuple(args.options), args.seconds, args.set_read, args.bulk, args.standin, args.build_id,
               args.channels, args.loops)  # fmt: skip
-    verdict = judge(args.log.read_bytes(), period, slots, row, cache=args.cache)
+    try:
+        period, slots = read_slots(args.slots)
+        verdict = judge(args.log.read_bytes(), period, slots, row, cache=args.cache)
+    except Exception as e:  # noqa: BLE001  a checker that fell over has judged nothing
+        traceback.print_exc()
+        verdict = Verdict(False, False, True, [f"the checker could not judge: {type(e).__name__}: {e}"])
     print("\n".join([*verdict.others, *verdict.reasons, verdict.line()]))
     return verdict.status
 
