@@ -9,7 +9,6 @@ import itertools
 import json
 import os
 import struct
-import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,6 +26,7 @@ sys.path[:0] = [str(FIRMWARE / "tools"), str(COSIM)]  # the simulator's Python g
 import check_obs
 import gen_excerpt
 import gen_session
+from hostcc import host_cc
 
 import check
 import check_l5
@@ -87,12 +87,10 @@ def data():
 def test_a_pass_against_the_simulated_core(program, lanes, judge, expected, parameters, data, capsys):
     OUT.mkdir(parents=True, exist_ok=True)
     exe = OUT / f"{program}-{lanes}"
-    subprocess.run(
-        ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", f"-DLINK_QUAD={int(lanes == 4)}",
-         f"-I{TARGET}", f"-I{FIRMWARE / 'link'}", f"-I{BUILD}", "-o", str(exe),
-         str(TARGET / f"{program}.c"), str(TARGET / "report.c"), str(COSIM / "board_cosim.c"),
-         *(str(source) for source in sorted((FIRMWARE / "link").glob("*.c")))],
-        check=True,
+    host_cc(
+        f"-DLINK_QUAD={int(lanes == 4)}", f"-I{TARGET}", f"-I{FIRMWARE / 'link'}", f"-I{BUILD}", "-o", exe,
+        TARGET / f"{program}.c", TARGET / "report.c", COSIM / "board_cosim.c", *sorted((FIRMWARE / "link").glob("*.c")),
+        sanitize=True,
     )  # fmt: skip
     console = OUT / f"{program}-{lanes}-{'-'.join(str(v) for v in parameters.values())}.console"
     console.unlink(missing_ok=True)
@@ -206,15 +204,12 @@ def service(name: str) -> SimpleNamespace:
         core = sorted((FIRMWARE / "core").glob("*.c"))
         sources += [TARGET / "service_obs.c", *(c for c in core if c not in sources)]
     exe = out / "service"
-    subprocess.run(
-        ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-ffp-contract=off", "-g",
-         "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-         *(f"-D{k}={v}" for k, v in options.items()),
-         f"-I{TARGET}", f"-I{FIRMWARE / 'link'}", f"-I{FIRMWARE / 'core'}", f"-I{out}", "-o", str(exe),
-         str(TARGET / "service.c"), str(TARGET / "service_bare.c"), str(COSIM / "board_cosim.c"),
-         *map(str, sources),
-         *(str(source) for source in sorted((FIRMWARE / "link").glob("*.c"))), "-lm"],
-        check=True,
+    host_cc(
+        *(f"-D{k}={v}" for k, v in options.items()),
+        f"-I{TARGET}", f"-I{FIRMWARE / 'link'}", f"-I{FIRMWARE / 'core'}", f"-I{out}", "-o", exe,
+        TARGET / "service.c", TARGET / "service_bare.c", COSIM / "board_cosim.c", *sources,
+        *sorted((FIRMWARE / "link").glob("*.c")), "-lm",
+        sanitize=True,
     )  # fmt: skip
     console, frames = out / "console", out / "frames"
     console.unlink(missing_ok=True)

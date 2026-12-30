@@ -6,6 +6,7 @@ import subprocess
 
 import pytest
 from conftest import FIRMWARE
+from hostcc import host_cc
 
 import linklib
 from fpgamodel import frame
@@ -177,7 +178,7 @@ def test_a_second_entry_stops_a_debug_build():
 
 def test_a_release_build_has_no_guard(tmp_path):
     obj = tmp_path / "fpga_link.o"
-    subprocess.run(["cc", "-std=c11", "-c", str(FIRMWARE / "link" / "fpga_link.c"), "-o", str(obj)], check=True)
+    host_cc("-O2", "-c", FIRMWARE / "link" / "fpga_link.c", "-o", obj)
     symbols = subprocess.run(["nm", str(obj)], check=True, capture_output=True, text=True).stdout
     assert "link_crc16" in symbols and "link_debug_stop" not in symbols
 

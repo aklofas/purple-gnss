@@ -2,17 +2,72 @@
 and undefined-behavior sanitizers: an out-of-bounds access the plain build runs through
 stops the run there. And the tracking loops' core under the same sanitizers, over the edge
 vectors and a stream of record of each signal: an integer product that overflows or an
-index past the ring stops that run."""
+index past the ring stops that run. And the link's tests on the library as a program for
+the processor has it: optimized, without the debug build's check."""
 
+import functools
 import os
 import re
 import subprocess
 import sys
 
+import hostcc
+import pytest
 from conftest import FIRMWARE, VECTORS, record_stream, skip_or_fail
 
 import corelib
 import linklib
+
+TESTS = FIRMWARE / "tests"
+# the host tests by their mark, without this file's own; the service program is built from
+# its sources and takes nothing from the link's library
+HOSTLIB = ("-m", "hostlib", str(TESTS), f"--ignore={TESTS / 'test_sanitized.py'}")
+PROGRAM = ("test_service_loops.py", "test_service_obs.py")
+GUARD = "test_frames.py::test_a_second_entry_stops_a_debug_build"
+
+
+def pytest_again(env: dict, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:xdist", *args],
+        capture_output=True, text=True, check=False, env=os.environ | env, cwd=TESTS,
+    )  # fmt: skip
+
+
+def selected(env: dict, *args: str) -> list[str]:
+    """The tests a run with these arguments takes, by collection alone."""
+    listed = pytest_again(env, "--collect-only", *args)
+    assert listed.returncode == 0, listed.stdout[-3000:] + listed.stderr[-3000:]
+    return sorted(line for line in listed.stdout.splitlines() if "::" in line)
+
+
+def passes(env: dict, *args: str) -> tuple[int, str]:
+    """Run the tests once more in `env`: how many passed, none failing, and what the run
+    wrote to its error output. A test skipped there for a missing recording skips the
+    caller, or fails it under the gate: a run that leaves a test out shows nothing."""
+    run = pytest_again(env, *args)
+    assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-3000:]
+    counts = {what: int(n) for n, what in re.findall(r"(\d+) (passed|skipped)", run.stdout.splitlines()[-1])}
+    if "skipped" in counts:
+        skip_or_fail(f"{counts['skipped']} tests of the run on the other build were skipped")
+    return counts["passed"], run.stderr
+
+
+@functools.cache
+def host_tests() -> list[str]:
+    return selected({}, *HOSTLIB)
+
+
+def test_every_module_that_drives_the_library_is_in_the_run():
+    # the mark is given by what a module holds; here by what its text imports
+    named = [
+        path.name
+        for path in sorted(TESTS.glob("test_*.py"))
+        if path.name != "test_sanitized.py"
+        and re.search(r"^(from|import) (linklib|servicelib)\b(?! import [A-Z_, ]+$)", path.read_text(), re.MULTILINE)
+    ]
+    assert len(named) >= 14 and set(PROGRAM) < set(named)
+    assert host_tests() == selected({}, *named)
+    assert GUARD in host_tests()
 
 # run with the sanitized library's path, the vectors' directory and streams' paths: every
 # file through the core, each result field for field against the file
@@ -36,30 +91,44 @@ print(f"{len(files)} files, {records} records")
 """
 
 
+def test_a_test_s_own_program_is_built_with_the_makefile_s_compiler_and_flags():
+    cc, sanitize = hostcc.words()
+    assert cc[1:] == ("-std=c11", "-Wall", "-Wextra", "-Werror", "-ffp-contract=off")
+    assert sanitize == ("-g", "-fsanitize=address,undefined,float-cast-overflow", "-fno-sanitize-recover=all")
+    by_name = re.compile(r"""\[\s*["'](cc|gcc|clang)["']""")  # a command that begins with a compiler's name
+    assert [p.name for p in sorted([*TESTS.glob("*.py"), *TESTS.glob("*/*.py")]) if by_name.search(p.read_text())] == []
+    # the co-simulation's programs, the passes' and the service's, run under the sanitizers
+    assert (TESTS / "test_cosim.py").read_text().count("sanitize=True") == 2
+
+
 def test_the_host_tests_pass_under_the_sanitizers():
-    if os.environ.get("LINK_LIB"):
-        return  # this is the sanitizer's own run
     runtime = _sanitizer_runtime()
-    library = linklib.build(sanitize=True)
-    env = os.environ | {
-        "LINK_LIB": str(library),
+    env = {
+        "LINK_LIB": str(linklib.build("host-lib-sanitize")),
+        "HOST_SANITIZE": "1",  # the service program is built under them too
         "LD_PRELOAD": runtime,
         # the interpreter's own allocations at exit are not this library's leaks
         "ASAN_OPTIONS": "detect_leaks=0",
     }
-    run = subprocess.run(
-        [sys.executable, "-m", "pytest", str(FIRMWARE / "tests"), "-m", "hostlib", "-q",
-         "-p", "no:cacheprovider"],
-        capture_output=True, text=True, check=False, env=env,
-    )  # fmt: skip
-    assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-3000:]
-    passed = re.search(r"(\d+) passed", run.stdout)
-    assert passed and int(passed[1]) >= 30 and "skipped" not in run.stdout, run.stdout[-500:]
+    passed, _ = passes(env, *HOSTLIB)
+    assert passed == len(host_tests()) > 300
+
+
+def test_the_link_s_tests_pass_on_the_library_as_a_program_has_it(tmp_path):
+    # the debug build's check stops a second entry; without it that one test has no end
+    link = [test for test in host_tests() if not test.startswith(PROGRAM)]
+    env = {"LINK_LIB": str(linklib.build("host-lib-release"))}
+    said = subprocess.run(["make", "-C", str(FIRMWARE), "-n", "host-lib-release", f"BUILD={tmp_path}"],
+                          check=True, capture_output=True, text=True).stdout  # fmt: skip
+    (command,) = (line for line in said.splitlines() if "-o " in line)
+    assert " -O2 " in command and "LINK_DEBUG" not in command and " -Werror " in command
+    passed, _ = passes(env, *HOSTLIB, *(f"--ignore={TESTS / name}" for name in PROGRAM), f"--deselect={GUARD}")
+    assert passed == len(link) - 1 > 290
 
 
 def _sanitizer_runtime() -> str:
     runtime = subprocess.run(
-        ["cc", "-print-file-name=libasan.so"], capture_output=True, text=True, check=True
+        [hostcc.words()[0][0], "-print-file-name=libasan.so"], capture_output=True, text=True, check=True
     ).stdout.strip()
     if not os.path.isabs(runtime):
         skip_or_fail("the compiler has no address sanitizer runtime")
@@ -88,20 +157,16 @@ def test_the_receiver_s_rules_pass_under_the_sanitizers():
     # past a word, a bit past the ring, a satellite past the store's places, a slot past
     # the receiver's, a sum past 64 bits, a row past the fix's or a byte past a frame
     # stops the run
-    if os.environ.get("OBS_LIB"):
-        return  # this is the sanitizer's own run
     runtime = _sanitizer_runtime()
     library = corelib.library("libcore_san.so", "core-lib-sanitize")
-    env = os.environ | {"OBS_LIB": str(library), "LD_PRELOAD": runtime, "ASAN_OPTIONS": "detect_leaks=0"}
-    run = subprocess.run(
-        [sys.executable, "-m", "pytest", str(FIRMWARE / "tests" / "test_obs_host.py"), "-q",
-         "-p", "no:cacheprovider", "-p", "no:xdist", "-k", "not without_data"],
-        capture_output=True, text=True, check=False, env=env,
-    )  # fmt: skip
-    assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-3000:]
-    passed = re.search(r"(\d+) passed", run.stdout)
-    assert passed and int(passed[1]) >= 310 and "skipped" not in run.stdout, run.stdout[-500:]
-    assert "runtime error" not in run.stderr and "AddressSanitizer" not in run.stderr
+    env = {"OBS_LIB": str(library), "LD_PRELOAD": runtime, "ASAN_OPTIONS": "detect_leaks=0"}
+    # the file's cases are other ones on this library: counted in the same environment
+    cases = selected(env, "test_obs_host.py")
+    with_data = [case for case in cases if "without_data" not in case]
+    assert 0 < len(cases) - len(with_data) < 10 < len(with_data)
+    passed, said = passes(env, "test_obs_host.py", "-k", "not without_data")
+    assert passed == len(with_data) > 500
+    assert "runtime error" not in said and "AddressSanitizer" not in said
 
 
 def _sanitized(script: str) -> subprocess.CompletedProcess:
@@ -161,3 +226,37 @@ print("ran through")
 """)
     assert run.returncode != 0 and "ran through" not in run.stdout
     assert "heap-buffer-overflow" in run.stderr, run.stderr[-2000:]
+
+
+FAULTS = {
+    "a sum past 32 bits": ("int32_t top = INT32_MAX; int32_t r = top + argc;", "signed integer overflow"),
+    "a shift by the width": ("uint32_t one = 1u; int32_t r = (int32_t)(one << (31 + argc));",
+                             "shift exponent 32 is too large"),
+    "a double no integer holds": ("double big = 1e30 * argc; int32_t r = (int64_t)big != 0;",
+                                  "outside the range of representable values"),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("fault", FAULTS)
+def test_the_sanitizers_stop_each_kind_of_undefined_arithmetic(fault, tmp_path):
+    # the control above is the address half; this is the other, on the flags of the build
+    _sanitizer_runtime()
+    lines, said = FAULTS[fault]
+    source = tmp_path / "fault.c"
+    source.write_text(
+        f"#include <stdint.h>\nint main(int argc, char **argv)\n{{\n    (void)argv;\n    {lines}\n"
+        "    return r == 12345;\n}\n"
+    )
+    hostcc.host_cc("-o", tmp_path / "fault", source, sanitize=True)
+    run = subprocess.run([str(tmp_path / "fault")], capture_output=True, text=True, check=False)
+    assert run.returncode != 0 and "runtime error" in run.stderr and said in run.stderr, run.stderr[-2000:]
+    hostcc.host_cc("-o", tmp_path / "plain", source)
+    assert subprocess.run([str(tmp_path / "plain")], check=False).returncode == 0
+
+
+def test_the_sanitized_core_checks_its_conversions_of_doubles():
+    library = corelib.library("libcore_san.so", "core-lib-sanitize")
+    wanted = subprocess.run(["nm", "-D", "--undefined-only", str(library)], check=True, capture_output=True, text=True)
+    for handler in ("float_cast_overflow", "mul_overflow", "shift_out_of_bounds"):
+        assert f"__ubsan_handle_{handler}" in wanted.stdout, handler
+    assert "__asan_report_load" in wanted.stdout

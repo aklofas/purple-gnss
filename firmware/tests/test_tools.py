@@ -13,6 +13,7 @@ import sys
 import numpy as np
 import pytest
 from conftest import FIRMWARE
+from hostcc import host_cc
 
 sys.path.insert(0, str(FIRMWARE / "tools"))
 
@@ -509,7 +510,6 @@ def test_the_schedule_is_32_bit_arithmetic():
 
 def test_the_c_schedule_equals_pythons(tmp_path):
     import ctypes
-    import subprocess
 
     source = tmp_path / "pair.c"
     source.write_text(
@@ -519,8 +519,7 @@ def test_the_c_schedule_equals_pythons(tmp_path):
         "{ service_step_pair(slot, count, carr0, code0, &out[0], &out[1]); }\n"
     )
     target = FIRMWARE / "targets" / "nucleo-h723zg"
-    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", f"-I{target}",
-                    f"-I{FIRMWARE / 'link'}", "-o", str(tmp_path / "pair.so"), str(source)], check=True)  # fmt: skip
+    host_cc("-shared", "-fPIC", f"-I{target}", f"-I{FIRMWARE / 'link'}", "-o", tmp_path / "pair.so", source)
     lib = ctypes.CDLL(str(tmp_path / "pair.so"))
     lib.mix.restype = ctypes.c_uint32
     for (slot, count, carr0, code0), h, pair in SCHEDULE_VECTORS:
@@ -1586,8 +1585,7 @@ def test_the_excerpts_fit_half_a_megabyte(tmp_path, monkeypatch):
         "    }\n    return 0;\n}\n"
     )
     exe = tmp_path / "sizes"
-    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", f"-I{FIRMWARE / 'core'}", f"-I{tmp_path}",
-                    "-o", str(exe), str(program)], check=True)  # fmt: skip
+    host_cc(f"-I{FIRMWARE / 'core'}", f"-I{tmp_path}", "-o", exe, program)
     sizes, *starts = subprocess.run([str(exe)], capture_output=True, text=True, check=True).stdout.splitlines()
     total, a_dump, n = map(int, sizes.split())
     # 24 bytes a dump, three excerpts of 6.9 s of a signal's 1 ms dumps

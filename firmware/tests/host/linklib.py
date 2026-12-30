@@ -122,14 +122,17 @@ def slot_cfg(code, data_code=None, **fields) -> SlotCfg:
     return cfg
 
 
-def build(sanitize: bool = False) -> Path:
-    """The library's path, built by make. LINK_LIB names a library already built (the
-    sanitizer run sets it, so that nothing is compiled under the sanitizer's preload)."""
+LIBRARIES = {"host-lib": "liblink.so", "host-lib-sanitize": "liblink_san.so", "host-lib-release": "liblink_o2.so"}
+
+
+def build(target: str = "host-lib") -> Path:
+    """The library's path, built by make's `target`. LINK_LIB names a library already built
+    (a run of the tests on another build sets it, so that nothing is compiled under a
+    sanitizer's preload)."""
     if os.environ.get("LINK_LIB"):
         return Path(os.environ["LINK_LIB"])
-    target = "host-lib-sanitize" if sanitize else "host-lib"
     subprocess.run(["make", "-C", str(FIRMWARE), "-s", target], check=True, capture_output=True)
-    return FIRMWARE / "build" / ("liblink_san.so" if sanitize else "liblink.so")
+    return FIRMWARE / "build" / LIBRARIES[target]
 
 
 def load() -> ctypes.CDLL:
