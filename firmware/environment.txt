@@ -1,0 +1,24 @@
+machine: x86_64 Linux
+host compiler: 13.3.0
+host C library: 2.39
+make: 4.3
+arm-none-eabi-gcc: 15.2.1 20251203
+arm-none-eabi-ld: 2.45.1.20251203
+qemu-system-arm: 8.2.2
+iverilog: 14.0 (devel) (s20260301-1708-geb2f75a2a-dirty)
+verilator: 5.055 devel rev v5.054-669-g5e643a06f (mod)
+yosys: 0.72+34
+nextpnr-nexus: nextpnr-0.11.1-218-g0989c9d4
+openFPGALoader: v1.2.0
+STM32_Programmer_CLI: 2.21.0
+newlib: 4.5.0
+python: 3.12.3
+numpy: 2.5.4
+scipy: 1.18.1
+numba: 0.68.1
+georinex: 1.16.2
+pytest: 9.2.0
+pytest-xdist: 3.8.0
+cocotb: 2.1.0
+ruff: 0.17.3
+pyserial: 3.5

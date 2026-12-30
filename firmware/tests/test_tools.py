@@ -23,6 +23,7 @@ import check_l5
 import check_obs
 import check_service
 import console
+import environment
 import gen_data
 import gen_data_l5
 import gen_excerpt
@@ -458,6 +459,73 @@ def test_an_excerpt_generator_refuses_a_file_that_is_not_there(monkeypatch, caps
     assert "No such file" in refused(capsys, gen_session.main, [str(tmp_path / "parked-100ms.session")])
     assert "No such file" in refused(capsys, gen_excerpt.main, ["100"])
     assert not (tmp_path / "build").exists()
+
+
+BANNERS = {
+    "host compiler": ("cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0\nCopyright (C) 2023\n", "13.3.0"),
+    "host C library": ("ldd (Ubuntu GLIBC 2.39-0ubuntu8.13) 2.39\nCopyright\n", "2.39"),
+    "make": ("GNU Make 4.3\nBuilt for x86_64-pc-linux-gnu\n", "4.3"),
+    "arm-none-eabi-gcc": ("arm-none-eabi-gcc (xPack GNU Arm Embedded GCC x86_64) 15.2.1 20251203\n", "15.2.1 20251203"),
+    "arm-none-eabi-ld": ("GNU ld (xPack GNU Arm Embedded GCC x86_64) 2.45.1.20251203\n", "2.45.1.20251203"),
+    "qemu-system-arm": ("QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)\n", "8.2.2"),
+    "iverilog": ("Icarus Verilog version 14.0 (devel) (s20260301-1708-geb2f75a2a-dirty)\n\nCopyright\n",
+                 "14.0 (devel) (s20260301-1708-geb2f75a2a-dirty)"),
+    "verilator": ("Verilator 5.055 devel rev v5.054-669-g5e643a06f (mod)\n", "5.055 devel rev v5.054-669-g5e643a06f (mod)"),
+    "yosys": ("Yosys 0.72+34 (git sha1 f91aacab1, Release, Clang /usr/bin/clang++ 21.1.8)\n", "0.72+34"),
+    "nextpnr-nexus": ('"nextpnr-nexus" -- Next Generation Place and Route (Version nextpnr-0.11.1-218-g0989c9d4)\n',
+                      "nextpnr-0.11.1-218-g0989c9d4"),
+    "openFPGALoader": ("openFPGALoader v1.2.0\n", "v1.2.0"),
+    "STM32_Programmer_CLI": ("\x1b[36m\x1b[01m      ------\n\x1b[39;49m\x1b[0m\nSTM32CubeProgrammer version: 2.21.0 \n",
+                             "2.21.0"),
+}  # fmt: skip
+
+
+def test_the_environment_record_is_what_the_tool_writes(tmp_path, monkeypatch, capsys):
+    # the committed record has a line for everything the tool reads, in the tool's order,
+    # and each is a version: none was missing on the machine the record was read on
+    record = FIRMWARE / "environment.txt"
+    kept = environment.read(record.read_text())
+    assert list(kept) == ["machine", *environment.COMMANDS, "newlib", "python", *environment.PACKAGES]
+    assert environment.lines(kept) == record.read_text()
+    assert all(re.search(r"\d", version) or name == "machine" for name, version in kept.items())
+    assert environment.ABSENT not in kept.values() and "version not read" not in kept.values()
+    # each tool's version out of the banner it prints
+    assert list(BANNERS) == list(environment.COMMANDS)
+    for name, (banner, version) in BANNERS.items():
+        tool = tmp_path / environment.COMMANDS[name][0][0]
+        tool.write_text(f"#!/bin/sh\ncat <<'END'\n{banner}END\n")
+        tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}/usr/bin{os.pathsep}/bin")
+    for name, (_, version) in BANNERS.items():
+        assert environment.of_command(*environment.COMMANDS[name]) == version, name
+    assert environment.of_command(["no-such-tool-here", "--version"], r"(\S+)") == environment.ABSENT
+    (tmp_path / "make").write_text("#!/bin/sh\necho a make of another kind\n")
+    assert environment.of_command(*environment.COMMANDS["make"]) == "version not read"
+
+
+def test_the_environment_check_prints_what_differs(tmp_path, monkeypatch, capsys):
+    kept = environment.read((FIRMWARE / "environment.txt").read_text())
+    here = kept | {"qemu-system-arm": "9.1.0", "cocotb": environment.ABSENT}
+    monkeypatch.setattr(environment, "environment", lambda: dict(here))
+    with pytest.raises(SystemExit) as e:
+        environment.main(["--check", str(FIRMWARE / "environment.txt")])
+    assert e.value.code == 1 and capsys.readouterr().out == (
+        f"qemu-system-arm: {kept['qemu-system-arm']} | here: 9.1.0\n"
+        f"cocotb: {kept['cocotb']} | here: not installed\n"
+    )
+    same = tmp_path / "same.txt"
+    same.write_text(environment.lines(here))
+    with pytest.raises(SystemExit) as e:
+        environment.main(["--check", str(same)])
+    assert e.value.code == 0 and capsys.readouterr().out == ""
+    environment.main([])
+    assert capsys.readouterr().out == same.read_text()
+    for file, text in ((tmp_path / "none.txt", None), (tmp_path / "other.txt", "no versions here\n")):
+        if text:
+            file.write_text(text)
+        with pytest.raises(SystemExit) as e:
+            environment.main(["--check", str(file)])
+        assert e.value.code == 2 and file.name in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("name", ["PB_ADDR ", "LINK_STATUS2"])

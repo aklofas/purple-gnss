@@ -324,6 +324,14 @@ emulator, the submodules or a sanitizer runtime the tests that need them skip, a
 takes about twenty minutes, most of them the co-simulation (`tests/test_cosim.py`) and
 the builds for the board (`tests/test_target_builds.py`).
 
+[`environment.txt`](environment.txt) is the record of the tools the tests' counts and the
+measured rows of this page were taken with: the two compilers and their C libraries, the
+emulator, the simulators, the FPGA tools and the Python packages, a version each.
+`tools/environment.py` writes these lines for the machine it runs on, and
+`tools/environment.py --check environment.txt` prints the ones that differ there and ends
+with status 1 when one does: run it before a figure is measured again or held against one
+of this page. The record is written again, by the tool, when the rows are.
+
 The programs are built by `make` in `firmware/`, into `firmware/build/`:
 
 ```
@@ -558,7 +566,11 @@ under 11,000 samples); rows D to G take the DMA mover, which did better in B and
 
 The service rows as they ran on the two boards. The EVN held the ten-channel image, and its
 fabric clock ran at 38.3 MHz, so the default period of 37,500 samples was 0.98 ms and a
-slot returned 1,022 dumps a second. Every row had `CLOCK=pll` (the core at 520 MHz with
+slot returned 1,022 dumps a second. The image is the one whose `BUILD_ID` is `0x1B859A70`,
+which every console of these rows prints: the RTL of commit `6b9d47c`, built from
+placement seed 1 with Yosys 0.71+218 and nextpnr 0.11.1-147-g4a262a28, earlier than the
+versions of [`environment.txt`](environment.txt), which are those of the programs for the
+processor; the bitstream's SHA-256 begins `19e877d6c666`. Every row had `CLOCK=pll` (the core at 520 MHz with
 both caches on, the timer at 260 MHz), SCK at 25 MHz with read data sampled half a clock
 late, the data pins at their slowest, ten slots and the stand-in for a loop's arithmetic,
 and ran for 60 s, row G for 600.
