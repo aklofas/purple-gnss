@@ -5,8 +5,8 @@
 A service program built with the observation chain runs the core's decode, observations,
 fix and log on an excerpt of a recorded session and sends the log's records on its
 console, between its lines. gen_session.py wrote, beside the excerpt, the log the model
-gives of it. The records of the console's last whole run, from the program's OPTIONS line
-to its END line, are held to that log in order:
+gives of it. The records of the run check_service.py judges, the first after the program's
+last banner, from its OPTIONS line to its END line, are held to that log in order:
 
 - an epoch's fields and each observation's flags, causes, pseudorange and phase bit for
   bit, its Doppler and C/N0 within 1e-6 Hz and dB;
@@ -43,21 +43,6 @@ KINDS = {
     obslog.REC_EVENT: "an event",
 }
 O = ("second", "dumps", "sets", "epochs", "fixes", "records", "dropped", "restarts", "lost", "late")
-
-
-def last_run(capture: bytes) -> bytes | None:
-    """The bytes of the last whole run in a capture: from the last OPTIONS line of the
-    program that an END line follows, with no other OPTIONS line between them, through
-    that END line. None when there is none."""
-    mark = b"OPTIONS " + check_service.PROGRAM.encode() + b" "
-    stop = len(capture)
-    while (start := capture.rfind(mark, 0, stop)) >= 0:
-        end = capture.find(b"\nEND ", start, stop)
-        line_end = capture.find(b"\n", end + 1, stop) if end >= 0 else -1
-        if line_end >= 0:
-            return capture[start : line_end + 1]
-        stop = start
-    return None
 
 
 def _apart(a, b) -> np.ndarray:
@@ -129,16 +114,17 @@ def judge(capture: bytes, log: bytes) -> tuple[int, list[str]]:
     reference = [(kind, payload) for _, kind, payload in obslog.split(log)[0]]
     if not reference or reference[0][0] != obslog.REC_HEADER:
         return 2, ["NOTHING TO COMPARE (the reference is no log)"]
-    run = last_run(capture)
-    if run is None:
-        return 2, ["NOTHING TO COMPARE (no whole run of the service program in the capture)"]
-    frames, text, damaged = obslog.split(run)
+    try:
+        run = check_service.find_run(capture)
+    except check_service.NoVerdict as e:
+        return 2, [f"NOTHING TO COMPARE ({e})"]
+    frames, text, damaged = obslog.split(run.capture)
     told = counts(text.decode(errors="replace"))
     if told is None:
         return 2, ["NOTHING TO COMPARE (the run has no line of the observation chain)"]
     if not frames:
         return 2, ["NOTHING TO COMPARE (the run has no record)"]
-    lines, n = [], len(reference)
+    lines, n = [*run.others], len(reference)
     worst = dict.fromkeys(("doppler", "cn0", "position", "clock", "velocity", "drift"), 0.0)
     at = equal = missing = counted = 0  # `at` counts the log's records through its repeats
     verdict = None

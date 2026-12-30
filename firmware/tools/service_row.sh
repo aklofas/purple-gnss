@@ -86,12 +86,25 @@ if [ "$OBS" = 1 ]; then
         || no_verdict "$OLOG is not the log that $B/session.h names"
 fi
 # The program has run since the flash and its first run is under way. The record begins
-# first and the board is then started again, so the record holds a run from its first line.
-"$PYTHON" tools/readcon.py $((SEC + 10)) "$CON" >> "$LOG" 2>&1 &
+# first: the reader makes the file once the console is open. The board is then started
+# again, and the reader counts the row's seconds from the banner the program prints at its
+# start, so the record holds the run the restart began, from its first line; the checkers
+# judge the first run after that banner.
+"$PYTHON" tools/readcon.py $((SEC + 10)) "$CON" "nucleo-evn-service:" >> "$LOG" 2>&1 &
 reader=$!
-sleep 1
-make reset >> "$LOG" 2>&1 || { wait $reader; no_verdict "the board could not be started again"; }
-wait $reader || no_verdict "the console could not be read"
+for _ in $(seq 100); do
+    [ -e "$CON" ] && break
+    kill -0 $reader 2> /dev/null || break
+    sleep 0.1
+done
+[ -e "$CON" ] || { kill $reader 2> /dev/null; wait $reader; no_verdict "the console could not be read"; }
+make reset >> "$LOG" 2>&1 || { kill $reader 2> /dev/null; wait $reader; no_verdict "the board could not be started again"; }
+wait $reader
+case $? in
+    0) ;;
+    3) no_verdict "the program's banner did not come after the restart" ;;
+    *) no_verdict "the console could not be read" ;;
+esac
 out=$("$PYTHON" tools/check_service.py "$CON" --options "$QUAD" "$PRESCALER" "$SSHIFT" "$IOSPEED" "$HEADER_ALT" "$C" "$M" "$KERNEL" \
     --seconds "$SEC" --set "$SET_READ" --bulk "$BULK" --standin "$STANDIN" --loops "$LOOPS" --build-id "$BUILD_ID" --channels "$CHANNELS" 2>> "$LOG")
 status=$?

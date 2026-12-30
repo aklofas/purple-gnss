@@ -27,14 +27,19 @@ before it on that slot is an UNMARKED MISMATCH. A log that is not one whole run 
 asked for, line for line, gets NO VERDICT. Exit status 0 holds, 1 does not hold, 2 an
 unmarked mismatch or no verdict.
 
-The last whole run in the log is judged, from the program's OPTIONS line to its END line:
-a board's record begins with what was sent before it was opened and with a run that the
-restart cut short, and ends inside the next run.
+The run judged is the first one after the program's last banner in the log, from its
+OPTIONS line to its END line: a board's record begins with what was sent before it was
+opened and with a run that the restart cut short, the restart prints the banner, and the
+record ends inside the next run. A log without the banner, or whose first run after it
+ended in a failure or has no END line, gets NO VERDICT with the line the run ended on.
+Any other run of the log that ended, whole or failed, is named in a line of its own and is
+not judged. check_obs.py takes the same run.
 The model's streams are kept under --cache (default build/service_cache) by the slot's
 parameters. The slots are gen_service.py's (default build/service_slots.json).
 """
 
 import argparse
+import collections
 import copy
 import dataclasses
 import hashlib
@@ -83,8 +88,25 @@ FORMS = {
 WORD = re.compile(r"0x[0-9A-F]{8}")
 
 
+# the lines a run ends with when it does not reach its END line
+FAILURES = ("OPEN_FAILED", "REFUSED", "SETUP_FAILED", "SLOT_FAILED", "RATIO_FAILED", "KERNEL_FAILED", "CLOCK_FAILED")
+BANNER = f"{PROGRAM}: ".encode()
+MARK = f"OPTIONS {PROGRAM} ".encode()
+END = re.compile(rb"END 0x[0-9A-F]{8}\r?\n")
+PRINTED = re.compile(b"|".join([b"SERVICE period ", b"END 0x", *(name.encode() + b" " for name in FAILURES)]))
+
+
 class NoVerdict(Exception):
     pass
+
+
+@dataclasses.dataclass(frozen=True)
+class Run:
+    """The run a capture is judged by: its bytes from the OPTIONS line through the END
+    line, and a line for the other runs of the capture that ended."""
+
+    capture: bytes
+    others: list[str]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -107,6 +129,7 @@ class Verdict:
     unmarked_mismatch: bool
     no_verdict: bool
     reasons: list[str]
+    others: list[str] = dataclasses.field(default_factory=list)  # the capture's other runs
 
     @property
     def status(self) -> int:
@@ -207,18 +230,54 @@ def fields(line: str) -> tuple[str, list[int]]:
     return f[0], values
 
 
-def run_lines(text: str) -> list[str]:
-    """The lines of the last whole run in a log: from the last OPTIONS line that an END
-    line follows with no other OPTIONS line between them, to that END line."""
-    lines = [s for raw in re.sub(r"\x1b\[[0-9;]*m", "", text).splitlines() if (s := raw.strip())]
-    starts = [i for i, s in enumerate(lines) if s.startswith(f"OPTIONS {PROGRAM} ")]
-    if not starts:
-        raise NoVerdict("no run of the service program in the log")
-    for start, stop in zip(reversed(starts), reversed([*starts[1:], len(lines)]), strict=True):
-        ends = [i for i in range(start, stop) if lines[i].startswith("END ")]
-        if ends:
-            return lines[start : ends[0] + 1]
-    raise NoVerdict("the run has no END line")
+def lines_of(capture: bytes) -> list[str]:
+    """A capture's lines of text: the log's records and the terminal's color codes taken
+    out, no empty line."""
+    text = re.sub(r"\x1b\[[0-9;]*m", "", text_of(capture))
+    return [s for raw in text.splitlines() if (s := raw.strip())]
+
+
+def _ended(part: bytes) -> tuple[re.Match | None, str | None]:
+    """How the run that begins a stretch of a capture ended: its END line, or the line of
+    its failure, or neither when the stretch cuts it."""
+    end = END.search(part)
+    if end:
+        return end, None
+    return None, next((s for s in lines_of(part) if s.split()[0] in FAILURES), None)
+
+
+def find_run(capture: bytes) -> Run:
+    """The first run after the program's last banner, which must be whole. The banner
+    comes once at a restart; a run begins with an OPTIONS line (the one the banner prints
+    begins none: a run is an OPTIONS line with something a run prints before the next)."""
+    banner = capture.rfind(BANNER)
+    if banner < 0:
+        raise NoVerdict("no banner of the service program in the log: the record must begin before the restart")
+    marks = [m.start() for m in re.finditer(re.escape(MARK), capture)]
+    stops = [*marks[1:], len(capture)]
+    # a stretch from one OPTIONS line to the next, cut at a banner between them
+    parts = []
+    for start, stop in zip(marks, stops, strict=True):
+        cut = capture.find(BANNER, start, stop)
+        part = capture[start : stop if cut < 0 else cut]
+        if PRINTED.search(part):
+            parts.append((start, part))
+    after = [(start, part) for start, part in parts if start > banner]
+    if not after:
+        raise NoVerdict("no run after the program's banner")
+    start, part = after[0]
+    end, failure = _ended(part)
+    if end is None:
+        raise NoVerdict(f"the first run after the banner ended with {failure}" if failure
+                        else "the run has no END line")  # fmt: skip
+    others = []
+    for where, some in (("before the banner", [p for s, p in parts if s < banner]), ("after it", [p for _, p in after[1:]])):
+        ends = [_ended(p) for p in some]
+        count = collections.Counter("whole" if e else f.split()[0] for e, f in ends if e or f)
+        if count:
+            others.append(f"not judged, a run {where}: " + ", ".join(
+                f"{n} whole" if how == "whole" else f"{n} ended with {how}" for how, n in sorted(count.items())))  # fmt: skip
+    return Run(part[: end.end()], others)
 
 
 def once(table: dict, key, values, line: str):
@@ -227,20 +286,20 @@ def once(table: dict, key, values, line: str):
     table[key] = values
 
 
-def judge(text: str, period: int, slots: list[schedule.Slot], row: Row,
+def judge(capture: bytes, period: int, slots: list[schedule.Slot], row: Row,
           cache: Path | None = None, jobs: int | None = None) -> Verdict:  # fmt: skip
     """The verdict on a console log of the program built with `slots` of code period
     `period`, for the row asked for. The model runs in `jobs` processes (default one a
     slot; 1: in this one)."""
     try:
-        mismatches, reasons = _judge(text, period, slots, row, cache, jobs)
+        run = find_run(capture)
+        mismatches, reasons = _judge(lines_of(run.capture), period, slots, row, cache, jobs)
     except NoVerdict as e:
         return Verdict(False, False, True, [str(e)])
-    return Verdict(not mismatches and not reasons, bool(mismatches), False, mismatches + reasons)
+    return Verdict(not mismatches and not reasons, bool(mismatches), False, mismatches + reasons, run.others)
 
 
-def _judge(text, period, slots, row, cache, jobs) -> tuple[list[str], list[str]]:
-    lines = run_lines(text)
+def _judge(lines, period, slots, row, cache, jobs) -> tuple[list[str], list[str]]:
     options, our_rate = named_baud(lines[0])
     if options != (row.options if isinstance(row.options, str) else options_line(row.options)) or not our_rate:
         raise NoVerdict(f"the OPTIONS line is not the row's: {lines[0]}")
@@ -428,8 +487,8 @@ def main(argv: list[str] | None = None) -> int:
     period, slots = read_slots(args.slots)
     row = Row(tuple(args.options), args.seconds, args.set_read, args.bulk, args.standin, args.build_id,
               args.channels, args.loops)  # fmt: skip
-    verdict = judge(text_of(args.log.read_bytes()), period, slots, row, cache=args.cache)
-    print("\n".join([*verdict.reasons, verdict.line()]))
+    verdict = judge(args.log.read_bytes(), period, slots, row, cache=args.cache)
+    print("\n".join([*verdict.others, *verdict.reasons, verdict.line()]))
     return verdict.status
 
 
