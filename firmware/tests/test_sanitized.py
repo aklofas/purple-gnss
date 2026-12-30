@@ -11,11 +11,11 @@ import re
 import subprocess
 import sys
 
-import hostcc
 import pytest
 from conftest import FIRMWARE, VECTORS, record_stream, skip_or_fail
 
 import corelib
+import hostcc
 import linklib
 
 TESTS = FIRMWARE / "tests"
