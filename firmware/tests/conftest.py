@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 FIRMWARE = Path(__file__).resolve().parents[1]
@@ -93,9 +94,20 @@ def record_stream(name: str) -> Path:
     return path
 
 
+HOST_HELPERS = ("linklib", "servicelib")
+
+
+def drives_the_library(module) -> bool:
+    """Whether a test module holds one of the host helpers or a class or function of one."""
+    return any(
+        (v.__name__ if isinstance(v, types.ModuleType) else getattr(v, "__module__", "")) in HOST_HELPERS
+        for v in vars(module).values()
+    )
+
+
 def pytest_collection_modifyitems(items) -> None:
     """Every test of a module that drives the link library is a `hostlib` test: the
     sanitizer run selects them by that mark, so a new host test file joins it unasked."""
     for item in items:
-        if any(getattr(v, "__module__", "") in ("linklib", "servicelib") for v in vars(item.module).values()):
+        if drives_the_library(item.module):
             item.add_marker("hostlib")

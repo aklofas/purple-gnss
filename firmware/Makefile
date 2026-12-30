@@ -288,16 +288,28 @@ regs:
 # The portable link code as a shared library for the host tests, which drive it from Python
 # through a scripted transport; a debug build, so that it checks its one-owner rule. The
 # second library is built under the address and undefined-behavior sanitizers, where an
-# out-of-bounds access stops the run.
-HOST_CFLAGS = -std=c11 -Wall -Wextra -Werror -ffp-contract=off -Ilink -DLINK_DEBUG -fPIC -shared
-SANITIZE = -g -fsanitize=address,undefined -fno-sanitize-recover=all
+# out-of-bounds access stops the run (a double converted to an integer that cannot hold
+# it is not in the compiler's `undefined` and is named beside it). The third is the link
+# as a program for the processor has it: optimized, without the debug build's check.
+HOST_FLAGS = -std=c11 -Wall -Wextra -Werror -ffp-contract=off
+HOST_CFLAGS = $(HOST_FLAGS) -Ilink -DLINK_DEBUG -fPIC -shared
+SANITIZE = -g -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all
 HOST_LIB_SOURCES = $(wildcard link/*.c) tests/host/debug_host.c
 $(BUILD)/liblink.so: $(HOST_LIB_SOURCES) $(wildcard link/*.h) $(BUILD)/host-flags Makefile
 	$(HOST_CC) $(HOST_CFLAGS) -o $@ $(HOST_LIB_SOURCES)
 $(BUILD)/liblink_san.so: $(HOST_LIB_SOURCES) $(wildcard link/*.h) $(BUILD)/host-flags Makefile
 	$(HOST_CC) $(HOST_CFLAGS) $(SANITIZE) -o $@ $(HOST_LIB_SOURCES)
+$(BUILD)/liblink_o2.so: $(HOST_LIB_SOURCES) $(wildcard link/*.h) $(BUILD)/host-flags Makefile
+	$(HOST_CC) $(filter-out -DLINK_DEBUG,$(HOST_CFLAGS)) -O2 -o $@ $(HOST_LIB_SOURCES)
 host-lib: $(BUILD)/liblink.so
 host-lib-sanitize: $(BUILD)/liblink_san.so
+host-lib-release: $(BUILD)/liblink_o2.so
+
+# The host compiler with the flags of every host build, and the sanitizers' flags: what a
+# test that builds a program of its own compiles with.
+host-cc:
+	@echo '$(HOST_CC) $(HOST_FLAGS)'
+	@echo '$(SANITIZE)'
 
 # The tracking loops' core as a shared library for the host tests, which hold it to the
 # model's loops field for field: built with the flags of the link's host library, which
@@ -374,5 +386,5 @@ clean:
 
 -include $(wildcard $(BUILD)/obj/*.d $(BUILD)/core/*.d $(BUILD)/qemu/*.d)
 
-.PHONY: FORCE all paths third-party-check data regs host-lib host-lib-sanitize core-lib core-lib-sanitize core-objects replay-m7 session-m7 secondary clean \
+.PHONY: FORCE all paths third-party-check data regs host-lib host-lib-sanitize host-lib-release host-cc core-lib core-lib-sanitize core-objects replay-m7 session-m7 secondary clean \
         flash-id flash-playback flash-playback-l5 flash-corrupt flash-service reset

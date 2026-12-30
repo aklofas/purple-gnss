@@ -102,7 +102,8 @@ def _damaged(excerpt: int, index: int, field: int):
 
 @pytest.mark.parametrize("field", [0, 1])
 def test_a_word_that_is_not_the_excerpt_s_is_counted_and_printed(field, program):
-    p = program(f"damaged-{field}", damage=_damaged(1, 17, field))
+    damage = _damaged(1, 17, field)
+    p = program(f"damaged-{field}", damage=damage)
     good = program()
     _run(p, range(1, EXCERPT))
     _run(good, range(1, 18))
@@ -119,10 +120,20 @@ def test_a_word_that_is_not_the_excerpt_s_is_counted_and_printed(field, program)
     lines = p.second()
     assert _x(lines)["differences"] == 2 and "W" not in _lines(lines)
     # a run of the program begins afresh: the difference is counted from none and printed again
-    p = program(f"damaged-{field}")
+    p = program(f"damaged-{field}", damage=damage)
     _run(p, range(1, EXCERPT))
     lines = p.second()
     assert _x(lines)["differences"] == 1 and _lines(lines)["W"] == [w]
+
+
+def test_a_name_is_one_build(program):
+    # a program asked for by a name that another build has is refused, not answered with
+    # that build
+    first = program("one-build", seconds=4)
+    assert program("one-build", seconds=4).lib._name == first.lib._name
+    for other in ({}, {"seconds": 5}, {"seconds": 4, "damage": lambda text: text}):
+        with pytest.raises(ValueError, match="one-build is a program built with other options"):
+            program("one-build", **other)
 
 
 def test_the_high_part_of_the_code_word_is_compared(program):

@@ -370,7 +370,9 @@ What the tests cover:
   `test_session.py`, `test_slot.py`, `test_dump.py`, `test_set_read.py`, `test_pass.py`,
   `test_in_time.py`, `test_ratio.py`). `test_sanitized.py` runs them once more with the
   library built under the address and undefined-behavior sanitizers, and the service's
-  host program with it. `link/fpga_regs.h` is
+  host program with it, and a third time on the library as a program for the processor
+  has it, with `-O2` and without the debug build's check (`make host-lib-release`); each
+  of these runs must pass exactly the tests it selects. `link/fpga_regs.h` is
   generated from the model's register map, and `test_regs_header.py` compares it.
 - **The loops' core.** The table [above](#the-tracking-loops-core).
 - **The observation chain.** The table [above](#the-observation-chain); `test_log2rinex.py`
@@ -381,7 +383,8 @@ What the tests cover:
 - **The tools.** `test_tools.py` runs the console checkers on consoles written there, one
   that passes and the ways a console must not pass, and the row scripts against stand-ins
   for the board.
-- **The co-simulation.** `test_cosim.py` builds the programs for the host, with
+- **The co-simulation.** `test_cosim.py` builds the programs for the host under the
+  sanitizers, with
   `tests/cosim/board_cosim.c` in place of the board, and runs them against the RTL of the
   core behind its SPI slave: every frame is byte for byte what the register layer hands
   the OCTOSPI and is clocked through the slave's pins. The playback and damaged-frame

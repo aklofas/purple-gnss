@@ -5,7 +5,6 @@ a dump: `Program`."""
 
 import ctypes
 import os
-import subprocess
 import sys
 from ctypes import (
     CFUNCTYPE,
@@ -21,6 +20,9 @@ from ctypes import (
     c_void_p,
 )  # fmt: skip
 from pathlib import Path
+from typing import ClassVar
+
+from hostcc import host_cc
 
 from fpgamodel import regmap as R
 from linklib import (
@@ -302,11 +304,7 @@ SECOND = 1_000_000  # ticks of the host's clock in a second of the program
 SECONDS = 6  # of a run of the program on the host
 # the sanitizers' run builds the program under them as well: an index past the slots or
 # past an excerpt's array stops that run
-SANITIZE = (
-    ("-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all")
-    if os.environ.get("LINK_LIB")
-    else ()
-)
+SANITIZE = bool(os.environ.get("HOST_SANITIZE"))
 
 
 class Program:
@@ -324,10 +322,15 @@ class Program:
     With `obs`, observations a second, the program has ten slots and runs the observation
     chain on the session excerpt of `obs_tracks`, cut at `obs_dumps` (the generator's own
     when None); `obs_damage` changes the generated session's text before the build.
-    With `set_read` the program asks for the latch sets as well."""
+    With `set_read` the program asks for the latch sets as well.
+
+    A directory is one build: the program is built the first time the directory is named,
+    and naming it again with other options is refused (a function that damages is the
+    same option only when it is the same function)."""
 
     SLOTS = ("--short", "2", "--long", "1", "--short-len", "64", "--long-len", "128")
     TEN = ("--short", "5", "--long", "5", "--short-len", "64", "--long-len", "128")
+    BUILT: ClassVar[dict[Path, tuple]] = {}  # the options each directory's program was built with
 
     def __init__(self, directory: Path, *, loops: int = 1, excerpt_dumps: int = 40, seconds: int = SECONDS,
                  period: int = 2000, damage=None, step: int = 3, obs: int = 0, obs_dumps: int | None = None,
@@ -340,6 +343,9 @@ class Program:
 
         self.directory, self.obs = directory, obs
         library = directory / "libservice.so"
+        options = (loops, excerpt_dumps, seconds, period, damage, obs, obs_dumps, obs_tracks, obs_damage, set_read)
+        if self.BUILT.setdefault(directory, options) != options:
+            raise ValueError(f"{directory.name} is a program built with other options")
         if not library.exists():
             directory.mkdir(parents=True, exist_ok=True)
             gen_service.BUILD = directory
@@ -362,14 +368,13 @@ class Program:
                     header.write_text(obs_damage(header.read_text()))
                 core = sorted((FIRMWARE / "core").glob("*.c"))
                 sources += [TARGET / "service_obs.c", *(c for c in core if c not in sources)]
-            subprocess.run(
-                ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-ffp-contract=off", "-fPIC", "-shared",
-                 *SANITIZE,
-                 f"-DSERVICE_LOOPS={loops}", f"-DSERVICE_SECONDS={seconds}", f"-DSERVICE_OBS={int(bool(obs))}",
-                 f"-DSERVICE_SET_READ={set_read}",
-                 f"-I{TARGET}", f"-I{FIRMWARE / 'link'}", f"-I{FIRMWARE / 'core'}", f"-I{directory}",
-                 "-o", str(library), *map(str, sources), "-lm"],
-                check=True,
+            host_cc(
+                "-fPIC", "-shared",
+                f"-DSERVICE_LOOPS={loops}", f"-DSERVICE_SECONDS={seconds}", f"-DSERVICE_OBS={int(bool(obs))}",
+                f"-DSERVICE_SET_READ={set_read}",
+                f"-I{TARGET}", f"-I{FIRMWARE / 'link'}", f"-I{FIRMWARE / 'core'}", f"-I{directory}",
+                "-o", library, *sources, "-lm",
+                sanitize=SANITIZE,
             )  # fmt: skip
         self.lib = lib = ctypes.CDLL(str(library))
         for name, mirror in (("link_service_cfg", ServiceCfg), ("link_session", Session)):
