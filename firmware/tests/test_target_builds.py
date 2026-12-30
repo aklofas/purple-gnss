@@ -1,8 +1,12 @@
-"""The programs for the NUCLEO-H723ZG build, with each make option, and a generated file is
-made again when what it was generated from changes."""
+"""The programs for the NUCLEO-H723ZG build, with each make option, and a built or generated
+file is made again when what it was made from changes."""
 
 import json
+import os
+import re
+import shutil
 import subprocess
+import sys
 
 import pytest
 from conftest import (
@@ -368,21 +372,126 @@ def test_the_service_is_built_with_the_slots_asked_for():
         assert run.returncode == 0, run.stdout + run.stderr
         slots = json.loads((BUILD / "service_slots.json").read_text())
         assert slots["period_samples"] == period and len(slots["slots"]) == 10
+        # the period reaches the service's objects as a flag: they are built again with it
+        assert f" PERIOD_SAMPLES={period} " in (BUILD / "options").read_text()
         assert f"SERVICE_PERIOD_SAMPLES {period}u" in (BUILD / "service_data.h").read_text()
         assert (BUILD / "service.elf").stat().st_mtime >= (BUILD / "service_data.h").stat().st_mtime
+
+
+def generators_run(*args: str) -> list[str]:
+    """The generators a dry run of make would run."""
+    run = make("-n", *args)
+    assert run.returncode == 0, run.stdout + run.stderr
+    return re.findall(r" tools/(gen_\w+\.py)", run.stdout)
 
 
 def test_a_changed_generator_input_rebuilds_the_data():
     needs_captures()
     run = make("data")
     assert run.returncode == 0, run.stdout + run.stderr
-    generators = ("gen_data.py", "gen_data_l5.py")
-    # nothing to do now; with the model's frame code taken as changed, both run again
-    current = make("-n", "data")
-    assert current.returncode == 0 and not any(g in current.stdout for g in generators), current.stdout
-    changed = make("-n", "-W", "../fpga/model/src/fpgamodel/frame.py", "data")
-    assert changed.returncode == 0, changed.stderr
-    assert [g for g in generators if g in changed.stdout] == list(generators), changed.stdout
+    generators = ["gen_data.py", "gen_data_l5.py"]
+    # nothing to do now; with the model's frame code, a source of pyrx or the L1 recording
+    # taken as changed, both run again, and with the L5 recording the one that reads it
+    assert generators_run("data") == []
+    assert generators_run("-W", "../fpga/model/src/fpgamodel/frame.py", "data") == generators
+    assert generators_run("-W", "../pyrx/src/pyrx/acquisition.py", "data") == generators
+    captures = os.environ["PYRX_CAPTURES"]
+    assert generators_run("-W", f"{captures}/L1_20211226_082401_24MHz_I.bin", "data") == generators
+    assert generators_run("-W", f"{captures}/L5_20211226_082401_24MHz_IQ.bin", "data") == generators[1:]
+
+
+def test_a_header_is_made_again_when_the_file_made_beside_it_is_gone():
+    needs_captures()
+    needs_cross()
+    needs_submodules()
+    run = make("build/playback.elf", "build/service.elf")
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert generators_run("build/playback.elf", "build/service.elf") == []
+    # what the board's output is judged by: without it the program is not up to date
+    for name, generator in (("expected.json", "gen_data.py"), ("service_slots.json", "gen_service.py")):
+        kept = (BUILD / name).read_bytes()
+        (BUILD / name).unlink()
+        try:
+            assert generators_run("build/playback.elf", "build/service.elf") == [generator]
+        finally:
+            (BUILD / name).write_bytes(kept)
+    # the slots' header is made from pyrx's codes and the model's packing of them
+    for source in ("../pyrx/src/pyrx/codes.py", "../fpga/model/src/fpgamodel/quantize.py"):
+        assert generators_run("-W", source, "build/service.elf") == ["gen_service.py"]
+
+
+def test_a_session_header_made_by_hand_is_made_again_by_make():
+    needs_cross()
+    needs_submodules()
+    needs_record()
+    run = make("build/service.elf", *OBS_ROW)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert generators_run("build/service.elf", *OBS_ROW) == []
+    assert (BUILD / "session").read_text() == "10\n"
+    session = f"{os.environ['PYRX_CAPTURES']}/loops/record/sessions/parked-100ms.session"
+    tool = [sys.executable, str(FIRMWARE / "tools" / "gen_session.py"), session]
+    env = dict(os.environ, FIRMWARE_BUILD=str(BUILD))
+    # for another rate, and cut short: the header is newer than all it was made from
+    for by_hand in (["--hz", "5"], ["--hz", "10", "--dumps", "13000"]):
+        subprocess.run([*tool, *by_hand], env=env, check=True, capture_output=True)
+        assert generators_run("build/service.elf", *OBS_ROW) == ["gen_session.py"]
+        run = make("build/service.elf", *OBS_ROW)
+        assert run.returncode == 0, run.stdout + run.stderr
+        assert (BUILD / "session").read_text() == "10\n"
+        assert generators_run("build/service.elf", *OBS_ROW) == []
+    # the session of record and the list that names it; the streams' list, which the
+    # loops' excerpts are read by too
+    for source in (session, "../fpga/model/tests/sessions_of_record.sha256"):
+        assert generators_run("-W", source, "build/service.elf", *OBS_ROW) == ["gen_session.py"]
+    made = generators_run("-W", "../fpga/model/tests/streams_of_record.sha256", "build/service.elf", *OBS_ROW)
+    assert made == ["gen_excerpt.py", "gen_session.py"]
+    make("-n", "build/service.elf")  # the stamps of the default options again
+
+
+def compiles(*args: str) -> int:
+    """The compiler calls a dry run of make would make."""
+    run = make("-n", *args)
+    assert run.returncode == 0, run.stdout + run.stderr
+    return sum(" -c " in line or " -shared " in line for line in run.stdout.splitlines() if "printf" not in line)
+
+
+def test_clean_and_a_program_in_one_call(tmp_path):
+    needs_cross()
+    needs_submodules()
+    build = f"BUILD={tmp_path / 'build'}"
+    for _ in range(2):  # the second call cleans a directory that holds the stamps
+        run = make(build, "clean", f"{tmp_path / 'build'}/id.elf")
+        assert run.returncode == 0, run.stdout + run.stderr
+        assert (tmp_path / "build" / "id.elf").exists()
+
+
+def test_a_changed_flag_or_compiler_builds_the_objects_again(tmp_path):
+    needs_cross()
+    needs_submodules()
+    out = tmp_path / "build"
+    build, targets = f"BUILD={out}", (f"{out}/obj/board.o", f"{out}/core/loop.o", f"{out}/liblink.so")
+
+    def again(*changed: str) -> int:
+        """The compiler calls of a build with something changed, after one without."""
+        run = make(build, *targets)
+        assert run.returncode == 0, run.stdout + run.stderr
+        assert compiles(build, *targets) == 0
+        return compiles(build, *targets, *changed)
+
+    # another flag of the board's objects, of the core's, of the host libraries'
+    assert again("LDFLAGS=-nostartfiles") == 1
+    assert again("CORE_CFLAGS=-O1 -Icore") == 1
+    assert again("SANITIZE=-g") == 1
+    # the dry run wrote the stamp of the flags it was given: a build without them builds again
+    assert compiles(build, *targets) == 1
+    # another compiler under the same name: its first version line is another
+    for variable, name in (("CC", "arm-none-eabi-gcc"), ("HOST_CC", "cc")):
+        other = tmp_path / name
+        other.write_text(f'#!/bin/sh\n[ "$1" = --version ] && echo "{name} of another day" || exec {shutil.which(name)} "$@"\n')
+        other.chmod(0o755)
+        assert again(f"{variable}={other}") == {"CC": 2, "HOST_CC": 1}[variable]
+    # and the Makefile itself, where the flags and the recipes are
+    assert again("-W", "Makefile") == 3
 
 
 FLASHED = {"flash-id": "id", "flash-playback": "playback", "flash-playback-l5": "playback_l5",

@@ -100,8 +100,7 @@ def main(argv: list[str] | None = None) -> None:
         text = header(args.dumps, [stream.read(of_record(record / f"{name}.stream")) for name in STREAMS])
     except ValueError as e:
         p.error(str(e))
-    BUILD.mkdir(exist_ok=True)
-    (BUILD / "excerpt.h").write_text(text)
+    paths.write_all({BUILD / "excerpt.h": text})
     print(f"{BUILD / 'excerpt.h'}: {len(STREAMS)} excerpts of {args.dumps} dumps")
 
 

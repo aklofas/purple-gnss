@@ -13,18 +13,22 @@
 # records on the console are held to the model's log of the chain's session excerpt
 # (tools/check_obs.py).
 # From the environment: PYTHON, an interpreter with fpgamodel and pyserial (default
-# python3); PORT, the console's serial port (default: the one ST-LINK on the host). The
-# image asked for is the one load.sh loaded last (build/loaded-image), or CHANNELS and
-# BUILD_ID from the environment.
+# python3); PORT, the console's serial port (default: the one ST-LINK on the host); BUILD,
+# make's build directory (default build), where the checkers then find what the program
+# was built with. The image asked for is the one load.sh loaded last (build/loaded-image),
+# or CHANNELS and BUILD_ID from the environment.
 # Prints one line, the row, its variables and the checker's verdict: HOLDS, DOES NOT HOLD
 # with the reasons, UNMARKED MISMATCH or NO VERDICT. Exit status 0 holds, 1 does not hold,
 # 2 an unmarked mismatch or no verdict, which is also a row that could not be built,
 # flashed or recorded. With the chain the records' verdict follows, EQUAL, DIFFERS with the
 # first record that is not the log's, or NOTHING TO COMPARE, and the exit status is the
-# worse of the two: 0, 1 for records that differ, 2 for nothing to compare.
+# worse of the two: 0, 1 for records that differ, 2 for nothing to compare. A log that is
+# not the one the program's session header names is no verdict.
 set -u
 cd "$(dirname "$0")/.."
 PYTHON=${PYTHON:-python3}
+B=${BUILD:-build}
+FIRMWARE_BUILD=$(realpath -m "$B"); export FIRMWARE_BUILD    # the checkers' build directory is make's
 [ $# -ge 1 ] || { echo "usage: service_row.sh ROW [VAR=value ...]"; exit 2; }
 ROW=$1; shift
 QUAD=0; PRESCALER=14; SSHIFT=0; IOSPEED=1; HEADER_ALT=0; CLOCK=hsi; MOVER=blocking; KERNEL=0
@@ -69,8 +73,15 @@ rm -f "$CON"
 no_verdict() { echo "$ROW $VARS: NO VERDICT ($1, see $LOG)"; exit 2; }
 
 # shellcheck disable=SC2086
-make flash-service PYTHON="$PYTHON" $VARS >> "$LOG" 2>&1 || no_verdict "build or flash failed"
+make flash-service BUILD="$B" PYTHON="$PYTHON" $VARS >> "$LOG" 2>&1 || no_verdict "build or flash failed"
 grep -q "verified successfully" "$LOG" || no_verdict "flash not verified"
+if [ "$OBS" = 1 ]; then
+    # the program was built with session.h, which names the log its records are held to
+    OLOG=$B/session_$OBS_HZ.olog
+    named=$(sed -n '1s/.* sha256 \([0-9a-f]\{64\}\)\..*/\1/p' "$B/session.h" 2>> "$LOG")
+    [ -n "$named" ] && [ "$(sha256sum "$OLOG" 2>> "$LOG" | cut -d ' ' -f 1)" = "$named" ] \
+        || no_verdict "$OLOG is not the log that $B/session.h names"
+fi
 # The program has run since the flash and its first run is under way. The record begins
 # first and the board is then started again, so the record holds a run from its first line.
 "$PYTHON" tools/readcon.py $((SEC + 10)) "$CON" >> "$LOG" 2>&1 &
@@ -88,7 +99,7 @@ case "$status $verdict" in
     *) no_verdict "the checker gave no verdict" ;;
 esac
 if [ "$OBS" = 1 ]; then
-    out=$("$PYTHON" tools/check_obs.py "$CON" --log "build/session_$OBS_HZ.olog" 2>> "$LOG")
+    out=$("$PYTHON" tools/check_obs.py "$CON" --log "$OLOG" 2>> "$LOG")
     records=$?
     echo "$out" >> "$LOG"
     said=$(echo "$out" | tail -n 1)
