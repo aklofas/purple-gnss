@@ -106,8 +106,9 @@ CFLAGS = $(ARCH) -O2 -g -std=c11 -Wall -Wextra -Werror -ffp-contract=off \
 SERVICE_CFLAGS = -DSERVICE_SECONDS=$(SECONDS) -DSERVICE_SET_READ=$(SET_READ) \
                  -DSERVICE_BULK=$(BULK) -DSERVICE_STANDIN=$(STANDIN) -DSERVICE_LOOPS=$(LOOPS) \
                  -DSERVICE_OBS=$(OBS) $(SERVICE_STROBE_$(OBS))
-# with the chain: a strobe every hundred code periods, its set read twice in that time
-SERVICE_STROBE_1 = -DSERVICE_MEAS_SAMPLES=$(PERIOD_SAMPLES)00u -DSERVICE_SET_US=50000u
+# with the chain: a strobe every hundred code periods, its set asked for every 5 ms, so
+# that it is in hand within the dumps the chain keeps a slot's state for
+SERVICE_STROBE_1 = -DSERVICE_MEAS_SAMPLES=$(PERIOD_SAMPLES)00u -DSERVICE_SET_US=5000u
 KERNEL_CFLAGS = -I$(FREERTOS_KERNEL)/include -I$(FREERTOS_KERNEL)/portable/GCC/$(KERNEL_PORT)
 # Without the compiler's start files: their _start would pull in exit and the C library's
 # streams. A linker warning fails the build.
