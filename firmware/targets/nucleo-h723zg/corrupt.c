@@ -177,6 +177,7 @@ int main(void)
         console_puts("pass ");
         console_hex(pass++);
         console_puts("\n");
+        board_options("nucleo-evn-corrupt", "");
         fails = 0;
         failures = link_read_failures();
         failed_calls = report_failures();

@@ -4,6 +4,8 @@
  * Reads the FPGA's ID and VERSION registers over OCTOSPI1 in indirect mode (data on one
  * line, or four in a QUAD=1 build), checks that a register write lands (PB_ADDR read-back)
  * and prints LINK_STATUS, the slave's count of rejected frames, overruns and underruns.
+ * Every pass names the options it was built with and the image it met, and counts the
+ * read frames that failed their check from before the session's open.
  * Results go to the ST-LINK virtual COM port (USART3, 8N1, 115200 baud unless the build
  * names another rate). LD1 (green)
  * toggles once per pass. The MCU stays on the 64 MHz HSI it boots with.
@@ -43,9 +45,10 @@ int main(void)
         console_puts("pass ");
         console_hex(pass++);
         console_puts("\n");
+        board_options("nucleo-evn-id", "");
+        failures = link_read_failures();    /* the open's reads are the pass's too */
         (void)open_session(&session);   /* without one, every report below says so */
 
-        failures = link_read_failures();
         status = link_read(FPGA_ID, idver, 2, 1);  /* one burst: ID then VERSION */
         if (status != LINK_OK) {
             report_failure("READ_FAILED", FPGA_ID, status);

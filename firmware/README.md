@@ -480,13 +480,28 @@ every pass equals the model; `HEADER_ALT`, `CLOCK`, `MOVER` and `PILOT` come fro
 environment. `matrix.sh LABEL` runs a row for each line on its standard input, with
 `BENCH` naming the row script, and keeps the logs under `build/LABEL/`.
 
+Every pass is held to the row and the image asked for. The programs print their make
+options in each pass, and the session's lines name the image they met: a pass of a
+program built with other options, or on an image with another channel count or
+`BUILD_ID`, fails. The image asked for is the one `load.sh` loaded last, whose record
+(`build/loaded-image`) has its channel count, its kind (`full`, or `ca` for one built
+without the data code: six sums a dump where a full image has eight) and its `BUILD_ID`;
+`CHANNELS`, `BUILD_ID` and `KIND` of the environment name another. `console.py` takes
+the row's make options from the environment as make does, each with make's default.
+The checkers read a pass strictly: a word is `0x` and eight digits, a value is named
+once where it belongs, and a line that is none of the program's forms fails the pass it
+is in, a cut line and a counter that lost a digit among them. A pass that the next
+pass line cuts short is judged as it stands and fails. The identity program counts the
+read frames that failed their check from before it opens its session, so a failed read
+of the open fails the pass.
+
 | Row | Command                                                                                   | A pass shows                                    |
 | --- | ----------------------------------------------------------------------------------------- | ----------------------------------------------- |
 | 1   | `make flash-id`, then `python3 tools/console.py 60`                                       | every whole pass clean, `PASS`                  |
-| 2   | the same with `HEADER_ALT=1`                                                              | the same                                        |
+| 2   | the same with `HEADER_ALT=1` in the environment of both                                   | the same                                        |
 | 3   | `tools/bench.sh` on one lane and four, `PRESCALER` 14, 3 and 2, and 1 with `SSHIFT` 1     | exit status 0                                   |
 | 4   | `tools/bench_l5.sh` on the same rows (an image with two sample inputs and the data code)  | exit status 0                                   |
-| 5   | `make flash-corrupt` on one lane and with `QUAD=1`, `PRESCALER` 14 and 2, then `python3 tools/readcon.py 10 FILE` | `corrupt: PASS` in every pass |
+| 5   | `make flash-corrupt` on one lane and with `QUAD=1`, `PRESCALER` 14 and 2, then `python3 tools/readcon.py 10 FILE` | `corrupt: PASS` in every pass, each under the options line of the row |
 
 ```
 printf '0 14 0\n1 3 0\n1 2 0\n1 1 1\n' | tools/matrix.sh n10-link

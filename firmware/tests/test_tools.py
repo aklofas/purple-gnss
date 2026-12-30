@@ -1,8 +1,10 @@
 """The checkers that judge a console on the bench, on consoles written here: one that
 passes, and the ways a console must not pass."""
 
+import ast
 import dataclasses
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -10,6 +12,7 @@ import stat
 import subprocess
 import sys
 import time
+import types
 
 import numpy as np
 import pytest
@@ -210,6 +213,143 @@ def test_a_checker_judges_no_pass_without_the_rows_options(given):
         check.arguments("x").parse_args(["--channels", "2", "--build-id", "1", *given])
 
 
+def unread(capsys) -> list[str]:
+    """The lines the last judged pass could not be read by, as the checker printed them."""
+    name = "FAIL lines that are none of the program's, or name a value a second time: "
+    (line,) = [x for x in capsys.readouterr().out.splitlines() if x.startswith(("FAIL lines that", "ok   lines that"))]
+    return ast.literal_eval(line[len(name) : line.index(", expected []")]) if line.startswith(name) else []
+
+
+def test_a_pass_is_read_strictly(capsys):
+    good = playback_console()
+    assert judge_playback(good) and unread(capsys) == []
+    build_id, failures = good.index(f"BUILD_ID {word(BUILD_ID)}"), good.index(f"PASS_READ_FAILURES {word(0)}")
+    dump = dump_lines(1, EXPECTED["dumps"])[1]
+    cases = {
+        # a nonzero counter whose last digit was lost reads as zero
+        "ch 1 LINK_STATUS2 0x0000000": replaced(good, f"ch 1 LINK_STATUS2 {word(0)}", "ch 1 LINK_STATUS2 0x0000000"),
+        "ch 1 LINK_STATUS2 0x000000001": replaced(good, f"ch 1 LINK_STATUS2 {word(0)}", "ch 1 LINK_STATUS2 0x000000001"),
+        "ch 1 LINK_STATUS2 0x0000000a": replaced(good, f"ch 1 LINK_STATUS2 {word(0)}", "ch 1 LINK_STATUS2 0x0000000a"),
+        # a value named twice: the second does not take the first's place
+        f"BUILD_ID {word(BUILD_ID)}": [*good[:build_id], f"BUILD_ID {word(0x1234)}", *good[build_id:]],
+        f"PASS_READ_FAILURES {word(0)}": [*good[:failures], f"PASS_READ_FAILURES {word(3)}", *good[failures:]],
+        f"ch 0 READ_FAILURES {word(0)}": [*good[:failures], f"ch 0 READ_FAILURES {word(0)}", *good[failures:]],
+        # a field too many, a dump with a digit or a sum lost, lines cut short
+        f"PASS_READ_FAILURES {word(0)} x": replaced(good, f"PASS_READ_FAILURES {word(0)}", f"PASS_READ_FAILURES {word(0)} x"),
+        dump[:-1]: replaced(good, dump, dump[:-1]),
+        dump[:-11]: replaced(good, dump, dump[:-11]),
+        "ch 0": [*good[:-2], "ch 0", *good[-2:]],
+        "ch 0 SLOT": [*good[:-2], "ch 0 SLOT", *good[-2:]],
+        "ch x SLOT 0x00000000": [*good[:-2], "ch x SLOT 0x00000000", *good[-2:]],
+        "ch 0 SLOT zz": [*good[:-2], "ch 0 SLOT zz", *good[-2:]],
+        "pass": [*good[:-2], "pass", *good[-2:]],
+        "end": [*good[:-2], "end", *good[-2:]],
+        "something else": [*good[:-2], "something else", *good[-2:]],
+    }
+    for line, lines in cases.items():
+        assert not judge_playback(lines), line
+        assert unread(capsys) == [line]
+    # the two-band checker reads a pass the same way, a run's values once in each run
+    two = two_band_console()
+    assert judge_two_band(two) and unread(capsys) == []
+    at = two.index(f"PB_ADDR0 {word(2250)}")
+    cases = {
+        ("LINK_STATUS2 0x0000000",): replaced(two[:-25], f"LINK_STATUS2 {word(0)}", "LINK_STATUS2 0x0000000") + two[-25:],
+        # a failed read is printed behind the name that was already on the console
+        ("PB_ADDR0 READ_FAILED 0x00000102 0x00000003",): [*two[:at], "PB_ADDR0 READ_FAILED 0x00000102 0x00000003", *two[at + 1 :]],
+        ("ch 0",): [*two[:at], "ch 0", *two[at:]],
+        (f"PB_ADDR0 {word(2250)}",): [*two[:at], f"PB_ADDR0 {word(2250)}", *two[at:]],
+        ("run 0x00000001",): [*two[:at], "run 0x00000001", *two[at:]],
+    }
+    for lines_unread, lines in cases.items():
+        assert not judge_two_band(lines), lines_unread
+        assert unread(capsys) == list(lines_unread)
+
+
+def test_a_pass_is_held_to_the_kind_of_the_image_on_record(capsys):
+    full = playback_console()
+    # the same pass from an image built ca: six sums a dump, the code's last word at 32
+    ca = replaced(full, f"N_SUMS {word(8)}", f"N_SUMS {word(6)}")
+    ca = [" ".join(line.split()[:10]) if " dump " in line else line.replace(word(0x220), word(32)) for line in ca]
+    options = check.options_line(check.PROGRAM, ROW)
+    for lines, kind, good in ((full, None, True), (full, "full", True), (full, "ca", False),
+                              (ca, None, True), (ca, "ca", True), (ca, "full", False)):  # fmt: skip
+        assert check.check(lines, EXPECTED, 2, BUILD_ID, options, kind) == good, kind
+        said = [x for x in capsys.readouterr().out.splitlines() if "N_SUMS of an image built" in x]
+        assert bool(said) == (kind is not None) and all(x.startswith("ok  " if good else "FAIL") for x in said)
+    assert check_l5.check_pass(two_band_console(), EXPECTED_L5, 2, BUILD_ID, check.options_line(check_l5.PROGRAM, ROW), "full") is False
+    assert "FAIL N_SUMS of an image built full: None, expected 8" in capsys.readouterr().out
+
+
+class FakePort:
+    """A serial port that gives the lines it was made with, then nothing."""
+
+    def __init__(self, lines):
+        self.lines = [line.encode() + b"\r\n" for line in lines]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+    def reset_input_buffer(self):
+        pass
+
+    def readline(self):
+        return self.lines.pop(0) if self.lines else b""
+
+
+def test_a_pass_cut_short_by_the_next_is_judged_as_it_stands(monkeypatch, capsys):
+    good = playback_console()
+    cut = ["pass 0x00000001", "WRITE_FAILED 0x00000101 0x00000003"]
+    # a saved log: the cut pass is a pass, and fails; the one the log's end cuts is none
+    text = "\n".join(["PB_ADDR 0x1", "end pass", *cut, *good, *good[:7]])
+    assert check.log_passes(text) == [cut, good]
+    assert [judge_playback(lines) for lines in check.log_passes(text)] == [False, True]
+    capsys.readouterr()
+    # the console: the first pass that starts after the port opens, cut or whole
+    read = []
+    for lines in ([*good[5:], *cut, *good], [*good[5:], *good, *cut]):
+        monkeypatch.setitem(sys.modules, "serial", types.SimpleNamespace(Serial=lambda *_, lines=lines, **__: FakePort(lines)))
+        read.append(check.read_pass("port", timeout=1.0))
+    assert read == [cut, good]
+    monkeypatch.setitem(sys.modules, "serial", types.SimpleNamespace(Serial=lambda *_, **__: FakePort(good[:9])))
+    with pytest.raises(SystemExit, match="no whole pass on port in 0 s"):
+        check.read_pass("port", timeout=0.3)
+
+
+@pytest.mark.parametrize(("tool", "expected", "console_of"), [
+    (check, ("expected.json", EXPECTED), playback_console),
+    (check_l5, ("expected_l5.json", None), None),
+])  # fmt: skip
+def test_a_line_that_cannot_be_read_fails_its_own_pass_and_no_other(tmp_path, monkeypatch, capsys, tool, expected, console_of):
+    name, content = expected
+    good = console_of() if console_of else two_band_console()
+    (tmp_path / name).write_text(json.dumps(content or EXPECTED_L5))
+    monkeypatch.setattr(tool, "BUILD", tmp_path)
+    log = tmp_path / "row.log"
+    args = ["--channels", "2", "--build-id", f"{BUILD_ID:X}", "--options", *map(str, ROW), "--log", str(log)]
+    bad = [*good[:-2], "ch 0", "ch 0 SLOT zz", *good[-2:]]
+    for passes, more, status, said in (
+        ([good, good], [], 0, "2 of 2 passes equal the model, at least 1 asked for"),
+        ([bad, good], [], 1, "1 of 2 passes equal the model, at least 1 asked for"),
+        ([good, bad, good], ["--passes", "3"], 1, "2 of 3 passes equal the model, 3 asked for"),
+        ([good, good], ["--passes", "3"], 1, "2 of 2 passes equal the model, 3 asked for"),
+        ([good, good], ["--kind", "ca"], 1, "0 of 2 passes equal the model, at least 1 asked for"),
+        ([good[:8], good], ["--passes", "1"], 1, "1 of 2 passes equal the model, 1 asked for"),
+        ([], [], 1, "0 of 0 passes equal the model, at least 1 asked for"),
+    ):
+        log.write_text("".join(line + "\n" for lines in passes for line in lines))
+        assert tool.main([*args, *more]) == status
+        assert capsys.readouterr().out.splitlines()[-1] == f"{log}: {said}"
+    # a row of no pass shows nothing: it is not asked for
+    log.write_text("")
+    with pytest.raises(SystemExit) as refused:
+        tool.main([*args, "--passes", "0"])
+    assert refused.value.code == 2 and "--passes is at least 1" in capsys.readouterr().err
+
+
 # ---- the two-band playback program ----
 
 EXPECTED_L5 = {
@@ -236,7 +376,7 @@ def two_band_console(n_channels: int = 2) -> list[str]:
         f"CA_PRN {word(18)}",
     ]
     for r, slots in enumerate(check_l5.plan(2)):
-        lines.append(f"run {word(r)}")
+        lines.append("run")
         for k, i in slots.items():
             lines += [
                 f"ch {k} INPUT {word(i)}",
@@ -311,17 +451,87 @@ def test_a_two_band_console_with_33_channels_fails():
 # ---- the identity program ----
 
 
-def id_console(passes: int = 3) -> list[str]:
+ID_SHAPE = {"N_CHANNELS": 10, "N_SUMS": 8, "N_INPUTS": 2, "CODE_LEN_MAX": 10230, "BUILD_ID": BUILD_ID}
+# the row an identity console is held to: the options, and the image's channels and BUILD_ID
+ID_ROW = (check.options_line(console.PROGRAM, ROW), 10, BUILD_ID)
+
+
+def id_console(passes: int = 3, row=ROW, **shape) -> list[str]:
+    """The console of the identity program built with the options `row` on an image of
+    ID_SHAPE, or of the `shape` given."""
     lines = ["VERSION = 0x001F0500  ok"]  # the tail of a pass the reading began in
     for n in range(passes + 1):
-        lines.append(f"pass {word(n)}")
-        lines += [f"{name} {word(n + 1)}" for name in console.SESSION]
+        lines += [f"pass {word(n)}", check.options_line(console.PROGRAM, row)]
+        lines += [f"{name} {word(v)}" for name, v in ({"SESSION": n + 1} | ID_SHAPE | shape).items()]
         lines += [f"{name} = {word(n)}  ok" for name in console.REPORTS]
     return lines[: -len(console.REPORTS) + 2]  # the last pass is cut by the end of the reading
 
 
 def test_an_identity_console_passes():
-    assert console.judge("\n".join(id_console()), 3.0)
+    assert console.judge("\n".join(id_console()), 3.0, ID_ROW)
+
+
+def test_an_identity_console_is_held_to_the_row_and_the_image_asked_for(capsys, monkeypatch):
+    def judged(lines, row=ID_ROW):
+        return console.judge("\n".join(lines), 3.0, row)
+
+    assert judged(id_console())
+    assert capsys.readouterr().out.splitlines()[0] == (
+        f"asked for: {ID_ROW[0]}, N_CHANNELS 0x0000000A, BUILD_ID {word(BUILD_ID)}")  # fmt: skip
+    # a healthy board with another image, or a program built with other options
+    assert not judged(id_console(N_CHANNELS=1))
+    assert not judged(id_console(BUILD_ID=BUILD_ID ^ 1))
+    assert not judged(id_console(row=(*ROW[:4], 1, *ROW[5:])))  # the alternate header
+    for i in range(len(ROW)):
+        assert not judged(id_console(row=(*ROW[:i], ROW[i] + 1, *ROW[i + 1 :]))), check.OPTIONS[i]
+    assert judged(id_console(N_CHANNELS=1), (ID_ROW[0], 1, BUILD_ID))
+    # of another program, or a pass without its options line (a program from before it printed one)
+    good = id_console()
+    assert not judged([x.replace(console.PROGRAM, check.PROGRAM) for x in good])
+    assert not judged([x for x in good if not x.startswith("OPTIONS ")])
+    # a value is a word and nothing else: any text behind the name was a session line once
+    for name, text in (("N_CHANNELS", "N_CHANNELS 0xFFFFFFF0000000A"), ("N_SUMS", "N_SUMS 0x8"), ("SESSION", "SESSION 0x00000001 x"),
+                       ("BUILD_ID", f"BUILD_ID {word(BUILD_ID).lower()}")):  # fmt: skip
+        i = next(i for i, line in enumerate(good) if line.startswith(name + " ") and i > 2)
+        assert not judged([*good[:i], text, *good[i + 1 :]]), name
+    # a line more than a pass has, wherever it stands, and a pass that ends early
+    end = next(i for i, line in enumerate(good) if line.startswith("READ_FAILURES = ") and i > 2)
+    assert not judged([*good[: end + 1], "READ_FAILED 0x00000100 0x00000002", *good[end + 1 :]])
+    assert not judged([*good[:end], *good[end + 1 :]])
+    # a program built for another console rate than the one asked for
+    at_rate = [x + " BAUD 0x0001C200" if x.startswith("OPTIONS ") else x for x in good]
+    monkeypatch.setenv("BAUD", "115200")
+    assert judged(at_rate)
+    monkeypatch.setenv("BAUD", "230400")
+    assert not judged(at_rate)
+
+
+def test_the_row_an_identity_console_is_held_to_comes_from_the_environment(tmp_path, monkeypatch):
+    defaults = dict(re.findall(r"^([A-Z_]+) \?= (\S+)$", (FIRMWARE / "Makefile").read_text(), re.MULTILINE))
+    assert {name: defaults[name] for name in paths.MAKE_DEFAULTS} == paths.MAKE_DEFAULTS
+    assert tuple(paths.MAKE_DEFAULTS) == check.OPTIONS
+    for name in (*check.OPTIONS, "CHANNELS", "BUILD_ID", "BAUD"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(paths, "__file__", str(tmp_path / "tools" / "paths.py"))  # a tree without a load record
+    assert paths.row_options() == (0, 14, 0, 1, 0, 0, 0)
+    for name, value in zip(check.OPTIONS, ("1", "7", "1", "0", "1", "pll", "dma"), strict=True):
+        monkeypatch.setenv(name, value)
+    assert paths.row_options() == (1, 7, 1, 0, 1, 1, 1)
+    for name, value in (("CLOCK", "fast"), ("QUAD", "x")):
+        monkeypatch.setenv(name, value)
+        with pytest.raises(SystemExit):
+            paths.row_options()
+        monkeypatch.setenv(name, "1" if name == "QUAD" else "pll")
+    # the image: the environment's, or the one the loader recorded
+    with pytest.raises(SystemExit):
+        paths.image_asked()
+    (tmp_path / "build").mkdir()
+    (tmp_path / "build" / "loaded-image").write_text("IMAGE=n10\nCHANNELS=10\nKIND=full\nBUILD_ID=0x1b859a70\nSHA256=00\n")
+    assert paths.image_asked() == (10, BUILD_ID)
+    monkeypatch.setenv("CHANNELS", "1")
+    monkeypatch.setenv("BUILD_ID", "1B859A71")
+    assert paths.image_asked() == (1, BUILD_ID + 1)
+    assert console.row_asked() == (check.options_line(console.PROGRAM, (1, 7, 1, 0, 1, 1, 1)), 1, BUILD_ID + 1)
 
 
 def spliced(lines: list[str]) -> bytes:
@@ -349,9 +559,9 @@ def spliced(lines: list[str]) -> bytes:
 def test_an_identity_console_with_records_between_its_lines_passes():
     capture = spliced(id_console())
     assert console.text_of(capture).splitlines() == id_console()
-    assert console.judge(console.text_of(capture), 3.0)
+    assert console.judge(console.text_of(capture), 3.0, ID_ROW)
     # taken as text whole, the records' bytes are lines of their own and parts of lines
-    assert not console.judge(capture.decode(errors="replace"), 3.0)
+    assert not console.judge(capture.decode(errors="replace"), 3.0, ID_ROW)
 
 
 def test_an_identity_reading_with_a_damaged_record_fails(capsys):
@@ -364,15 +574,15 @@ def test_an_identity_reading_with_a_damaged_record_fails(capsys):
     capture = head + b"\xa5" + "".join(line + "\r\n" for line in broken[third:]).encode()
     text, dropped = console.split(capture)
     assert dropped == [(len(head), "cut short")] and text == head.decode()
-    assert console.judge(text, 3.0)
+    assert console.judge(text, 3.0, ID_ROW)
     capsys.readouterr()
-    assert not console.judge(text, 3.0, 0, dropped)
+    assert not console.judge(text, 3.0, ID_ROW, 0, dropped)
     assert capsys.readouterr().out.splitlines()[-2:] == [
         f"1 damaged records in the reading, the first at byte {len(head)}: lines may be missing", "FAIL"]  # fmt: skip
     # nothing dropped: the reading is judged as its text is
     whole = spliced(id_console())
     assert console.split(whole) == (console.text_of(whole), [])
-    assert console.judge(*console.split(whole)[:1], 3.0, 0, console.split(whole)[1])
+    assert console.judge(console.split(whole)[0], 3.0, ID_ROW, 0, console.split(whole)[1])
 
 
 def test_the_console_is_saved_as_its_bytes(tmp_path):
@@ -614,31 +824,31 @@ def test_the_environment_check_prints_what_differs(tmp_path, monkeypatch, capsys
 def test_an_identity_console_with_a_missing_report_fails(name):
     lines = id_console()
     i = next(i for i, line in enumerate(lines) if line.startswith(name + " = ") and i > 2)
-    assert not console.judge("\n".join(lines[:i] + lines[i + 1 :]), 3.0)
+    assert not console.judge("\n".join(lines[:i] + lines[i + 1 :]), 3.0, ID_ROW)
 
 
 def test_an_identity_console_with_a_mismatch_fails():
     lines = id_console()
     i = next(i for i, line in enumerate(lines) if line.startswith("LINK_STATUS2 = ") and i > 2)
     lines[i] = "LINK_STATUS2 = 0x00000001  MISMATCH, expected 0x00000000"
-    assert not console.judge("\n".join(lines), 3.0)
+    assert not console.judge("\n".join(lines), 3.0, ID_ROW)
 
 
 def test_an_identity_console_with_a_failed_read_fails():
     lines = id_console()
     i = next(i for i, line in enumerate(lines) if line.startswith("PB_ADDR  = ") and i > 2)
-    assert not console.judge("\n".join([*lines[:i], "READ_FAILED 0x00000100 0x00000002", *lines[i:]]), 3.0)
+    assert not console.judge("\n".join([*lines[:i], "READ_FAILED 0x00000100 0x00000002", *lines[i:]]), 3.0, ID_ROW)
 
 
 def test_an_identity_console_without_a_session_fails():
     lines = id_console()
     i = next(i for i, line in enumerate(lines) if line.startswith("SESSION ") and i > 2)
     lines[i : i + len(console.SESSION)] = ["OPEN_FAILED 0x0000000A"]
-    assert not console.judge("\n".join(lines), 3.0)
+    assert not console.judge("\n".join(lines), 3.0, ID_ROW)
 
 
 def test_an_identity_console_without_a_whole_pass_fails():
-    assert not console.judge("\n".join(id_console(passes=0)), 3.0)
+    assert not console.judge("\n".join(id_console(passes=0)), 3.0, ID_ROW)
 
 
 # ---- the service program: its schedule, its data and its checker ----
@@ -1368,6 +1578,104 @@ def test_a_checker_that_cannot_judge_says_so_with_status_2(tmp_path, monkeypatch
     out, err = capsys.readouterr()
     assert out.splitlines()[-1].startswith("NOTHING TO COMPARE (the checker could not judge: FileNotFoundError: ")
     assert err.startswith("Traceback (most recent call last):")
+
+
+def loader_tree(tmp_path):
+    """A copy of the loader and the playback row scripts in a tree of its own, whose build
+    directory they write, with stand-ins for the loader, make and the interpreter that
+    write down how they were called; and a function that makes an image's directory."""
+    tools = tmp_path / "firmware" / "tools"
+    tools.mkdir(parents=True)
+    for script in ("load.sh", "bench.sh", "bench_l5.sh"):
+        shutil.copy(FIRMWARE / "tools" / script, tools)
+    calls, bin_ = tmp_path / "calls", tmp_path / "bin"
+    bin_.mkdir()
+    for name, body in (("openFPGALoader", f'echo "loader $*" >> {calls}\nexit ${{LOADER_EXIT:-0}}\n'), ("lsusb", ""), ("sleep", ""),
+                       ("make", "echo verified successfully\n"), ("python-stub", f'echo "python $*" >> {calls}\n')):  # fmt: skip
+        (bin_ / name).write_text("#!/bin/sh\n" + body)
+        (bin_ / name).chmod(0o755)
+    images = tmp_path / "images"
+
+    def image(name: str, shape: str = "N_CHANNELS=10: LUT4 19978 of 32256", ids=("build id 0x1b859a70",),
+              hashed: str = "top.bit sha256 {}") -> str:  # fmt: skip
+        (images / name).mkdir(parents=True, exist_ok=True)
+        (images / name / "top.bit").write_bytes(name.encode())
+        digest = hashlib.sha256(name.encode()).hexdigest()
+        lines = [*([shape] if isinstance(shape, str) else shape), "source 1b859a7", *ids, "placement seed 1", hashed.format(digest)]
+        (images / name / "report.txt").write_text("".join(line + "\n" for line in lines))
+        return digest
+
+    env = {k: v for k, v in os.environ.items() if k not in ("CHANNELS", "BUILD_ID", "KIND", "LOGDIR")}
+    env |= {"PATH": f"{bin_}:{os.environ['PATH']}", "EVN_BUILD": str(images), "PYTHON": str(bin_ / "python-stub")}
+    return tools, calls, env, image
+
+
+def test_the_loader_records_the_image_it_loaded(tmp_path):
+    tools, calls, env, image = loader_tree(tmp_path)
+    record = tools.parent / "build" / "loaded-image"
+
+    def load(*args, **more):
+        return subprocess.run(["bash", str(tools / "load.sh"), *args], capture_output=True, text=True,
+                              env=env | more, timeout=60, check=False)  # fmt: skip
+
+    digest = image("n10")
+    run = load("n10")
+    assert run.returncode == 0 and run.stdout.startswith(f"n10 (source 1b859a7, sha {digest[:12]}): loader exit 0; ")
+    assert record.read_text() == f"IMAGE=n10\nCHANNELS=10\nKIND=full\nBUILD_ID=0x1b859a70\nSHA256={digest}\n"
+    assert calls.read_text() == f"loader -b crosslinknx_evn {tmp_path}/images/n10/top.bit\n"
+    # an image built without the data code names its kind behind the count
+    digest = image("ca1", "N_CHANNELS=1 (ca): LUT4 2478 of 32256")
+    assert load("ca1").returncode == 0
+    assert record.read_text() == f"IMAGE=ca1\nCHANNELS=1\nKIND=ca\nBUILD_ID=0x1b859a70\nSHA256={digest}\n"
+    # a loader that fails leaves no record, and its exit status is the script's
+    calls.unlink()
+    assert load("n10", LOADER_EXIT="1").returncode == 1 and calls.exists() and not record.exists()
+    # what is not loaded: no image named or two, and a report that does not say what was built
+    assert load("ca1").returncode == 0
+    calls.unlink()
+    for args, why in (((), "usage: load.sh IMAGE"), (("n10", "ca1"), "usage: load.sh IMAGE"), (("",), "usage: load.sh IMAGE")):
+        run = load(*args)
+        assert (run.returncode, run.stdout) == (3, why + "\n") and not calls.exists()
+    assert record.exists()  # a call that names no image has loaded none: the record stands
+    reports = {
+        "report.txt does not name one channel count": [
+            {"shape": "LUT4 19978 of 32256"}, {"shape": "N_CHANNELS=: LUT4"}, {"shape": "N_CHANNELS=10 (other): LUT4"},
+            {"shape": "N_CHANNELS=10 LUT4"}, {"shape": ("N_CHANNELS=10: LUT4", "N_CHANNELS=1: LUT4")}],
+        "report.txt does not name one build id": [
+            {"ids": ()}, {"ids": ("build id 0x1b859a70", "build id 0x00000001")}, {"ids": ("build id 1b859a7z",)}],
+        # the file's name with its dot, not any character in its place
+        "report.txt is missing or carries no hash": [{"hashed": "topXbit sha256 {}"}],
+        "top.bit does not match report.txt": [{"hashed": "top.bit sha256 {}0"}, {"hashed": "top.bit sha256 0{}"}],
+    }  # fmt: skip
+    for why, cases in reports.items():
+        for case in cases:
+            image("bad", **case)
+            assert load("ca1").returncode == 0 and record.exists()
+            calls.unlink()
+            run = load("bad")
+            assert run.returncode == 3 and why in run.stdout, (case, run.stdout)
+            assert not calls.exists() and not record.exists(), case
+
+
+@pytest.mark.parametrize(("script", "checker"), [("bench.sh", "check.py"), ("bench_l5.sh", "check_l5.py --signal l5")])
+def test_a_playback_row_holds_its_passes_to_the_image_on_record(tmp_path, script, checker):
+    tools, calls, env, image = loader_tree(tmp_path)
+    image("ca1", "N_CHANNELS=1 (ca): LUT4 2478 of 32256")
+    subprocess.run(["bash", str(tools / "load.sh"), "ca1"], capture_output=True, env=env, timeout=60, check=True)
+
+    def checked(**more) -> str:
+        calls.unlink()
+        run = subprocess.run(["bash", str(tools / script), "0", "14", "0", "1"], capture_output=True, text=True,
+                             env=env | more, timeout=60, check=False)  # fmt: skip
+        assert run.returncode == 0, run.stdout + run.stderr
+        (call,) = [x for x in calls.read_text().splitlines() if x.startswith(f"python tools/{checker.split()[0]} ")]
+        return call
+
+    asked = " --options 0 14 0 1 0 0 0"
+    assert checked() == f"python tools/{checker} --channels 1 --build-id 0x1b859a70 --kind ca" + asked
+    # an image named by hand is not held to the record's kind, unless its kind is named too
+    assert checked(CHANNELS="10", BUILD_ID="1b859a70") == f"python tools/{checker} --channels 10 --build-id 1b859a70" + asked
+    assert checked(CHANNELS="10", BUILD_ID="1b859a70", KIND="full").endswith(" --build-id 1b859a70 --kind full" + asked)
 
 
 ROW_SCRIPTS = ("bench.sh", "bench_l5.sh", "service_row.sh", "matrix.sh", "load.sh")

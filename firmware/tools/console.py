@@ -3,18 +3,23 @@ console.py SECONDS [LINES]. Prints the number of whole passes and how many of th
 then every other line with how often it came (lines count by their whole text, so each value
 of the changing PB_ADDR has its own), then PASS or FAIL; with LINES, the first that many lines
 as read come before all that. Exit status 0 when there was at least one whole pass and every
-whole pass was clean: the session it opened with the image's shape, then its seven report
-lines, each ok. The pass under way when the reading begins and the one its end cuts are not
-judged. A reading with a damaged record of the receiver's log in it fails: the lines up to
+whole pass was clean: the options line of the row asked for, the session it opened with the
+shape of the image asked for, then its seven report lines, each ok. The row is the make
+options of the environment (QUAD PRESCALER SSHIFT IOSPEED HEADER_ALT CLOCK MOVER, each
+make's default when the environment names none), the image the one load.sh loaded last, or
+CHANNELS and BUILD_ID of the environment. The pass under way when the reading begins and
+the one its end cuts are not judged. A reading with a damaged record of the receiver's log in it fails: the lines up to
 the next whole record went with it, and the passes left need not be all there were."""
 import collections
 import itertools
 import sys
 import time
 
+from check import WORD, options_line
 from fpgamodel import obslog
-from paths import console_baud, console_port
+from paths import console_baud, console_port, image_asked, named_baud, row_options
 
+PROGRAM = "nucleo-evn-id"
 SESSION = ("SESSION", "N_CHANNELS", "N_SUMS", "N_INPUTS", "CODE_LEN_MAX", "BUILD_ID")
 REPORTS = ("ID      ", "VERSION ", "ID again", "PB_ADDR ", "LINK_STATUS", "LINK_STATUS2", "READ_FAILURES")
 
@@ -40,11 +45,27 @@ def whole_passes(lines):
     return [lines[a + 1 : b] for a, b in itertools.pairwise(starts)]
 
 
-def clean(report):
-    opened, reports = report[: len(SESSION)], report[len(SESSION) :]
+def row_asked() -> tuple[str, int, int]:
+    """The row a pass is held to: the OPTIONS line of the program built with the make
+    options asked for, and N_CHANNELS and BUILD_ID of the image asked for."""
+    return (options_line(PROGRAM, row_options()), *image_asked())
+
+
+def clean(report, row):
+    """Whether a pass's lines after its pass line are a clean pass of the `row` asked for."""
+    if len(report) != 1 + len(SESSION) + len(REPORTS):
+        return False
+    options, n_channels, build_id = row
+    named, our_rate = named_baud(report[0])
+    opened, reports = report[1 : 1 + len(SESSION)], report[1 + len(SESSION) :]
+    asked = {"N_CHANNELS": f"0x{n_channels:08X}", "BUILD_ID": f"0x{build_id:08X}"}
     return (
-        len(report) == len(SESSION) + len(REPORTS)
-        and all(line.startswith(name + " 0x") for line, name in zip(opened, SESSION, strict=True))
+        named == options
+        and our_rate
+        and all(
+            len(f := line.split()) == 2 and f[0] == name and WORD.fullmatch(f[1]) and f[1] == asked.get(name, f[1])
+            for line, name in zip(opened, SESSION, strict=True)
+        )
         and all(
             line.startswith(name + " = ") and line.endswith("  ok")
             for line, name in zip(reports, REPORTS, strict=True)
@@ -52,13 +73,15 @@ def clean(report):
     )
 
 
-def judge(text, secs, shown=0, dropped=()):
-    """Print the judgment of a reading's text; `dropped` are the records `split` dropped."""
+def judge(text, secs, row, shown=0, dropped=()):
+    """Print the judgment of a reading's text against the `row` asked for; `dropped` are
+    the records `split` dropped."""
     lines = text.splitlines()
     if shown:
         print("\n".join(lines[1 : 1 + shown]))  # the first line may be cut
     passes = whole_passes(lines)
-    n_clean = sum(clean(p) for p in passes)
+    n_clean = sum(clean(p, row) for p in passes)
+    print(f"asked for: {row[0]}, N_CHANNELS 0x{row[1]:08X}, BUILD_ID 0x{row[2]:08X}")
     print(len(passes), "whole passes in", secs, "s,", n_clean, "of them clean")
     count = collections.Counter(line for line in lines[1:-1] if not line.startswith("pass "))
     for line, n in sorted(count.items()):
@@ -75,6 +98,7 @@ if __name__ == "__main__":
     import serial
 
     secs = float(sys.argv[1])
+    row = row_asked()
     with serial.Serial(console_port(), console_baud(), timeout=0.2) as s:
         s.reset_input_buffer()
         buf, end = bytearray(), time.time() + secs
@@ -82,4 +106,4 @@ if __name__ == "__main__":
             buf += s.read(4096)
     shown = int(sys.argv[2]) if len(sys.argv) > 2 else 0
     text, dropped = split(bytes(buf))
-    sys.exit(0 if judge(text, secs, shown, dropped) else 1)
+    sys.exit(0 if judge(text, secs, row, shown, dropped) else 1)

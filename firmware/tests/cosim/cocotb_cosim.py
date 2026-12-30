@@ -15,7 +15,8 @@ top level has them with nothing connected.
 
 Every frame is written to the file COSIM_FRAMES names. COSIM_HOLD ("address nth
 nanoseconds") keeps the nth write frame to an address back that long; COSIM_DAMAGE
-("address nth byte bit") flips a bit of its bytes after the header. COSIM_EDGE is the period
+("address nth byte bit") flips a bit of its bytes after the header, and COSIM_DAMAGE_READ
+a bit of the answer to the nth read frame from an address. COSIM_EDGE is the period
 in nanoseconds of the rising edges on the event input, which the program is told as well;
 with COSIM_EDGES_OFF the input stays low all the same.
 """
@@ -44,15 +45,17 @@ def now_ns(up: bool = False) -> int:
 
 
 def numbers(name: str, base: int = 10) -> list[int]:
-    """The environment's COSIM_HOLD or COSIM_DAMAGE: an address in hexadecimal, then numbers."""
+    """The environment's COSIM_HOLD, COSIM_DAMAGE or COSIM_DAMAGE_READ: an address in
+    hexadecimal, then numbers."""
     f = os.environ.get(name, "").split()
     return [int(f[0], 16), *(int(x, base) for x in f[1:])] if f else []
 
 
 async def serve(dut, master, max_transfers: int) -> None:
     """Run the program to its end, each of its frames through master(data bytes)."""
-    hold, damage = numbers("COSIM_HOLD"), numbers("COSIM_DAMAGE")
+    hold, damage, damage_read = numbers("COSIM_HOLD"), numbers("COSIM_DAMAGE"), numbers("COSIM_DAMAGE_READ")
     written: dict[int, int] = {}  # write frames so far, by address
+    read: dict[int, int] = {}  # and read frames
     rise = None  # the dump line's newest rise that the program has not been told
 
     async def watch():
@@ -101,7 +104,10 @@ async def serve(dut, master, max_transfers: int) -> None:
                         # the slave answers a header that passes its two checks, and no other
                         answered = (head[0] & R.CMD_SIGNATURE_MASK == R.CMD_SIGNATURE
                                     and frame.crc8(head[:4]) == head[4])
-                        got = await master(n).transfer(head, n_in=n, quad=quad, dummy=8, driven=answered)
+                        got = bytearray(await master(n).transfer(head, n_in=n, quad=quad, dummy=8, driven=answered))
+                        read[addr] = read.get(addr, 0) + 1
+                        if damage_read and (addr, read[addr]) == tuple(damage_read[:2]):
+                            got[damage_read[2]] ^= 1 << damage_read[3]
                         answer, sent = got.hex() + " ", ""
                     ended = now_ns(up=True)
                     kind, lanes = f[0], 4 if quad else 1

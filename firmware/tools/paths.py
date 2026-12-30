@@ -57,6 +57,38 @@ def console_port() -> str:
     return found[0]
 
 
+# the make options a program's OPTIONS line names, each with make's default
+MAKE_DEFAULTS = {"QUAD": "0", "PRESCALER": "14", "SSHIFT": "0", "IOSPEED": "1", "HEADER_ALT": "0",
+                 "CLOCK": "hsi", "MOVER": "blocking"}  # fmt: skip
+NAMED = {"CLOCK": ("hsi", "pll"), "MOVER": ("blocking", "dma")}
+
+
+def row_options() -> tuple[int, ...]:
+    """The make options of the row asked for, as an OPTIONS line numbers them: each from
+    the environment, where make takes it from too, or make's default."""
+    values = []
+    for name, default in MAKE_DEFAULTS.items():
+        value = os.environ.get(name) or default
+        try:
+            values.append(NAMED[name].index(value) if name in NAMED else int(value))
+        except ValueError:
+            refuse(f"{name} of the environment is none of make's values: '{value}'")
+    return tuple(values)
+
+
+def image_asked() -> tuple[int, int]:
+    """N_CHANNELS and BUILD_ID of the image asked for: CHANNELS and BUILD_ID of the
+    environment, or those of the image load.sh loaded last (build/loaded-image)."""
+    record = Path(__file__).resolve().parents[1] / "build" / "loaded-image"
+    loaded = dict(line.split("=", 1) for line in record.read_text().splitlines()) if record.exists() else {}
+    channels = os.environ.get("CHANNELS") or loaded.get("CHANNELS")
+    build_id = os.environ.get("BUILD_ID") or loaded.get("BUILD_ID")
+    try:
+        return int(channels), int(build_id, 16)
+    except (TypeError, ValueError):
+        refuse("no image on record: run load.sh IMAGE first, or give CHANNELS and BUILD_ID")
+
+
 def console_baud() -> int:
     """BAUD from the environment, the rate the program on the board was built with;
     115200 without one, as make's default."""

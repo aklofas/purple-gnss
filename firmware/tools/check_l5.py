@@ -7,12 +7,13 @@ program, playback_l5.c, register map 0x0500).
 Exit status 0 when the pass came from the program, build and pilot signal the row asks for,
 the image is the one asked for, both runs of the pass put the two signals on the slots the
 image's channel count calls for and returned the model's dumps, and the end counters are
-right. With --log FILE every pass of a saved row log is judged instead."""
+right. With --log FILE every pass of a saved row log is judged instead. A pass is read as
+check.py reads one: strictly, and a line that cannot be read fails its own pass."""
 
 import json
 import sys
 
-from check import arguments, pass_checks, pass_values, run, signed32
+from check import arguments, pass_checks, pass_values, read, run
 from paths import BUILD
 
 PROGRAM = "nucleo-evn-playback-l5"
@@ -23,24 +24,22 @@ def parse(lines: list[str]) -> list[dict]:
     "closed" when its `end run` line is there."""
     runs: list[dict] = []
     inside = False
-    for line in lines:
-        f = line.split()
-        if f[0] == "run":
+    for item in read(lines)[0]:
+        if item[0] == "run":
             runs.append({"ch": {}, "closed": False})
             inside = True
-        elif line == "end run" and inside:
-            runs[-1]["closed"] = True
+        elif item[0] == "end":
+            if inside and item[1] == "end run":
+                runs[-1]["closed"] = True
             inside = False
-        elif not inside or f[0] in ("end", "pass"):
+        elif not inside:
             continue
-        elif f[0] == "ch":
-            ch = runs[-1]["ch"].setdefault(int(f[1]), {"dumps": []})
-            if f[2] == "dump":
-                ch["dumps"].append((int(f[3], 16), *(signed32(int(v, 16)) for v in f[4:])))
-            else:
-                ch[f[2]] = int(f[3], 16)
-        else:
-            runs[-1][f[0]] = int(f[1], 16)
+        elif item[0] == "dump":
+            runs[-1]["ch"].setdefault(item[1], {"dumps": []})["dumps"].append(item[2])
+        elif item[0] == "ch":
+            runs[-1]["ch"].setdefault(item[1], {"dumps": []})[item[2]] = item[3]
+        elif item[0] == "value":
+            runs[-1][item[1]] = item[2]
     return runs
 
 
@@ -94,11 +93,13 @@ def check(runs: list[dict], expected: dict, n_channels: int) -> list[tuple[str, 
     return out
 
 
-def check_pass(lines: list[str], expected: dict, n_channels: int, build_id: int, options: str) -> bool:
+def check_pass(lines: list[str], expected: dict, n_channels: int, build_id: int, options: str,
+               kind: str | None = None) -> bool:  # fmt: skip
     """Print every check of a pass's console lines against the model's `expected` and the row:
-    an image of `n_channels` channels with `build_id`, the program's `options` line."""
+    an image of `n_channels` channels with `build_id`, built `kind` when that is on record,
+    and the program's `options` line."""
     values = pass_values(lines)
-    checks = pass_checks(lines, n_channels, build_id, options) | {
+    checks = pass_checks(lines, n_channels, build_id, options, kind) | {
         "the pilot's signal": ([l for l in lines if l.startswith("PILOT_SIGNAL ")],
                                [f"PILOT_SIGNAL {expected['signal']}"]),
         "the pilot's PRN": (values.get("PILOT_PRN"), expected["prn"]),
@@ -120,16 +121,17 @@ def check_pass(lines: list[str], expected: dict, n_channels: int, build_id: int,
     return ok
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = arguments(__doc__)
     parser.add_argument("--signal", choices=("l5", "e5a"), default="l5",
                         help="the pilot signal the row asks for (default l5)")
-    signal = parser.parse_known_args()[0].signal
+    signal = parser.parse_known_args(argv)[0].signal
     expected = json.loads((BUILD / f"expected_{signal}.json").read_text())
     if expected["signal"] != signal.upper():
         raise SystemExit(f"build/expected_{signal}.json is for {expected['signal']}")
     return run(parser, PROGRAM,
-               lambda args, lines, options: check_pass(lines, expected, args.channels, args.build_id, options))
+               lambda args, lines, options: check_pass(lines, expected, args.channels, args.build_id, options, args.kind),
+               argv)  # fmt: skip
 
 
 if __name__ == "__main__":
