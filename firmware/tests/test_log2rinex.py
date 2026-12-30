@@ -258,6 +258,8 @@ def test_the_tool_refuses_what_it_cannot_date(tmp_path, capsys):
         refused(nothing, tmp_path, capsys, "no whole record")
     # no header
     refused(log[frames[1][0] :], tmp_path, capsys, "no header")
+    # two logs, as a console holds them when the excerpt has started over
+    refused(log + b"O 0x1\r\n" + log, tmp_path, capsys, "2 logs in one file")
     # another format's header
     other = np.frombuffer(frames[0][2], obslog.HEADER).copy()
     other["format"] = obslog.FORMAT + 1

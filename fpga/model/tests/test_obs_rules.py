@@ -400,6 +400,15 @@ def three(tags=None, interval=1, extra=None):
     return rig
 
 
+def test_two_slots_on_one_satellite_come_in_the_slots_order():
+    # whichever way the set lists them: slot 1's dumps begin 3,750 samples later
+    rig = Rig({1: ("L1CA", 4), 0: ("L1CA", 4)})
+    rig.load(1, *l1(), start=3_750)
+    rig.load(0, *l1())
+    ranges = [c.pseudorange for c in rig.strobe(12_500 * P + 3_750).cells]
+    assert ranges == pytest.approx([(TRAVEL_MS + x) * M_PER_MS for x in (-0.15625, 0)])
+
+
 def test_the_clock_is_the_latest_transmit_time_and_the_travel_time():
     rig = three()
     s = 12_500 * P + 15_000  # slot 0 is 15,000 samples into its dump, slot 2 is 7,500 in

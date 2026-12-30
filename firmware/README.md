@@ -236,7 +236,9 @@ navigation files of a log, or of a console capture with the text lines between t
 records: every epoch through `pyrx`'s writer, a phase left blank where the receiver gave
 none, and the GPS data sets the log's blocks complete. On the logs of record its files
 are byte for byte the ones `pyrx`'s writers give for the model's epochs and store, and
-`pyrx-pvt` and `pyrx-rtk` read them (`test_log2rinex.py`).
+`pyrx-pvt` and `pyrx-rtk` read them (`test_log2rinex.py`). A file that holds more than one
+log is refused: the service program's console begins one each time its excerpt starts
+over.
 
 ### In the service program
 

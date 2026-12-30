@@ -67,9 +67,9 @@ SESSIONS = ("parked-1s", "drive-100ms") if os.environ.get("OBS_LIB") else record
 NAV_BYTES = 8200  # sizeof(struct nav)
 STORE_BYTES = 20808  # sizeof(struct eph_store)
 RX_BYTES = 88712  # sizeof(struct obs_rx) with its 32 slots
-RULES, LATCHES = 84, 18  # the model's cases on the observations and on the latches
+RULES, LATCHES = 84, 17  # the model's cases on the observations and on the latches
 FIX_BYTES = 4896  # sizeof(struct fix_state) with its 32 satellites
-FIXES = 50  # the model's cases on the fix that need no recording
+FIXES = 39  # the model's cases on the fix that need no recording
 FROZEN = "loops/frozen"
 PLAIN = ("events", "phase", "tagged", "inverted", "tag_dump", "tag_ms", "chain_end")
 BLOCK = ("prn", "first_dump", "sf_id", "tow_count", "d29", "d30")
@@ -435,6 +435,24 @@ LATCH_CASES = _by_hand(test_obs_latch, "the_latches")
 # core has no equal of: its two skies are run below
 FIX_CASES = _by_hand(test_fix, "the_fix")
 del FIX_CASES["test_the_fix_health_and_the_fit_interval_reach_the_fix_through_the_store"]
+# cases on the model's own pieces and constants reach the core through none of the
+# pairs: they are the model's alone
+del RULES_CASES["test_the_rules_the_causes_and_the_events_by_number"]
+del LATCH_CASES["test_the_latches_a_millisecond_of_light"]
+for _name in (
+    "test_the_fix_a_satellite_s_place_and_clock_are_pyrx_s",
+    "test_the_fix_a_time_is_brought_within_half_a_week_of_the_reference_time",
+    "test_the_fix_the_azimuth_runs_from_north_through_east",
+    "test_the_fix_the_calls_the_fix_may_make",
+    "test_the_fix_the_constants_are_pyrx_s",
+    "test_the_fix_the_direction_and_the_delays_are_pyrx_s",
+    "test_the_fix_the_height_is_that_of_the_eighth_round",
+    "test_the_fix_the_limits_of_the_ionosphere_s_model",
+    "test_the_fix_the_limits_of_the_standard_atmosphere",
+    "test_the_fix_the_place_on_the_earth_is_pyrx_s",
+    "test_the_fix_the_solver_of_the_normal_equations",
+):
+    del FIX_CASES[_name]
 globals().update(DECODE_CASES | STORE_CASES | RULES_CASES | LATCH_CASES | FIX_CASES)
 
 
