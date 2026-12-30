@@ -9,6 +9,10 @@
 #include "ospi.h"
 
 #define IO_SPEED(pos) ((uint32_t)LINK_IO_SPEED << (pos))
+/* Each option fills a register field whole: a larger value would be cut there, or reach
+   the field beside it. */
+_Static_assert(OSPI_PRESCALER <= 255u, "OSPI_PRESCALER is the divider less one in eight bits");
+_Static_assert(LINK_IO_SPEED >= 0 && LINK_IO_SPEED <= 3, "LINK_IO_SPEED is a GPIO speed setting, 0 to 3");
 
 void ospi_init(int quad)
 {

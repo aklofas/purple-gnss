@@ -16,7 +16,7 @@ import sys
 import time
 from pathlib import Path
 
-from paths import BUILD, console_baud, console_port
+from paths import BUILD, console_baud, console_port, named_baud
 
 PROGRAM = "nucleo-evn-playback"
 OPTIONS = ("QUAD", "PRESCALER", "SSHIFT", "IOSPEED", "HEADER_ALT", "CLOCK", "MOVER")
@@ -82,13 +82,15 @@ def pass_checks(lines: list[str], n_channels: int, build_id: int, options: str) 
     """What a pass must show whatever its channels returned: name -> (got, expected)."""
     values = pass_values(lines)
     whole = bool(lines) and lines[0].startswith("pass ") and lines[-1] == "end pass"
+    named = [named_baud(l) for l in lines if l.startswith("OPTIONS ")]
     return {
         "the pass is whole, from its pass line to end pass": (whole, True),
         "N_CHANNELS of the image asked for": (values.get("N_CHANNELS"), n_channels),
         "BUILD_ID of the image asked for": (values.get("BUILD_ID"), build_id),
         # anywhere in a line: a failure can be printed behind a name already on the console
         "reads and writes that returned a failure": ([l for l in lines if "_FAILED " in l], []),
-        "the program and its make options": ([l for l in lines if l.startswith("OPTIONS ")], [options]),
+        "the program and its make options": ([line for line, _ in named], [options]),
+        "the console's rate the program was built with": (all(ours for _, ours in named), True),
         "read frames that failed their check in the whole pass": (values.get("PASS_READ_FAILURES"), 0),
         "a session was opened": ("SESSION" in values, True),
     }

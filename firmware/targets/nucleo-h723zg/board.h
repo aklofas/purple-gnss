@@ -36,10 +36,10 @@ void led_toggle(void);
 /* The lines every program prints first: the link's lanes and clock, then every build
    option, so a console log says what ran. */
 void board_banner(const char *program, const char *more);
-/* The program and its build options in one line: a program that runs in passes prints it
-   in each, for a checker that joins the console after the banner has gone by. `more` is
-   the line's end: options of the program's own, each as " NAME 0x" and eight digits, or
-   "". */
+/* The program and its build options in one line, the console's rate the last of them: a
+   program that runs in passes prints it in each, for a checker that joins the console
+   after the banner has gone by. `more` is the line's end: options of the program's own,
+   each as " NAME 0x" and eight digits, or "". */
 void board_options(const char *program, const char *more);
 
 /* The link: its three calls and clock, the buffer of LINK_FRAME_BYTES its frames go

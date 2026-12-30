@@ -164,6 +164,41 @@ def test_the_options_line_names_seven_options():
     )
 
 
+def with_baud(line: str, baud: int) -> str:
+    """An OPTIONS line as the board prints it: the console's rate after the seven options."""
+    at = line.index(" KERNEL ") if " KERNEL " in line else len(line)
+    return f"{line[:at]} BAUD {word(baud)}{line[at:]}"
+
+
+def test_a_console_that_names_its_rate_is_the_same_row(monkeypatch):
+    monkeypatch.delenv("BAUD", raising=False)
+    line = check.options_line(check.PROGRAM, ROW)
+    assert with_baud(line, 115200) == line + " BAUD 0x0001C200"
+    assert paths.named_baud(line) == (line, True)
+    assert paths.named_baud(with_baud(line, 230400)) == (line, True)
+    # the three checkers judge the line with the rate as the one without
+    playback = [with_baud(s, 115200) if s.startswith("OPTIONS ") else s for s in playback_console()]
+    assert check.check(playback, EXPECTED, 2, BUILD_ID, line)
+    two_band = [with_baud(s, 115200) if s.startswith("OPTIONS ") else s for s in two_band_console()]
+    assert judge_two_band(two_band)
+    service = service_console()
+    service[0] = with_baud(service[0], 115200)
+    assert service[0].endswith(" MOVER 0x00000000 BAUD 0x0001C200 KERNEL 0x00000001")
+    assert judge_service(service).status == 0
+    # a row that names a rate is not shown by a program built for another
+    monkeypatch.setenv("BAUD", "230400")
+    assert paths.named_baud(with_baud(line, 115200)) == (line, False)
+    assert not check.check(playback, EXPECTED, 2, BUILD_ID, line)
+    assert not judge_two_band(two_band)
+    v = judge_service(service)
+    assert v.no_verdict and "OPTIONS" in v.reasons[0]
+    # a console from before the line named the rate says nothing of it
+    assert check.check(playback_console(), EXPECTED, 2, BUILD_ID, line)
+    assert judge_service(service_console()).status == 0
+    # and a field that is no rate is not taken out of the line
+    assert paths.named_baud(line + " BAUD 0x1C200") == (line + " BAUD 0x1C200", True)
+
+
 @pytest.mark.parametrize("given", [[], ["--archived", "--log", "x"]])
 def test_a_checker_judges_no_pass_without_the_rows_options(given):
     with pytest.raises(SystemExit):
@@ -469,6 +504,30 @@ def test_a_period_under_the_long_codes_floor_is_refused():
     with pytest.raises(ValueError, match="slot 8's code step would leave its low word"):
         schedule.slots(40_907, 5, 5)
     schedule.slots(40_907, 5, 3)
+
+
+def test_slots_that_cannot_be_scheduled_are_refused(tmp_path, monkeypatch, capsys):
+    # a negative count would take slots from the other kind
+    for counts in ((5, -1), (-1, 5), (-2, 5)):
+        with pytest.raises(ValueError, match="no count is negative"):
+            schedule.slots(37_500, *counts)
+    # a period the code step's travel moves by more samples than the replay has to spare
+    schedule.slots(schedule.PERIOD_MAX, 5, 5)
+    longest = schedule.slots(schedule.PERIOD_MAX, 0, 32)[31]
+    moved = [schedule.period_samples(longest.code_len, (longest.code0 & ~M32) | (longest.code0 + d * 128 * (longest.code0 >> 24)) & M32)
+             for d in (-1, 1)]  # fmt: skip
+    assert max(moved) - min(moved) <= 2 * 64 and max(moved) - schedule.period_samples(longest.code_len, longest.code0) <= 64
+    for period in (schedule.PERIOD_MAX + 1, 10_475_520, 2**38):
+        with pytest.raises(ValueError, match="the schedule holds one of at most 8000000"):
+            schedule.slots(period, 5, 5)
+    # the generator says so in a line and writes nothing
+    monkeypatch.setattr(gen_service, "BUILD", tmp_path)
+    for argv in (["37500", "--long", "-1"], [str(2**38)]):
+        with pytest.raises(SystemExit) as e:
+            gen_service.main(argv)
+        assert e.value.code == 2
+    err = capsys.readouterr().err
+    assert "no count is negative" in err and "at most 8000000" in err and not list(tmp_path.iterdir())
 
 
 def test_the_generator_writes_the_slots_the_checker_reads(tmp_path, monkeypatch):
@@ -885,7 +944,8 @@ def test_a_row_script_names_no_fixed_port_or_path(script):
 def stubs(tmp_path, verdict: str, status: int, flash: str = "verified successfully", records=("EQUAL", 0)):
     """A make and an interpreter that stand in for the board: each writes down how it was
     called; the checker's stand-in prints `verdict` and exits `status`, and the stand-in of
-    the checker of the chain's records prints and exits with `records`. The interpreter
+    the checker of the chain's records prints and exits with `records`. The make also
+    writes down the number of its words (`words`). The interpreter
     also writes down the BAUD of its environment (`bauds`) and its build directory
     (`builds`). The row's build directory is the test's own, with a session header and
     the log it names for each rate."""
@@ -893,7 +953,8 @@ def stubs(tmp_path, verdict: str, status: int, flash: str = "verified successful
     bin_ = tmp_path / "bin"
     bin_.mkdir()
     make = bin_ / "make"
-    make.write_text(f'#!/bin/sh\necho "make $*" >> {calls}\n[ "$1" = flash-service ] && echo "{flash}"\nexit 0\n')
+    make.write_text(f'#!/bin/sh\necho "make $*" >> {calls}\necho "$1 $#" >> {tmp_path / "words"}\n'
+                    f'[ "$1" = flash-service ] && echo "{flash}"\nexit 0\n')  # fmt: skip
     python = bin_ / "python-stub"
     python.write_text(
         "#!/bin/sh\n"
@@ -973,6 +1034,38 @@ def test_service_row_takes_make_s_defaults_for_what_a_row_leaves_out(tmp_path):
     text = calls.read_text()
     assert "python tools/readcon.py 70 " in text
     assert "--options 0 14 0 1 0 0 1 0 --seconds 60 --set 0 --bulk 0 --standin 1 --loops 0 " in text
+    # the three the row's line leaves out when they are make's: the chain, its rate (named
+    # with the chain alone) and the console's rate, which the reader takes from the row
+    assert " OBS" not in run.stdout and " BAUD" not in run.stdout
+    assert (tmp_path / "bauds").read_text().splitlines()[0] == f"tools/readcon.py {defaults['BAUD']}"
+    session_pair(tmp_path / "build", int(defaults["OBS_HZ"]))
+    run = run_service_row(env, "C", "LOOPS=1", "SET_READ=1", "OBS=1")
+    assert run.returncode == 0 and run.stdout.endswith(f" OBS=1 OBS_HZ={defaults['OBS_HZ']}: HOLDS; records EQUAL\n")
+    assert defaults["OBS"] == "0"
+    # a rate that is not make's default is given to make
+    other = str(int(defaults["BAUD"]) * 2)
+    assert run_service_row(env, "C", f"BAUD={other}").stdout.endswith(f" BAUD={other}: HOLDS\n")
+    assert " BAUD" not in run_service_row(env, "C", f"BAUD={defaults['BAUD']}").stdout
+
+
+def test_service_row_gives_make_each_variable_as_one_word(tmp_path):
+    _, env = stubs(tmp_path, "HOLDS", 0)
+    run = run_service_row(env, "A1", "PERIOD_SAMPLES=37500 EXCERPT_DUMPS=100")
+    # the target, the build directory, the interpreter and the fourteen variables: the value
+    # with a blank is one of them, and make's to refuse
+    assert (tmp_path / "words").read_text().splitlines()[0] == "flash-service 17"
+    assert " PERIOD_SAMPLES=37500 EXCERPT_DUMPS=100 SECONDS=60 " in run.stdout
+
+
+@pytest.mark.parametrize("script", ["bench.sh", "bench_l5.sh"])
+@pytest.mark.parametrize("args", [("1", "x", "0"), ("1", "7", "0", "5", "fast"), ("1", "7"), ("1", "7", "0", "5", "1", "2"),
+                                  ("1", "7", "", "5"), ("-1", "7", "0")])  # fmt: skip
+def test_a_playback_row_that_is_not_numbers_is_refused(tmp_path, script, args):
+    calls, env = stubs(tmp_path, "HOLDS", 0)
+    run = subprocess.run(["bash", str(FIRMWARE / "tools" / script), *args],
+                         capture_output=True, text=True, env=env, timeout=60, check=False)  # fmt: skip
+    assert run.returncode == 1 and "QUAD PRESCALER SSHIFT [N [IOSPEED]]" in run.stdout
+    assert not calls.exists()
 
 
 def test_service_row_with_the_loops_builds_and_judges_without_the_stand_in(tmp_path):

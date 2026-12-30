@@ -2,10 +2,20 @@
 
 import glob
 import os
+import re
 from pathlib import Path
 
 # make passes its BUILD as FIRMWARE_BUILD; a tool run by hand uses firmware/build
 BUILD = Path(os.environ.get("FIRMWARE_BUILD") or Path(__file__).resolve().parents[1] / "build")
+
+
+def captures() -> Path:
+    """The recordings' directory, PYRX_CAPTURES of the environment; a line and exit status
+    2 when it names none."""
+    named = os.environ.get("PYRX_CAPTURES", "")
+    if not named or not Path(named).is_dir():
+        raise SystemExit(f"PYRX_CAPTURES names the recordings' directory, not '{named}': set it in the environment")
+    return Path(named)
 
 
 def write_all(files: dict[Path, str | bytes]) -> None:
@@ -44,6 +54,17 @@ def console_baud() -> int:
     """BAUD from the environment, the rate the program on the board was built with;
     115200 without one, as make's default."""
     return int(os.environ.get("BAUD") or 115200)
+
+
+def named_baud(options: str) -> tuple[str, bool]:
+    """A program's OPTIONS line without its BAUD field, the console's rate the program was
+    built with, and whether that rate is the environment's: true as well when the
+    environment names none, and for the line of a program from before it named the rate."""
+    m = re.search(r" BAUD 0x([0-9A-F]{8})(?= |$)", options)
+    if m is None:
+        return options, True
+    asked = os.environ.get("BAUD")
+    return options[: m.start()] + options[m.end() :], not asked or int(m[1], 16) == int(asked)
 
 
 if __name__ == "__main__":

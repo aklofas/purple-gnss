@@ -315,15 +315,15 @@ void console_hex(uint32_t v)
 
 void board_options(const char *program, const char *more)
 {
-    static const struct { const char *name; uint32_t value; } options[7] = {
+    static const struct { const char *name; uint32_t value; } options[8] = {
         {" QUAD ", LINK_QUAD}, {" PRESCALER ", OSPI_PRESCALER}, {" SSHIFT ", OSPI_SSHIFT},
         {" IOSPEED ", LINK_IO_SPEED}, {" HEADER_ALT ", OSPI_HEADER_ALT},
-        {" CLOCK ", BOARD_CLOCK_PLL}, {" MOVER ", OSPI_MOVER_DMA},
+        {" CLOCK ", BOARD_CLOCK_PLL}, {" MOVER ", OSPI_MOVER_DMA}, {" BAUD ", CONSOLE_BAUD},
     };
 
     console_puts("OPTIONS ");
     console_puts(program);
-    for (uint32_t i = 0; i < 7u; i++) {
+    for (uint32_t i = 0; i < 8u; i++) {
         console_puts(options[i].name);
         console_hex(options[i].value);
     }

@@ -62,9 +62,13 @@ esac
 CHANNELS=${CHANNELS:-$(sed -n 's/^CHANNELS=//p' build/loaded-image 2> /dev/null)}
 BUILD_ID=${BUILD_ID:-$(sed -n 's/^BUILD_ID=//p' build/loaded-image 2> /dev/null)}
 [ -n "$CHANNELS" ] && [ -n "$BUILD_ID" ] || { echo "$ROW: no image on record: run load.sh IMAGE first, or give CHANNELS and BUILD_ID"; exit 2; }
-VARS="QUAD=$QUAD PRESCALER=$PRESCALER SSHIFT=$SSHIFT IOSPEED=$IOSPEED HEADER_ALT=$HEADER_ALT CLOCK=$CLOCK MOVER=$MOVER KERNEL=$KERNEL PERIOD_SAMPLES=$PERIOD_SAMPLES SECONDS=$SEC SET_READ=$SET_READ BULK=$BULK STANDIN=$STANDIN LOOPS=$LOOPS"
-[ "$OBS" = 1 ] && VARS="$VARS OBS=1 OBS_HZ=$OBS_HZ"
-[ "$BAUD" = 115200 ] || VARS="$VARS BAUD=$BAUD"
+# each variable is one word of make's command line, whatever its value holds
+MADE=("QUAD=$QUAD" "PRESCALER=$PRESCALER" "SSHIFT=$SSHIFT" "IOSPEED=$IOSPEED" "HEADER_ALT=$HEADER_ALT" "CLOCK=$CLOCK"
+      "MOVER=$MOVER" "KERNEL=$KERNEL" "PERIOD_SAMPLES=$PERIOD_SAMPLES" "SECONDS=$SEC" "SET_READ=$SET_READ" "BULK=$BULK"
+      "STANDIN=$STANDIN" "LOOPS=$LOOPS")
+[ "$OBS" = 1 ] && MADE+=("OBS=1" "OBS_HZ=$OBS_HZ")
+[ "$BAUD" = 115200 ] || MADE+=("BAUD=$BAUD")
+VARS=${MADE[*]}
 D=${LOGDIR:-build/rows}
 mkdir -p "$D" || exit 2
 LOG=$D/$ROW.log; CON=$D/$ROW.console
@@ -72,8 +76,7 @@ LOG=$D/$ROW.log; CON=$D/$ROW.console
 rm -f "$CON"
 no_verdict() { echo "$ROW $VARS: NO VERDICT ($1, see $LOG)"; exit 2; }
 
-# shellcheck disable=SC2086
-make flash-service BUILD="$B" PYTHON="$PYTHON" $VARS >> "$LOG" 2>&1 || no_verdict "build or flash failed"
+make flash-service BUILD="$B" PYTHON="$PYTHON" "${MADE[@]}" >> "$LOG" 2>&1 || no_verdict "build or flash failed"
 grep -q "verified successfully" "$LOG" || no_verdict "flash not verified"
 if [ "$OBS" = 1 ]; then
     # the program was built with session.h, which names the log its records are held to

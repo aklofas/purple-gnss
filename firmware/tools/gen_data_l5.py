@@ -13,9 +13,7 @@ for both channels); for E5A the two files are build/data_e5a.h and build/expecte
 """
 
 import json
-import os
 import sys
-from pathlib import Path
 
 import numpy as np
 from pyrx.acquisition import acquire_l1ca, acquire_signal
@@ -25,7 +23,7 @@ from pyrx.signalspec import E5A, L5
 
 from fpgamodel.channel import Channel, code_step, nco_step, start_phase
 from fpgamodel.quantize import code_bits, pack_words, to_iq_sign, to_sign_mag
-from paths import BUILD, write_all
+from paths import BUILD, captures, write_all
 
 L1_RECORDING = "L1_20211226_082401_24MHz_I.bin"  # IF 6 MHz
 RECORDING = "L5_20211226_082401_24MHz_IQ.bin"  # zero IF
@@ -46,10 +44,10 @@ def main() -> None:
     spec = {"L5": L5, "E5A": E5A}[sys.argv[1] if len(sys.argv) > 1 else "L5"]
     prn = int(sys.argv[2]) if len(sys.argv) > 2 else {"L5": 18, "E5A": 8}[spec.name]
     ca_prn = int(sys.argv[3]) if len(sys.argv) > 3 else 18
-    captures = Path(os.environ["PYRX_CAPTURES"])
+    recordings = captures()
 
     # input 1: the pilot channel
-    x = read_samples(captures / RECORDING, FS, iq=True, duration=20e-3)
+    x = read_samples(recordings / RECORDING, FS, iq=True, duration=20e-3)
     best = acquire_signal(x, FS, 0.0, spec, prn)
     assert best.detected, f"{spec.name} PRN {prn} not found"
     codes = to_iq_sign(x[:N_SAMPLES])
@@ -66,7 +64,7 @@ def main() -> None:
     dumps = m.run(codes)
 
     # input 0: the C/A channel
-    x1 = read_samples(captures / L1_RECORDING, FS, iq=False, duration=20e-3).real
+    x1 = read_samples(recordings / L1_RECORDING, FS, iq=False, duration=20e-3).real
     ca = acquire_l1ca(x1, FS, F_IF_L1, ca_prn)
     assert ca.detected, f"C/A PRN {ca_prn} not found"
     ca_codes = to_sign_mag(x1)[:N_SAMPLES]  # the recording's own 2-bit values
