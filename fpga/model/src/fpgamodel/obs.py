@@ -457,6 +457,7 @@ class Receiver:
         self.slots: dict[int, _Slot] = {}
         self.clock: Clock | None = None
         self.clock_slot: int | None = None  # the slot whose transmit time set the clock
+        self.clock_sure = False  # a majority set the clock or has been compared with it
         self.seq, self.samples = Extender(32), Extender(48)
         self.last: tuple[int, int] | None = None  # the last set's sequence and sample count
         self.skipped = 0  # latch sets that never came
@@ -507,6 +508,9 @@ class Receiver:
                 self.skipped += seq - self.last[0] - 1
                 events.append((EVT_SET_SKIPPED, -1))
         self.last = (seq, sample)
+        for slot, sm in sampled.items():  # the count has moved on, whatever becomes of the set
+            if abs(sm.residual) > TURN_LIMIT:
+                self.slots[slot].turns = True
         states: dict[int, SlotState] = {}
         for slot, sm in sampled.items():
             rules = self.slots[slot].rules
@@ -516,12 +520,9 @@ class Receiver:
                 states[slot] = rules.state(sm.n)
             except KeyError:
                 return None, [*events, (EVT_SET_LATE, -1)]
-        for slot in states:
-            if abs(sampled[slot].residual) > TURN_LIMIT:
-                self.slots[slot].turns = True
-        kept, latest = self._agreeing(states, sampled, events)
+        kept, latest, majority = self._agreeing(states, sampled, events)
         if kept:
-            self._set_clock(kept[latest], sampled[latest].code, latest, sample, events)
+            self._set_clock(kept[latest], sampled[latest].code, latest, sample, majority, events)
         if self.clock is None:
             return None, events
         rx_ms, part = self.clock.at(sample)
@@ -546,10 +547,11 @@ class Receiver:
         cells.sort(key=lambda c: (c.system, c.prn, c.signal))
         return EpochRecord(seq, sample, rx_ms % WEEK_MS, week, tuple(cells)), events
 
-    def _agreeing(self, states, sampled, events) -> tuple[dict[int, int], int | None]:
+    def _agreeing(self, states, sampled, events) -> tuple[dict[int, int], int | None, bool]:
         """The agreement of the L1 slots with a tag on the time. Returns, for the slots
         whose times stand, the whole milliseconds of the week at which each one's period
-        under way was sent, and the slot whose time is the latest."""
+        under way was sent, the slot whose time is the latest, and whether enough
+        slots were compared for a majority."""
         named = {}
         for slot, s in states.items():
             x = self.slots[slot]
@@ -561,14 +563,18 @@ class Receiver:
                 x.refused = None  # the frame rule has tagged it again
             named[slot] = (s.tag_ms + sampled[slot].n - s.tag_dump) % WEEK_MS
         if not named:
-            return {}, None
+            return {}, None, False
         order = sorted(named)
         # Each slot's time in ms after the one that follows the widest gap between the
         # times around the week, whichever week each is counted in: times that agree
         # are then never on both sides of the place where the count starts over.
         gaps = [
             min(
-                ((named[slot] - named[other]) % WEEK_MS for other in order if named[other] != named[slot]),
+                (
+                    (named[slot] - named[other]) % WEEK_MS
+                    for other in order
+                    if named[other] != named[slot]
+                ),
                 default=WEEK_MS,
             )
             for slot in order
@@ -578,7 +584,7 @@ class Receiver:
         times = [w + sampled[slot].code / U_L1 for w, slot in zip(whole, order, strict=True)]
         keep = agreement(times, AGREE_MS)
         if keep is None:
-            return {}, None
+            return {}, None, False
         if len(order) >= AGREE_MIN:  # a majority: a slot outside it loses its tag
             for slot, stands in zip(order, keep, strict=True):
                 if not stands:
@@ -589,19 +595,28 @@ class Receiver:
                             pilot.time0 = None
         kept = {slot: named[slot] for slot, stands in zip(order, keep, strict=True) if stands}
         if not kept:
-            return {}, None
+            return {}, None, False
         at = {slot: (w, sampled[slot].code) for w, slot in zip(whole, order, strict=True)}
-        return kept, max(kept, key=at.get)
+        return kept, max(kept, key=at.get), len(order) >= AGREE_MIN
 
-    def _set_clock(self, tx_ms: int, code: int, slot: int, sample: int, events) -> None:
+    def _set_clock(
+        self, tx_ms: int, code: int, slot: int, sample: int, majority: bool, events
+    ) -> None:
         """Set the clock, at the first strobe with a time that stands, to the latest
         transmit time and the nominal travel time, rounded to the millisecond; and anew
-        when the slot it was set from has been outvoted."""
+        when the slot it was set from has been outvoted, or when a clock set without a
+        majority is further than times that agree from what the first majority would
+        set."""
         again = self.clock is not None
-        if again and self.slots[self.clock_slot].refused is None:
-            return
         ms = tx_ms + TRAVEL_MS + (1 if 2 * code >= U_L1 else 0)
-        self.clock, self.clock_slot = Clock(ms, sample, *self.fs), slot
+        if again and self.slots[self.clock_slot].refused is None:
+            if self.clock_sure or not majority:
+                return
+            self.clock_sure = True
+            apart = (self.clock.at(sample)[0] - ms) % WEEK_MS
+            if min(apart, WEEK_MS - apart) <= AGREE_MS:
+                return
+        self.clock, self.clock_slot, self.clock_sure = Clock(ms, sample, *self.fs), slot, majority
         events.append((EVT_CLOCK_RESET if again else EVT_CLOCK_SET, -1))
         if again:  # every time that rested on the old clock is named again
             for x in self.slots.values():

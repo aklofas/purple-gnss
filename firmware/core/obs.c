@@ -418,7 +418,7 @@ static bool agreement(const double *v, unsigned n, double tolerance, bool *keep)
    way was sent, and -1 for every other slot. Returns the slot whose time is the latest,
    -1 when none stands. */
 static int agreeing(struct obs_rx *rx, uint32_t present, const struct obs_state *const *state,
-                    const struct obs_sampled *sampled, int64_t *kept)
+                    const struct obs_sampled *sampled, int64_t *kept, bool *majority)
 {
     uint8_t order[OBS_SLOTS];
     int64_t named[OBS_SLOTS], whole[OBS_SLOTS];
@@ -465,6 +465,7 @@ static int agreeing(struct obs_rx *rx, uint32_t present, const struct obs_state 
     }
     if (!agreement(times, n, OBS_AGREE_MS, keep))
         return -1;
+    *majority = n >= OBS_AGREE_MIN;
     for (i = 0; i < n; i++) {
         if (keep[i]) {
             kept[order[i]] = named[i];
@@ -485,17 +486,31 @@ static int agreeing(struct obs_rx *rx, uint32_t present, const struct obs_state 
 
 /* Set the clock, at the first strobe with a time that stands, to the latest transmit
    time and the nominal travel time, rounded to the millisecond; and anew when the slot
-   it was set from has been outvoted. */
-static void set_clock(struct obs_rx *rx, int64_t tx_ms, uint64_t code, int slot, int64_t sample)
+   it was set from has been outvoted, or when a clock set without a majority is further
+   than times that agree from what the first majority would set. */
+static void set_clock(struct obs_rx *rx, int64_t tx_ms, uint64_t code, int slot, int64_t sample,
+                      bool majority)
 {
     const bool again = rx->has_clock;
+    const int64_t ms = tx_ms + OBS_TRAVEL_MS + (2u * code >= U_L1);
     unsigned i;
 
-    if (again && !rx->slot[rx->clock_slot].has_refused)
-        return;
-    rx->clock.ms = tx_ms + OBS_TRAVEL_MS + (2u * code >= U_L1);
+    if (again && !rx->slot[rx->clock_slot].has_refused) {
+        int64_t now, apart;
+        uint32_t part;
+
+        if (rx->clock_sure || !majority)
+            return;
+        rx->clock_sure = true;
+        obs_clock_at(&rx->clock, sample, &now, &part);
+        apart = floor_mod(now - ms, OBS_WEEK_MS);
+        if ((apart < OBS_WEEK_MS - apart ? apart : OBS_WEEK_MS - apart) <= OBS_AGREE_MS)
+            return;
+    }
+    rx->clock.ms = ms;
     rx->clock.sample = sample;
     rx->clock_slot = slot;
+    rx->clock_sure = majority;
     rx->has_clock = true;
     tell(rx, again ? EVT_CLOCK_RESET : EVT_CLOCK_SET, NO_SLOT);
     if (again) /* every time that rested on the old clock is named again */
@@ -632,7 +647,7 @@ static int strobe(struct obs_rx *rx, int64_t seq, int64_t sample, uint32_t mask,
     int64_t kept[OBS_SLOTS], rx_ms;
     uint32_t present = 0, part;
     int32_t week = 0;
-    bool any_week = false, has_week = false;
+    bool any_week = false, has_week = false, majority = false;
     double tow;
     unsigned i, j, count = 0;
     int latest;
@@ -653,6 +668,9 @@ static int strobe(struct obs_rx *rx, int64_t seq, int64_t sample, uint32_t mask,
     rx->any_set = true;
     rx->last_seq = seq;
     rx->last_sample = sample;
+    for (i = 0; i < OBS_SLOTS; i++) /* the count has moved on, whatever becomes of the set */
+        if (mask >> i & 1u && fabs(sampled[i].residual) > OBS_TURN_LIMIT)
+            rx->slot[i].turns = true;
     for (i = 0; i < OBS_SLOTS; i++) {
         const struct obs_slot *x = &rx->slot[i];
 
@@ -667,12 +685,9 @@ static int strobe(struct obs_rx *rx, int64_t seq, int64_t sample, uint32_t mask,
         tell(rx, EVT_SET_LATE, NO_SLOT);
         return 0;
     }
-    for (i = 0; i < OBS_SLOTS; i++)
-        if (present >> i & 1u && fabs(sampled[i].residual) > OBS_TURN_LIMIT)
-            rx->slot[i].turns = true;
-    latest = agreeing(rx, present, state, sampled, kept);
+    latest = agreeing(rx, present, state, sampled, kept, &majority);
     if (latest >= 0)
-        set_clock(rx, kept[latest], sampled[latest].code, latest, sample);
+        set_clock(rx, kept[latest], sampled[latest].code, latest, sample, majority);
     if (!rx->has_clock)
         return 0;
     obs_clock_at(&rx->clock, sample, &rx_ms, &part);

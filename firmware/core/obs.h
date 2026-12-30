@@ -229,6 +229,7 @@ struct obs_rx {
     uint8_t n_ended;
     uint8_t queue_at, queued;
     bool has_clock, any_set, has_epoch;
+    bool clock_sure;               /* a majority set the clock or has been compared with it */
 };
 
 /* The pieces, as the model has them. */
