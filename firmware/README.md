@@ -71,7 +71,7 @@ wait for its end with a bound, and read a free-running timer. On top of them:
   commit is shown in time.
 
 The programs (`targets/nucleo-h723zg/`), each printing to the ST-LINK's serial console at
-115200 baud:
+115200 baud (or at the `BAUD` it was built with):
 
 | Program       | What it does                                                                                              |
 | ------------- | --------------------------------------------------------------------------------------------------------- |
@@ -342,6 +342,7 @@ make CMSIS_CORE=<dir> CMSIS_DEVICE=<dir> FREERTOS_KERNEL=<dir>
 | `IOSPEED`        | 1          | the data pins' `OSPEEDR` setting, 1 medium; the service rows take 0, the slowest        |
 | `HEADER_ALT`     | 0          | 1: the header's count and check byte go out as two alternate bytes                      |
 | `MOVER`          | `blocking` | `blocking` or `dma`                                                                     |
+| `BAUD`           | 115200     | the console's rate in baud; the bench tools open the port at the `BAUD` of their environment |
 | `PILOT`          | `l5`       | the pilot signal of `playback_l5`, `l5` or `e5a`                                        |
 | `KERNEL`         | 0          | `service`: 0 the bare loop, 1 under FreeRTOS                                            |
 | `PERIOD_SAMPLES` | 37500      | `service`: the slots' code period in samples, a millisecond at a 37.5 MHz fabric clock  |

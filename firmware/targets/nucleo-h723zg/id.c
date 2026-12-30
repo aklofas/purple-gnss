@@ -4,7 +4,8 @@
  * Reads the FPGA's ID and VERSION registers over OCTOSPI1 in indirect mode (data on one
  * line, or four in a QUAD=1 build), checks that a register write lands (PB_ADDR read-back)
  * and prints LINK_STATUS, the slave's count of rejected frames, overruns and underruns.
- * Results go to the ST-LINK virtual COM port (USART3, 115200 8N1). LD1 (green)
+ * Results go to the ST-LINK virtual COM port (USART3, 8N1, 115200 baud unless the build
+ * names another rate). LD1 (green)
  * toggles once per pass. The MCU stays on the 64 MHz HSI it boots with.
  *
  * Wiring (EVN JP5, Raspberry Pi header, to Nucleo CN10): SCK PB2 (CN10-15), MOSI PD11 (CN10-23),

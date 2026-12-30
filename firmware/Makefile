@@ -45,6 +45,9 @@ MOVER ?= blocking
 ifeq ($(filter blocking dma,$(MOVER)),)
 $(error MOVER is blocking or dma, not '$(MOVER)')
 endif
+# The console's rate in baud. The bench tools open the port at the BAUD of their
+# environment, so a rate given there reaches both.
+BAUD ?= 115200
 # The service program: KERNEL 0 is one loop without a kernel, KERNEL 1 three tasks under
 # FreeRTOS; PERIOD_SAMPLES is the code period of its slots in samples; a run lasts SECONDS;
 # SET_READ=1 reads a measurement set at each strobe and BULK=1 writes a playback memory
@@ -99,7 +102,7 @@ CFLAGS = $(ARCH) -O2 -g -std=c11 -Wall -Wextra -Werror -ffp-contract=off \
          -DLINK_QUAD=$(QUAD) -DOSPI_PRESCALER=$(PRESCALER)u -DOSPI_SSHIFT=$(SSHIFT) \
          -DLINK_IO_SPEED=$(IOSPEED) -DOSPI_HEADER_ALT=$(HEADER_ALT) \
          -DBOARD_CLOCK_PLL=$(if $(filter pll,$(CLOCK)),1,0) \
-         -DOSPI_MOVER_DMA=$(if $(filter dma,$(MOVER)),1,0)
+         -DOSPI_MOVER_DMA=$(if $(filter dma,$(MOVER)),1,0) -DCONSOLE_BAUD=$(BAUD)u
 SERVICE_CFLAGS = -DSERVICE_SECONDS=$(SECONDS) -DSERVICE_SET_READ=$(SET_READ) \
                  -DSERVICE_BULK=$(BULK) -DSERVICE_STANDIN=$(STANDIN) -DSERVICE_LOOPS=$(LOOPS) \
                  -DSERVICE_OBS=$(OBS) $(SERVICE_STROBE_$(OBS))
@@ -132,7 +135,7 @@ stamp = $(shell mkdir -p $(BUILD)/obj; echo "$(2)" | cmp -s - $(BUILD)/$(1) || e
 $(call stamp,options,$(CMSIS_CORE) $(CMSIS_DEVICE) $(FREERTOS_KERNEL) \
     QUAD=$(QUAD) PRESCALER=$(PRESCALER) SSHIFT=$(SSHIFT) IOSPEED=$(IOSPEED) \
     HEADER_ALT=$(HEADER_ALT) PILOT=$(PILOT) CLOCK=$(CLOCK) MOVER=$(MOVER) KERNEL=$(KERNEL) SECONDS=$(SECONDS) \
-    SET_READ=$(SET_READ) BULK=$(BULK) STANDIN=$(STANDIN) LOOPS=$(LOOPS) OBS=$(OBS) .)
+    SET_READ=$(SET_READ) BULK=$(BULK) STANDIN=$(STANDIN) LOOPS=$(LOOPS) OBS=$(OBS) BAUD=$(BAUD) .)
 $(call stamp,captures,$(PYRX_CAPTURES))
 $(call stamp,slots,$(PERIOD_SAMPLES))
 $(call stamp,excerpt,$(EXCERPT_DUMPS))

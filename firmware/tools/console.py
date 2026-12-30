@@ -12,7 +12,7 @@ import sys
 import time
 
 from fpgamodel import obslog
-from paths import console_port
+from paths import console_baud, console_port
 
 SESSION = ("SESSION", "N_CHANNELS", "N_SUMS", "N_INPUTS", "CODE_LEN_MAX", "BUILD_ID")
 REPORTS = ("ID      ", "VERSION ", "ID again", "PB_ADDR ", "LINK_STATUS", "LINK_STATUS2", "READ_FAILURES")
@@ -61,7 +61,7 @@ if __name__ == "__main__":
     import serial
 
     secs = float(sys.argv[1])
-    with serial.Serial(console_port(), 115200, timeout=0.2) as s:
+    with serial.Serial(console_port(), console_baud(), timeout=0.2) as s:
         s.reset_input_buffer()
         buf, end = b"", time.time() + secs
         while time.time() < end:

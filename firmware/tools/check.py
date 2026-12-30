@@ -16,7 +16,7 @@ import sys
 import time
 from pathlib import Path
 
-from paths import BUILD, console_port
+from paths import BUILD, console_baud, console_port
 
 PROGRAM = "nucleo-evn-playback"
 OPTIONS = ("QUAD", "PRESCALER", "SSHIFT", "IOSPEED", "HEADER_ALT", "CLOCK", "MOVER")
@@ -30,7 +30,7 @@ def read_pass(port: str, timeout: float = 20.0) -> list[str]:
     """The lines of the first pass that starts after the port opens."""
     import serial
 
-    with serial.Serial(port, 115200, timeout=0.5) as s:
+    with serial.Serial(port, console_baud(), timeout=0.5) as s:
         s.reset_input_buffer()
         lines, inside, end = [], False, time.time() + timeout
         while time.time() < end:

@@ -1,6 +1,7 @@
 /*
  * The NUCLEO-H723ZG as the programs see it. Console on USART3 (PD8 TX, PD9 RX), the
- * ST-LINK's virtual COM port, 115200 8N1; LD1 (green) on PB0; time from the timer base.
+ * ST-LINK's virtual COM port, 8N1 at CONSOLE_BAUD (115200 when the build names no rate);
+ * LD1 (green) on PB0; time from the timer base.
  *
  * Two clock trees, by BOARD_CLOCK_PLL. 0: the microcontroller stays on the 64 MHz HSI it
  * boots with, every bus and timer clock at that rate, the caches off. 1: PLL1 makes
@@ -17,6 +18,9 @@
 
 #define CORE_HZ (BOARD_CLOCK_PLL ? 520000000u : 64000000u)
 #define APB_HZ (BOARD_CLOCK_PLL ? 130000000u : 64000000u)
+#ifndef CONSOLE_BAUD
+#define CONSOLE_BAUD 115200u
+#endif
 
 static uint8_t frame_[LINK_FRAME_BYTES];
 
@@ -239,7 +243,7 @@ static void console_init(uint32_t hz)
                  | GPIO_MODER_MODE8_1 | GPIO_MODER_MODE9_1;
     GPIOD->AFR[1] = (GPIOD->AFR[1] & ~(GPIO_AFRH_AFSEL8 | GPIO_AFRH_AFSEL9))
                   | (7u << GPIO_AFRH_AFSEL8_Pos) | (7u << GPIO_AFRH_AFSEL9_Pos);
-    USART3->BRR = (hz + 57600u) / 115200u;
+    USART3->BRR = (hz + CONSOLE_BAUD / 2u) / CONSOLE_BAUD;
     /* with the port's FIFO, so that one drain takes several characters; the FIFO is
        chosen while the port is off */
     USART3->CR1 = USART_CR1_FIFOEN | USART_CR1_TE | USART_CR1_RE;
