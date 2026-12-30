@@ -175,7 +175,11 @@ rule tags it again; without a majority among three or more no L1 C/A observation
 at that strobe; of two channels that contradict each other neither is used. A clock that
 was set from a channel the majority then drops is set anew from the majority at that
 strobe, and every channel's phase and every pilot's time start again with the lost-lock
-bit. Where `pyrx` refuses a recording, the receiver withholds and goes on.
+bit. A clock that was set while fewer than three channels had a tag has been compared
+with no majority: at the first strobe with one it is held to the clock that majority
+would set, once, and set anew in the same way when the two are more than 25 ms apart,
+whichever week each counts in. Where `pyrx` refuses a recording, the receiver withholds
+and goes on.
 
 ## A strobe and an epoch
 
@@ -294,7 +298,8 @@ dump j's result is in force from the period of dump j + 2. The words give an est
 the turns between the two strobes; the whole number counted is the one that, with the
 difference of the two latched fractions, lies nearest to the estimate. The distance left
 is a check of the count: past a quarter of a cycle the channel's phase starts again, with
-the lost-lock bit. The phase reported is `pyrx`'s: the negated accumulation, half a cycle
+the lost-lock bit, at the channel's next phase when the set itself gives no epoch because
+it came too late. The phase reported is `pyrx`'s: the negated accumulation, half a cycle
 where the data polarity (L1 C/A) or the sync's polarity (a pilot) is inverted, the
 signal's alignment added.
 

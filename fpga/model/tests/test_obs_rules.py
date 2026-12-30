@@ -323,6 +323,21 @@ def test_the_full_turn_check():
     assert cell(at_dump(rig, 14_000)).causes == CAUSE_WINDOW | CAUSE_TURNS
 
 
+def test_a_count_not_believed_at_a_set_that_comes_too_late():
+    # the count has moved past the set, so what it was off by is kept for the next phase
+    rig = rig_l1()
+    assert at_dump(rig, 12_600, more=HISTORY, residual={0: 0.4}) is None
+    assert rig.events == [(EVT_CLOCK_SET, -1), (EVT_SET_LATE, -1)]
+    assert cell(at_dump(rig, 12_700)).causes == CAUSE_TURNS
+    assert cell(at_dump(rig, 12_701)).causes == 0
+    # of a slot that is in time as well, when another slot makes the set late
+    rig = three()
+    assert [c.causes for c in at_dump(rig, 12_500).cells] == [CAUSE_FIRST] * 3
+    rig.feed(2, 12_600 + HISTORY)
+    assert at_dump(rig, 12_600, residual={0: -0.4}) is None
+    assert [c.causes for c in at_dump(rig, 12_700).cells] == [CAUSE_TURNS, 0, 0]
+
+
 def test_a_tag_named_again():
     tags = [(TAG_AT, TAG_DUMP, TAG_MS), (20_000, 12_800, TAG_MS + 8_000)]
     navs = handmade.nav_steps(N, tags, BLOCKS, drops={14_000})
@@ -538,6 +553,94 @@ def test_a_clock_set_from_a_channel_the_majority_drops_is_set_anew():
     assert [(c.signal, c.prn) for c in epoch.cells] == [("L1CA", 4), ("L1CA", 9), ("L1CA", 16)]
     assert all(c.causes == CAUSE_FIRST for c in epoch.cells)
     assert all(c.causes == 0 for c in at_dump(rig, 14_002).cells)
+
+
+def alone_first(off, tags=LATER):
+    """Three slots tagged at the dump 14,000 and a fourth that is tagged before them,
+    `off` ms from their time, sets the clock alone at the dump 13,000 and ends before
+    they are tagged: no majority ever sees it."""
+    rig = three(tags, extra={3: ("L1CA", 27)})
+    navs = handmade.nav_steps(N, [(TAG_AT, TAG_DUMP, (TAG_MS + off) % WEEK_MS)], BLOCKS, prn=27)
+    rig.load(3, handmade.results(N, ended=13_500), navs)
+    assert [c.prn for c in at_dump(rig, 13_000).cells] == [27]
+    assert rig.rx.clock.ms == (TAG_MS + off) % WEEK_MS + 8_200 + TRAVEL_MS
+    rig.events.clear()
+    return rig
+
+
+@pytest.mark.parametrize("off", [26, -26, 6_000, -6_000, WEEK_MS // 2])
+def test_a_clock_set_without_a_majority_that_the_first_majority_is_far_from(off):
+    rig = alone_first(off)
+    epoch = at_dump(rig, 14_001)
+    assert rig.events == [(EVT_TRACK_END, 3), (EVT_CLOCK_RESET, -1)]
+    assert rig.rx.clock.ms == TAG_MS + 9_201 + TRAVEL_MS and epoch.ms == rig.rx.clock.ms
+    assert [c.prn for c in epoch.cells] == [4, 9, 16]
+    assert all(c.causes == CAUSE_FIRST for c in epoch.cells)
+    assert cell(epoch, prn=4).pseudorange == TRAVEL_MS * M_PER_MS
+
+
+@pytest.mark.parametrize("off", [0, 25, -25])
+def test_a_clock_set_without_a_majority_that_the_first_majority_stands_by(off):
+    rig = alone_first(off)
+    clock = rig.rx.clock
+    epoch = at_dump(rig, 14_001)
+    assert rig.events == [(EVT_TRACK_END, 3)] and rig.rx.clock == clock
+    assert cell(epoch, prn=4).pseudorange == (TRAVEL_MS + off) * M_PER_MS
+
+
+def test_two_channels_are_no_majority_to_hold_a_clock_to():
+    rig = alone_first(6_000)
+    clock = rig.rx.clock
+    at_dump(rig, 14_001, leave=(2,))
+    assert rig.events == [(EVT_TRACK_END, 3)] and rig.rx.clock == clock
+    at_dump(rig, 14_002)
+    assert rig.events == [(EVT_TRACK_END, 3), (EVT_CLOCK_RESET, -1)]
+
+
+def test_the_clock_is_held_to_a_majority_whichever_week_it_counts_in():
+    # the week ends between the clock's setting and the first majority: the clock
+    # counts on past the end, the channels name the new week's times
+    week = WEEK_MS - TAG_MS - 8_700  # the channels' times are this much later
+    tags = {slot: (at, dump, ms + week) for slot, (at, dump, ms) in LATER.items()}
+    rig = alone_first(week, tags)
+    clock = rig.rx.clock
+    assert clock.ms == WEEK_MS - 500 + TRAVEL_MS
+    epoch = at_dump(rig, 14_001)
+    assert rig.events == [(EVT_TRACK_END, 3)] and rig.rx.clock == clock
+    assert epoch.ms == 501 + TRAVEL_MS
+
+
+def test_a_clock_is_held_to_a_majority_once():
+    # a majority stood by the clock; when every channel is then tagged anew six
+    # seconds off, alike, the clock stays
+    again = {
+        slot: [(at, dump, ms), (15_000 - (slot > 0), dump, ms + 6_000)]
+        for slot, (at, dump, ms) in LATER.items()
+    }
+    rig = three(extra={3: ("L1CA", 27)})
+    for slot in (0, 1, 2):
+        navs = handmade.nav_steps(N, again[slot], BLOCKS, prn=rig.slots[slot][1])
+        rig.load(slot, handmade.results(N), navs, start=3_750 * slot)
+    navs = handmade.nav_steps(N, [(TAG_AT, TAG_DUMP, TAG_MS)], BLOCKS, prn=27)
+    rig.load(3, handmade.results(N, ended=13_500), navs)
+    at_dump(rig, 13_000)
+    clock = rig.rx.clock
+    at_dump(rig, 14_001)
+    rig.events.clear()
+    epoch = at_dump(rig, 15_001)
+    assert rig.events == [] and rig.rx.clock == clock
+    assert cell(epoch, prn=4).pseudorange == (TRAVEL_MS - 6_000) * M_PER_MS
+    # and a clock that a majority set is held to none
+    rig = three()
+    for slot in (0, 1, 2):
+        tags = [(TAG_AT, TAG_DUMP, TAG_MS), again[slot][1]]
+        navs = handmade.nav_steps(N, tags, BLOCKS, prn=rig.slots[slot][1])
+        rig.load(slot, handmade.results(N), navs, start=3_750 * slot)
+    at_dump(rig, 12_500)
+    clock = rig.rx.clock
+    epoch = at_dump(rig, 15_001)
+    assert rig.events == [(EVT_CLOCK_SET, -1)] and rig.rx.clock == clock
+    assert cell(epoch, prn=4).pseudorange == (TRAVEL_MS - 6_000) * M_PER_MS
 
 
 def test_a_reset_clock_is_a_slip_on_every_slot():
