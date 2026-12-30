@@ -2,10 +2,11 @@
 
 A frame is the byte 0xA5, a type byte, the payload's length in 16 bits, the payload and a
 CRC-32 (zlib's) over type, length and payload; everything little-endian, nothing padded.
-No text line begins with 0xA5, and a record or a line is sent whole, so a reader takes a
-capture apart by first bytes and CRCs (`split`): a whole frame anywhere is a frame; at the
-start of a line a 0xA5 that begins no whole frame is a damaged one, dropped with what
-follows it up to the next whole frame; every other byte is text.
+No text line begins with 0xA5, and a record or a line is sent whole while the program runs
+(a restart can cut either), so a reader takes a capture apart by first bytes and CRCs
+(`split`): a whole frame anywhere is a frame; at the start of a line a 0xA5 that begins no
+whole frame is a damaged one, dropped with what follows it up to the next whole frame;
+every other byte is text.
 
 The records (`pack` and `encode` make them from the model's values, `parse` and `read`
 give them back as numpy records, `epochs`, `blocks`, `fixes` and `events` as the model's

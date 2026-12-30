@@ -8,6 +8,7 @@ PYRX_CAPTURES set.
 """
 
 import json
+import sys
 
 import numpy as np
 from pyrx.acquisition import acquire_l1ca
@@ -16,7 +17,7 @@ from pyrx.samples import read_samples
 
 from fpgamodel.channel import Channel, code_step, nco_step, start_phase
 from fpgamodel.quantize import code_bits, pack_words, to_sign_mag
-from paths import BUILD, captures, write_all
+from paths import BUILD, captures, refuse, write_all
 
 RECORDING = "L1_20211226_082401_24MHz_I.bin"
 FS, F_IF = 24e6, 6.0e6
@@ -28,10 +29,13 @@ def c_array(name: str, words) -> str:
 
 
 def main() -> None:
+    if len(sys.argv) != 1:
+        refuse("usage: gen_data.py (the recording is PYRX_CAPTURES' own, the output build/)")
     x = read_samples(captures() / RECORDING, FS, iq=False, duration=3e-3).real
     results = [acquire_l1ca(x, FS, F_IF, prn) for prn in range(1, 33)]
     best = max(results, key=lambda a: a.cn0 if a.detected else -1.0)
-    assert best.detected
+    if not best.detected:
+        refuse(f"no satellite found in the first 3 ms of {RECORDING}")
     codes = to_sign_mag(x)
     chip_rate = 1.023e6 * (1 + best.doppler / 1575.42e6)
     chip_q, frac = start_phase(best.code_offset, chip_rate)

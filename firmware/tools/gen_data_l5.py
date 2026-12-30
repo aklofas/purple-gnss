@@ -12,8 +12,8 @@ for both channels); for E5A the two files are build/data_e5a.h and build/expecte
     gen_data_l5.py [L5|E5A] [PRN] [C/A PRN]      default L5 18 (E5A 8), C/A PRN 18
 """
 
+import argparse
 import json
-import sys
 
 import numpy as np
 from pyrx.acquisition import acquire_l1ca, acquire_signal
@@ -23,7 +23,7 @@ from pyrx.signalspec import E5A, L5
 
 from fpgamodel.channel import Channel, code_step, nco_step, start_phase
 from fpgamodel.quantize import code_bits, pack_words, to_iq_sign, to_sign_mag
-from paths import BUILD, captures, write_all
+from paths import BUILD, captures, refuse, write_all
 
 L1_RECORDING = "L1_20211226_082401_24MHz_I.bin"  # IF 6 MHz
 RECORDING = "L5_20211226_082401_24MHz_IQ.bin"  # zero IF
@@ -41,15 +41,23 @@ def row(d) -> list[int]:
 
 
 def main() -> None:
-    spec = {"L5": L5, "E5A": E5A}[sys.argv[1] if len(sys.argv) > 1 else "L5"]
-    prn = int(sys.argv[2]) if len(sys.argv) > 2 else {"L5": 18, "E5A": 8}[spec.name]
-    ca_prn = int(sys.argv[3]) if len(sys.argv) > 3 else 18
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("signal", nargs="?", default="L5", choices=("L5", "E5A"), help="the pilot's signal")
+    p.add_argument("prn", nargs="?", type=int, help="the pilot's satellite (default: 18 for L5, 8 for E5A)")
+    p.add_argument("ca_prn", nargs="?", type=int, default=18, help="the C/A channel's satellite")
+    args = p.parse_args()
+    spec = {"L5": L5, "E5A": E5A}[args.signal]
+    prn = args.prn if args.prn is not None else {"L5": 18, "E5A": 8}[spec.name]
+    ca_prn = args.ca_prn
+    if not (1 <= prn <= {"L5": 32, "E5A": 36}[spec.name] and 1 <= ca_prn <= 32):
+        p.error(f"{spec.name} PRN {prn} with C/A PRN {ca_prn}: no such satellite")
     recordings = captures()
 
     # input 1: the pilot channel
     x = read_samples(recordings / RECORDING, FS, iq=True, duration=20e-3)
     best = acquire_signal(x, FS, 0.0, spec, prn)
-    assert best.detected, f"{spec.name} PRN {prn} not found"
+    if not best.detected:
+        refuse(f"{spec.name} PRN {prn} not found in the first 20 ms of {RECORDING}")
     codes = to_iq_sign(x[:N_SAMPLES])
     chip_rate = spec.chip_rate * (1 + best.doppler / spec.carrier)
     chip_q, frac = start_phase(best.code_offset, chip_rate, spec.code_length)
@@ -66,7 +74,8 @@ def main() -> None:
     # input 0: the C/A channel
     x1 = read_samples(recordings / L1_RECORDING, FS, iq=False, duration=20e-3).real
     ca = acquire_l1ca(x1, FS, F_IF_L1, ca_prn)
-    assert ca.detected, f"C/A PRN {ca_prn} not found"
+    if not ca.detected:
+        refuse(f"C/A PRN {ca_prn} not found in the first 20 ms of {L1_RECORDING}")
     ca_codes = to_sign_mag(x1)[:N_SAMPLES]  # the recording's own 2-bit values
     ca_rate = 1.023e6 * (1 + ca.doppler / 1575.42e6)
     ca_chip_q, ca_frac = start_phase(ca.code_offset, ca_rate)

@@ -17,6 +17,8 @@ from conftest import FIRMWARE
 sys.path.insert(0, str(FIRMWARE / "tools"))
 
 import check_obs
+import gen_data
+import gen_data_l5
 import gen_excerpt
 import gen_session
 
@@ -377,6 +379,84 @@ def test_the_console_is_saved_as_its_bytes(tmp_path):
     )  # fmt: skip
     assert run.returncode == 0, run.stderr
     assert saved.read_bytes() == capture
+
+
+@pytest.mark.parametrize("args", [(), ("5",), ("5", "out", "more"), ("soon", "out"), ("0", "out"), ("inf", "out")])
+def test_the_console_reader_refuses_what_is_not_seconds_and_a_file(tmp_path, args):
+    (tmp_path / "serial.py").write_text("")  # refused before a port is opened
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(tmp_path), os.environ.get("PYTHONPATH", "")])}
+    run = subprocess.run([sys.executable, str(FIRMWARE / "tools" / "readcon.py"), *args],
+                         env=env, capture_output=True, text=True, check=False, cwd=tmp_path)  # fmt: skip
+    assert (run.returncode, run.stderr) == (2, "usage: readcon.py SECONDS FILE\n")
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name != "__pycache__") == ["serial.py"]
+
+
+def refused(capsys, call, *args) -> str:
+    """What a tool says when it ends with exit status 2."""
+    with pytest.raises(SystemExit) as e:
+        call(*args)
+    assert e.value.code == 2
+    said = capsys.readouterr()
+    assert said.out == "" and "Traceback" not in said.err
+    return said.err
+
+
+def test_a_tool_names_the_recordings_directory_it_was_not_given(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("PYRX_CAPTURES", str(tmp_path))
+    assert paths.captures() == tmp_path
+    for named in ("", str(tmp_path / "none")):
+        monkeypatch.setenv("PYRX_CAPTURES", named)
+        assert refused(capsys, paths.captures) == (
+            f"PYRX_CAPTURES names the recordings' directory, not '{named}': set it in the environment\n")  # fmt: skip
+    monkeypatch.delenv("PYRX_CAPTURES")
+    assert "not ''" in refused(capsys, paths.captures)
+    for main in (gen_data.main, gen_data_l5.main):
+        monkeypatch.setattr(sys, "argv", ["generator"])
+        assert "PYRX_CAPTURES" in refused(capsys, main)
+    for main, argv in ((gen_excerpt.main, ["100"]), (gen_session.main, [str(tmp_path / "a.session")])):
+        assert "PYRX_CAPTURES" in refused(capsys, main, argv)
+
+
+class NotFound:
+    detected, cn0 = False, 20.0
+
+
+def test_a_playback_generator_refuses_a_satellite_it_does_not_find(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("PYRX_CAPTURES", str(tmp_path))
+    quiet = np.zeros(72000, dtype=complex)
+    for module in (gen_data, gen_data_l5):
+        monkeypatch.setattr(module, "BUILD", tmp_path / "build")
+        monkeypatch.setattr(module, "read_samples", lambda *a, **k: quiet)
+    monkeypatch.setattr(gen_data, "acquire_l1ca", lambda *a: NotFound)
+    monkeypatch.setattr(sys, "argv", ["gen_data.py"])
+    assert refused(capsys, gen_data.main) == "no satellite found in the first 3 ms of L1_20211226_082401_24MHz_I.bin\n"
+    monkeypatch.setattr(gen_data_l5, "acquire_signal", lambda *a: NotFound)
+    monkeypatch.setattr(sys, "argv", ["gen_data_l5.py", "E5A", "11"])
+    assert refused(capsys, gen_data_l5.main) == "E5A PRN 11 not found in the first 20 ms of L5_20211226_082401_24MHz_IQ.bin\n"
+    assert not (tmp_path / "build").exists()
+
+
+@pytest.mark.parametrize(("main", "argv"), [
+    (gen_data.main, ["gen_data.py", "L1"]),
+    (gen_data_l5.main, ["gen_data_l5.py", "L2"]),
+    (gen_data_l5.main, ["gen_data_l5.py", "L5", "eighteen"]),
+    (gen_data_l5.main, ["gen_data_l5.py", "L5", "33"]),
+    (gen_data_l5.main, ["gen_data_l5.py", "E5A", "37"]),
+    (gen_data_l5.main, ["gen_data_l5.py", "E5A", "8", "0"]),
+    (gen_data_l5.main, ["gen_data_l5.py", "L5", "18", "18", "more"]),
+])  # fmt: skip
+def test_a_playback_generator_refuses_arguments_it_does_not_take(monkeypatch, capsys, main, argv):
+    monkeypatch.setattr(sys, "argv", argv)
+    assert refused(capsys, main).strip()
+
+
+def test_an_excerpt_generator_refuses_a_file_that_is_not_there(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("PYRX_CAPTURES", str(tmp_path))
+    for module in (gen_excerpt, gen_session):
+        monkeypatch.setattr(module, "BUILD", tmp_path / "build")
+    assert "No such file" in refused(capsys, gen_session.main, [str(tmp_path / "parked-100ms.session")])
+    assert "No such file" in refused(capsys, gen_excerpt.main, ["100"])
+    assert not (tmp_path / "build").exists()
 
 
 @pytest.mark.parametrize("name", ["PB_ADDR ", "LINK_STATUS2"])

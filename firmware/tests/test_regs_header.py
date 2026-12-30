@@ -3,7 +3,9 @@
 import re
 import subprocess
 import sys
+import types
 
+import pytest
 from conftest import FIRMWARE
 
 from fpgamodel import frame
@@ -28,6 +30,21 @@ def test_every_regmap_constant_is_in_the_header():
         name: value for name, value in vars(R).items() if name.isupper() and isinstance(value, int)
     }
     assert len(constants) > 100 and defined == constants
+
+
+def test_a_constant_that_is_no_word_of_32_bits_is_refused():
+    sys.path.insert(0, str(GENERATOR.parent))
+    import gen_regmap
+
+    assert gen_regmap.constants() == {name: v for name, v in vars(R).items() if name.isupper() and isinstance(v, int)}
+    assert gen_regmap.constants(types.SimpleNamespace(TOP=2**32 - 1, lower=-1, FLAG=True)) == {"TOP": 2**32 - 1}
+    for value in (-1, 2**32):
+        with pytest.raises(ValueError, match=f"OFF = {value}: not a word of 32 bits"):
+            gen_regmap.constants(types.SimpleNamespace(OFF=value))
+    # the two macros that do not have the name of the map's function
+    for function, macro in (("dump_ack", "DUMP_ACK_ADDR"), ("ch_ctrl", "CH_CTRL_WORD"), ("ch", "CH"), ("pb_addr", "PB_ADDR")):
+        assert callable(getattr(R, function)) and f"#define FPGA_{macro}(" in HEADER.read_text()
+    assert "FPGA_DUMP_ACK_ADDR (the map's dump_ack" in gen_regmap.__doc__ and "FPGA_CH_CTRL_WORD (ch_ctrl" in gen_regmap.__doc__
 
 
 def test_the_generator_imports_regmap_alone():

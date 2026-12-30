@@ -3,18 +3,25 @@
 import glob
 import os
 import re
+import sys
 from pathlib import Path
 
 # make passes its BUILD as FIRMWARE_BUILD; a tool run by hand uses firmware/build
 BUILD = Path(os.environ.get("FIRMWARE_BUILD") or Path(__file__).resolve().parents[1] / "build")
 
 
+def refuse(why: str):
+    """End a tool that cannot do what it was asked: one line that says why, exit status 2."""
+    print(why, file=sys.stderr)
+    raise SystemExit(2)
+
+
 def captures() -> Path:
-    """The recordings' directory, PYRX_CAPTURES of the environment; a line and exit status
-    2 when it names none."""
+    """The recordings' directory, PYRX_CAPTURES of the environment; refused when it names
+    none."""
     named = os.environ.get("PYRX_CAPTURES", "")
     if not named or not Path(named).is_dir():
-        raise SystemExit(f"PYRX_CAPTURES names the recordings' directory, not '{named}': set it in the environment")
+        refuse(f"PYRX_CAPTURES names the recordings' directory, not '{named}': set it in the environment")
     return Path(named)
 
 
