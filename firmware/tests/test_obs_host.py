@@ -67,7 +67,7 @@ SESSIONS = ("parked-1s", "drive-100ms") if os.environ.get("OBS_LIB") else record
 NAV_BYTES = 8200  # sizeof(struct nav)
 STORE_BYTES = 20808  # sizeof(struct eph_store)
 RX_BYTES = 88712  # sizeof(struct obs_rx) with its 32 slots
-RULES, LATCHES = 84, 17  # the model's cases on the observations and on the latches
+RULES, LATCHES = 85, 17  # the model's cases on the observations and on the latches
 FIX_BYTES = 4896  # sizeof(struct fix_state) with its 32 satellites
 FIXES = 39  # the model's cases on the fix that need no recording
 FROZEN = "loops/frozen"
@@ -1637,6 +1637,25 @@ def test_a_set_whose_turns_are_no_longer_kept_is_late(obs):
     core.rx.set(41, s, core.ch.latches(s))
     (found,) = core.rx.ready()
     assert found[0] == obslib.OBS_EPOCH and len(found[1].cells) == 4
+    assert not any(c.causes & rules.CAUSE_TURNS for c in found[1].cells)
+    # a count that is not believed at such a set, of a slot whose words are kept, is
+    # not forgotten: the E5a pilot's phase is 0.4 cycle on from that set
+    core = ByTheCore(obs, four_channels())
+    for i, s in enumerate(STROBES[:40]):
+        core.served(s)
+        core.rx.set(i, s, core.ch.latches(s))
+        core.rx.ready()
+    core.feed(1, 12_444)
+    for seq, s in ((40, 12_426 * P + 3_750 + 1_000), (41, 12_446 * P + 3_000)):
+        core.served(s, only=None if seq == 41 else {3})
+        latches = core.ch.latches(s, leave={0, 2} if seq == 40 else ())
+        moved = (latches[3].carr_phase + 2 * 2**32 // 5) % 2**32
+        core.rx.set(seq, s, latches | {3: replace(latches[3], carr_phase=moved)})
+        if seq == 40:
+            assert core.rx.ready() == [(obslib.OBS_EVENT, (rules.EVT_SET_LATE, -1))]
+    (found,) = core.rx.ready()
+    turns = {(c.signal, c.prn): c.causes & rules.CAUSE_TURNS for c in found[1].cells}
+    assert turns.pop(("E5A", 13)) == rules.CAUSE_TURNS and not any(turns.values()) and len(turns) == 3
 
 
 def test_the_queue_s_counters_across_their_ends_and_half_their_range_on(obs):

@@ -655,6 +655,9 @@ static int strobe(struct obs_rx *rx, int64_t seq, int64_t sample, uint32_t mask,
     for (i = 0; i < rx->n_ended; i++)
         tell(rx, EVT_TRACK_END, rx->ended[i]);
     rx->n_ended = 0;
+    for (i = 0; i < OBS_SLOTS; i++) /* the count has moved on, whatever becomes of the set */
+        if (mask >> i & 1u && fabs(sampled[i].residual) > OBS_TURN_LIMIT)
+            rx->slot[i].turns = true;
     if (rx->any_set) {
         if (seq <= rx->last_seq || sample <= rx->last_sample) {
             tell(rx, EVT_SEQ_REPEAT, NO_SLOT);
@@ -668,9 +671,6 @@ static int strobe(struct obs_rx *rx, int64_t seq, int64_t sample, uint32_t mask,
     rx->any_set = true;
     rx->last_seq = seq;
     rx->last_sample = sample;
-    for (i = 0; i < OBS_SLOTS; i++) /* the count has moved on, whatever becomes of the set */
-        if (mask >> i & 1u && fabs(sampled[i].residual) > OBS_TURN_LIMIT)
-            rx->slot[i].turns = true;
     for (i = 0; i < OBS_SLOTS; i++) {
         const struct obs_slot *x = &rx->slot[i];
 
