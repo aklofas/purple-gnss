@@ -531,7 +531,7 @@ class Receiver:
             return None, events
         week, others = self._week(rx_ms)
         cells = []
-        for slot, s in states.items():
+        for slot, s in sorted(states.items()):
             x = self.slots[slot]
             if x.signal == "L1CA":
                 if slot not in kept or others is None or ("G", x.prn) in others:

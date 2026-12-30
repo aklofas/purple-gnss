@@ -108,6 +108,9 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("no whole record")
         if obslog.header(records) is None:
             raise ValueError("a log with no header")
+        logs = sum(kind == obslog.REC_HEADER for kind, _ in records)
+        if logs > 1:  # their epochs would follow each other in one file
+            raise ValueError(f"{logs} logs in one file, a header at the head of each")
         epochs = obslog.epochs(records)
         written = observations(epochs)
     except (ValueError, OSError) as e:
