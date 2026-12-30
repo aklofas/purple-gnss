@@ -424,7 +424,8 @@ static int agreeing(struct obs_rx *rx, uint32_t present, const struct obs_state 
     int64_t named[OBS_SLOTS], whole[OBS_SLOTS];
     double times[OBS_SLOTS];
     bool keep[OBS_SLOTS];
-    unsigned n = 0, i, k;
+    unsigned n = 0, first = 0, i, k;
+    int64_t widest = -1;
     int latest = -1;
 
     for (i = 0; i < OBS_SLOTS; i++) {
@@ -443,9 +444,23 @@ static int agreeing(struct obs_rx *rx, uint32_t present, const struct obs_state 
     }
     if (n == 0)
         return -1;
+    /* Each slot's time in ms after the one that follows the widest gap between the times
+       around the week, whichever week each is counted in: times that agree are then
+       never on both sides of the place where the count starts over. */
     for (i = 0; i < n; i++) {
-        /* each slot's time in ms about the first one's, whichever week each is counted in */
-        whole[i] = floor_mod(named[i] - named[0] + OBS_WEEK_MS / 2, OBS_WEEK_MS) - OBS_WEEK_MS / 2;
+        int64_t gap = OBS_WEEK_MS;
+
+        for (k = 0; k < n; k++) {
+            if (named[k] != named[i] && floor_mod(named[i] - named[k], OBS_WEEK_MS) < gap)
+                gap = floor_mod(named[i] - named[k], OBS_WEEK_MS);
+        }
+        if (gap > widest) {
+            widest = gap;
+            first = i;
+        }
+    }
+    for (i = 0; i < n; i++) {
+        whole[i] = floor_mod(named[i] - named[first], OBS_WEEK_MS);
         times[i] = (double)whole[i] + (double)sampled[order[i]].code / (double)U_L1;
     }
     if (!agreement(times, n, OBS_AGREE_MS, keep))

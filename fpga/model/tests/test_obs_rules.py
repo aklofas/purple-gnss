@@ -479,6 +479,16 @@ def test_a_fourth_channel_half_a_week_off():
     assert rig.events == [(EVT_TAG_DROPPED, 3), (EVT_CLOCK_SET, -1)]
 
 
+def test_the_first_channel_half_a_week_off():
+    # the same with the lowest slot the one that is off: the three that agree, of which
+    # two name the millisecond before the third's, are found all the same
+    rig = three({0: (TAG_AT, TAG_DUMP, TAG_MS + WEEK_MS // 2)}, extra={3: ("L1CA", 27)})
+    rig.load(3, *l1(27))
+    assert [c.prn for c in at_dump(rig, 12_500).cells] == [9, 16, 27]
+    assert rig.events == [(EVT_TAG_DROPPED, 0), (EVT_CLOCK_SET, -1)]
+    assert rig.rx.clock.ms == TAG_MS + 7_700 + TRAVEL_MS
+
+
 def test_two_tagged_channels_that_disagree_give_nothing():
     rig = Rig({0: ("L1CA", 4), 1: ("L1CA", 9)})
     rig.load(0, *l1())
