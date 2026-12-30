@@ -17,6 +17,7 @@ whole record, a log without a header or of another format, and a log that names 
 """
 
 import argparse
+import itertools
 import sys
 
 import numpy as np
@@ -112,6 +113,8 @@ def main(argv: list[str] | None = None) -> int:
         if logs > 1:  # their epochs would follow each other in one file
             raise ValueError(f"{logs} logs in one file, a header at the head of each")
         epochs = obslog.epochs(records)
+        if any(b.sample <= a.sample for a, b in itertools.pairwise(epochs)):
+            raise ValueError("an epoch that is not after the one before it: more than one log")
         written = observations(epochs)
     except (ValueError, OSError) as e:
         print(f"{args.log}: {e}", file=sys.stderr)
