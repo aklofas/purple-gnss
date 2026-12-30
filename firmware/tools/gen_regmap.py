@@ -1,8 +1,10 @@
 """gen_regmap.py [FILE]: write the firmware's register header from the model's map.
 
-Every upper-case integer of fpgamodel.regmap becomes FPGA_<NAME> with its value, and the
-map's address functions become macros of the same names. The header is committed (default
-FILE: firmware/link/fpga_regs.h); a test regenerates it and compares.
+Every upper-case integer of fpgamodel.regmap becomes FPGA_<NAME> with its value, a word of
+32 bits, and the map's functions become macros: of the same names in upper case, but for
+FPGA_DUMP_ACK_ADDR (the map's dump_ack; FPGA_DUMP_ACK is the address of slot 0's word) and
+FPGA_CH_CTRL_WORD (ch_ctrl; FPGA_CH_CTRL is the register's offset). The header is committed
+(default FILE: firmware/link/fpga_regs.h); a test regenerates it and compares.
 """
 
 import sys
@@ -34,13 +36,18 @@ MACROS = [
 ]
 
 
-def constants() -> dict[str, int]:
-    """The map's upper-case integers, in the order the map defines them."""
-    return {
+def constants(regmap=R) -> dict[str, int]:
+    """The map's upper-case integers, in the order the map defines them. ValueError for one
+    that is no word of 32 bits: the header writes each as eight digits and a `u`."""
+    found = {
         name: value
-        for name, value in vars(R).items()
+        for name, value in vars(regmap).items()
         if name.isupper() and isinstance(value, int) and not isinstance(value, bool)
     }
+    for name, value in found.items():
+        if not 0 <= value < 2**32:
+            raise ValueError(f"{name} = {value}: not a word of 32 bits")
+    return found
 
 
 def header() -> str:

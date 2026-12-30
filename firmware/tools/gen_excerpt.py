@@ -97,7 +97,7 @@ def main(argv: list[str] | None = None) -> None:
         if args.dumps < 1:
             raise ValueError("an excerpt has at least one dump")
         text = header(args.dumps, [stream.read(of_record(record / f"{name}.stream")) for name in STREAMS])
-    except ValueError as e:
+    except (ValueError, OSError) as e:
         p.error(str(e))
     paths.write_all({BUILD / "excerpt.h": text})
     print(f"{BUILD / 'excerpt.h'}: {len(STREAMS)} excerpts of {args.dumps} dumps")

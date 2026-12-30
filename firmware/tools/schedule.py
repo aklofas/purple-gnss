@@ -1,11 +1,12 @@
 """The service program's slots and the step pair it commits after every dump.
 
 The pair is a function of the slot and the dump's count alone, in 32-bit arithmetic, the
-same here and in the program (targets/nucleo-h723zg/service.c): the checker replays a run
+same here and in the program (targets/nucleo-h723zg/service.h): the checker replays a run
 through the model from it, and a lost dump does not shift the schedule. The carrier step
-travels 2^17 either way around the slot's own, a turn of the carrier in a code period of
-32,768 samples, so a pair that lands a period late shows in every later dump; the code step
-travels at most 7.6 parts per million and never leaves its low word.
+travels from 2^17 under the slot's own to 2^17 - 64 over it, a turn of the carrier in a
+code period of 32,768 samples, so a pair that lands a period late shows in every later
+dump; the code step travels from 7.63 parts per million under the slot's own to 7.57 over
+it and never leaves its low word.
 """
 
 from dataclasses import dataclass

@@ -309,7 +309,7 @@ def generate(path: Path, hz: int, dumps: int | None = None, tracks=TRACKS) -> di
     log by its digest, and build/session keeps the arguments of this run: make's stamp of
     the rate it asked for, so that make makes again what was made for another rate or cut
     at `dumps`. ValueError for a file that is not of record and for what an excerpt cannot
-    hold."""
+    hold, OSError for one that cannot be read."""
     record = paths.captures() / "loops" / "record"
     header, sets = session.read(of_record(path, "sessions_of_record.sha256"))
     header, sets = excerpt(header, sets, hz, dumps, tracks)
@@ -341,7 +341,7 @@ def main(argv: list[str] | None = None) -> None:
     args = p.parse_args(argv)
     try:
         made = generate(args.session, args.hz, args.dumps)
-    except ValueError as e:
+    except (ValueError, OSError) as e:
         p.error(str(e))
     parts = ", ".join(f"{name} {made[name]} bytes" for name in ("l1", "words", "marks", "sets"))
     print(f"{BUILD / 'session.h'}: {made['n_sets']} latch sets of {made['slots']} slots; {parts}")

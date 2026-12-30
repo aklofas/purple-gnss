@@ -8,11 +8,23 @@ from pathlib import Path
 
 import serial
 
-from paths import console_baud, console_port
+from paths import console_baud, console_port, refuse
 
-with serial.Serial(console_port(), console_baud(), timeout=0.2) as s:
-    s.reset_input_buffer()
-    buf, end = b"", time.time() + float(sys.argv[1])
-    while time.time() < end:
-        buf += s.read(4096)
-Path(sys.argv[2]).write_bytes(buf)
+
+def main() -> None:
+    try:
+        seconds, out = float(sys.argv[1]), Path(sys.argv[2])
+        if len(sys.argv) != 3 or not 0 < seconds < float("inf"):
+            raise ValueError
+    except (IndexError, ValueError):
+        refuse("usage: readcon.py SECONDS FILE")
+    with serial.Serial(console_port(), console_baud(), timeout=0.2) as s:
+        s.reset_input_buffer()
+        buf, end = b"", time.time() + seconds
+        while time.time() < end:
+            buf += s.read(4096)
+    out.write_bytes(buf)
+
+
+if __name__ == "__main__":
+    main()
