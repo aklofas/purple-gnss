@@ -290,7 +290,8 @@ capture to the model's log, around again each time the excerpt starts over, by t
 of the emulator's test: equal in every integer, flag and cause and in every pseudorange
 and phase bit, the Doppler and the C/N0 within a millionth, a fix within a millimeter
 (3 mm for a clock, 1 mm/s for the velocity and the drift). Records may be missing only
-when the program's own count says it dropped some.
+when the program's own count says it dropped some, and among the records it had queued
+at that count no more of them than it says.
 
 | Verdict              | Exit | Meaning |
 | -------------------- | ---- | ------- |

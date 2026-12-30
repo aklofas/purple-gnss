@@ -1744,6 +1744,18 @@ def test_records_the_program_dropped_are_allowed_and_counted():
     assert (status, lines[-1]) == (0, "EQUAL"), lines
     assert lines[0] == "15 records of the run are the log's, which has 9; the log began 2 times"
     assert lines[1] == "the program queued 15 records and dropped 3; the capture is without 3 of the log's between its own"
+    # from a program that says it dropped fewer, the records differ
+    status, lines = check_obs.judge(obs_console(got, dropped=2), b"".join(log))
+    assert status == 1 and lines[-1] == (
+        "DIFFERS (the capture is without 3 of the log's records between those the program had "
+        "counted, and it counted 2 dropped)"
+    )
+    # unless the last of them went missing after the program's last count: the gaps are
+    # before the capture's records 5 and 7
+    status, lines = check_obs.judge(obs_console(got, dropped=2, records=7), b"".join(log))
+    assert (status, lines[-1]) == (0, "EQUAL"), lines
+    assert check_obs.judge(obs_console(got, dropped=2, records=8), b"".join(log))[0] == 1
+    assert check_obs.judge(obs_console(got, dropped=1, records=7), b"".join(log))[0] == 1
     # the same console from a program that says it dropped none: the record after the gap
     status, lines = check_obs.judge(obs_console(got), b"".join(log))
     assert status == 1 and lines[-1] == "DIFFERS (record 5 of the run, an epoch at byte " + lines[-1].split("byte ")[1]

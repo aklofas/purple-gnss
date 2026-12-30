@@ -140,7 +140,7 @@ def judge(capture: bytes, log: bytes) -> tuple[int, list[str]]:
         return 2, ["NOTHING TO COMPARE (the run has no record)"]
     lines, n = [], len(reference)
     worst = dict.fromkeys(("doppler", "cn0", "position", "clock", "velocity", "drift"), 0.0)
-    at = equal = missing = 0  # `at` counts the log's records through its repeats
+    at = equal = missing = counted = 0  # `at` counts the log's records through its repeats
     verdict = None
     for i, (offset, kind, payload) in enumerate(frames):
         for skipped in range(n if told["dropped"] else 1):
@@ -154,6 +154,8 @@ def judge(capture: bytes, log: bytes) -> tuple[int, list[str]]:
             break
         at += skipped + 1
         missing += skipped
+        if i < told["records"]:  # queued before the program's last count of the dropped
+            counted += skipped
         equal += 1
         for name, value in d.items():
             worst[name] = max(worst[name], value)
@@ -170,6 +172,9 @@ def judge(capture: bytes, log: bytes) -> tuple[int, list[str]]:
                      "its records are then another log's")  # fmt: skip
     if verdict is None and damaged:
         verdict = f"DIFFERS ({len(damaged)} records damaged on the way, the first at byte {damaged[0][0]})"
+    if verdict is None and counted > told["dropped"]:
+        verdict = (f"DIFFERS (the capture is without {counted} of the log's records between those the "
+                   f"program had counted, and it counted {told['dropped']} dropped)")  # fmt: skip
     if verdict is None and len(frames) < told["records"]:
         verdict = f"DIFFERS (the program queued {told['records']} records and the capture holds {len(frames)})"
     return (0, [*lines, "EQUAL"]) if verdict is None else (1, [*lines, verdict])
