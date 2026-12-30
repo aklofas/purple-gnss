@@ -9,7 +9,7 @@ extend-select = ["I", "FURB", "PLW"]
 # and the tools import by name
 known-first-party = [
     "fpgamodel", "tb",
-    "check", "check_l5", "check_obs", "check_service", "console", "corelib",
+    "check", "check_l5", "check_obs", "check_service", "console", "corelib", "environment",
     "gen_data", "gen_data_l5", "gen_excerpt", "gen_loop_codes", "gen_obs_consts", "gen_regmap",
     "gen_service", "gen_session", "hostcc", "linklib", "log2rinex", "obslib", "paths", "readcon",
     "schedule", "servicelib",
