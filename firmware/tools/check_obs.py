@@ -32,12 +32,15 @@ Prints what was compared and one last line: EQUAL with the number of records and
 often the log began, DIFFERS with the first record that is not the log's or the count
 that falls short, or NOTHING TO COMPARE. When the chain was told of lost dumps or late
 commits the last line says so: its records are then another log's, whatever the
-comparison gave. Exit status 0, 1, 2.
+comparison gave. Exit status 0, 1, 2; what keeps the checker from comparing, a file it
+cannot read among them, is NOTHING TO COMPARE with the error, the traceback on the error
+output.
 """
 
 import argparse
 import itertools
 import sys
+import traceback
 from pathlib import Path
 
 import numpy as np
@@ -139,11 +142,14 @@ def judge(capture: bytes, log: bytes) -> tuple[int, list[str]]:
         run = check_service.find_run(capture)
     except check_service.NoVerdict as e:
         return 2, [f"NOTHING TO COMPARE ({e})"]
-    frames, _, damaged = obslog.split(run.capture)
+    frames, text, damaged = obslog.split(run.capture)
+    broken = (f"DIFFERS ({len(damaged)} records damaged on the way, the first at byte {run.start + damaged[0][0]})"
+              if damaged else None)  # fmt: skip
     try:
-        by_second = counts(check_service.lines_of(run.capture))
+        by_second = counts(check_service.text_lines(text.decode(errors="replace")))
     except check_service.NoVerdict as e:
-        return 2, [f"NOTHING TO COMPARE ({e})"]
+        # with a damaged record the lines up to the next whole one are gone as well
+        return (1, [*run.others, broken]) if damaged else (2, [f"NOTHING TO COMPARE ({e})"])
     told = by_second[-1]
     if not frames:
         return 2, ["NOTHING TO COMPARE (the run has no record)"]
@@ -158,7 +164,7 @@ def judge(capture: bytes, log: bytes) -> tuple[int, list[str]]:
             if d is not None:
                 break
         else:
-            verdict = (f"DIFFERS (record {i} of the run, {KINDS[kind]} at byte {offset}, is not record "
+            verdict = (f"DIFFERS (record {i} of the run, {KINDS[kind]} at byte {run.start + offset}, is not record "
                        f"{at % n} of the log, {KINDS[reference[at % n][0]]})")  # fmt: skip
             break
         at += skipped + 1
@@ -183,7 +189,7 @@ def judge(capture: bytes, log: bytes) -> tuple[int, list[str]]:
         caveat = (f"; the chain was told of {told['lost']} lost dumps and {told['late']} late commits: "
                   "its records are then another log's")  # fmt: skip
     if verdict is None and damaged:
-        verdict = f"DIFFERS ({len(damaged)} records damaged on the way, the first at byte {damaged[0][0]})"
+        verdict = broken
     if verdict is None and counted > told["dropped"]:
         verdict = (f"DIFFERS (the capture is without {counted} of the log's records between those the "
                    f"program had counted, and it counted {told['dropped']} dropped)")  # fmt: skip
@@ -212,7 +218,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("console", type=Path, metavar="CONSOLE", help="the saved console of one run")
     p.add_argument("--log", type=Path, required=True, help="the model's log of the excerpt")
     args = p.parse_args(argv)
-    status, lines = judge(args.console.read_bytes(), args.log.read_bytes())
+    try:
+        status, lines = judge(args.console.read_bytes(), args.log.read_bytes())
+    except Exception as e:  # noqa: BLE001  a checker that fell over has compared nothing
+        traceback.print_exc()
+        status, lines = 2, [f"NOTHING TO COMPARE (the checker could not judge: {type(e).__name__}: {e})"]
     print("\n".join(lines))
     return status
 

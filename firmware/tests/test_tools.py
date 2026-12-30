@@ -354,6 +354,27 @@ def test_an_identity_console_with_records_between_its_lines_passes():
     assert not console.judge(capture.decode(errors="replace"), 3.0)
 
 
+def test_an_identity_reading_with_a_damaged_record_fails(capsys):
+    lines = id_console(passes=6)
+    third = [i for i, line in enumerate(lines) if line.startswith("pass ")][2]
+    # a failed read in a later pass, and one stray sync byte at a line's start before it:
+    # the split drops everything from there on, and the passes left are clean
+    broken = [*lines[: third + 3], "READ_FAILED 0x0000100F 0x00000003", *lines[third + 3 :]]
+    head = "".join(line + "\r\n" for line in broken[:third]).encode()
+    capture = head + b"\xa5" + "".join(line + "\r\n" for line in broken[third:]).encode()
+    text, dropped = console.split(capture)
+    assert dropped == [(len(head), "cut short")] and text == head.decode()
+    assert console.judge(text, 3.0)
+    capsys.readouterr()
+    assert not console.judge(text, 3.0, 0, dropped)
+    assert capsys.readouterr().out.splitlines()[-2:] == [
+        f"1 damaged records in the reading, the first at byte {len(head)}: lines may be missing", "FAIL"]  # fmt: skip
+    # nothing dropped: the reading is judged as its text is
+    whole = spliced(id_console())
+    assert console.split(whole) == (console.text_of(whole), [])
+    assert console.judge(*console.split(whole)[:1], 3.0, 0, console.split(whole)[1])
+
+
 def test_the_console_is_saved_as_its_bytes(tmp_path):
     # the saved capture keeps the records whole for the log's readers: nothing is decoded
     capture = spliced(id_console()) + b"\xff\xfe tail"
@@ -1135,6 +1156,77 @@ def test_with_the_set_read_every_second_has_a_whole_set():
     assert judge_service(torn["a line twice"], set_read=1).reasons == [f"a line that came twice: {sets[4]}"]
 
 
+def test_a_damaged_record_in_the_run_is_no_verdict():
+    from fpgamodel import obslog
+
+    whole = obslog.frame(obslog.REC_EVENT, bytes([3, 255]))
+    bad = bytes([*whole[:5], whole[5] ^ 1, *whole[6:]])  # one wrong bit in the payload
+    good = service_console(seconds=3, set_read=1)
+    second = [i for i, x in enumerate(good) if x.startswith("M " + word(2))]
+
+    def judged(damaged_before: int, whole_after: int, lines=good, tail=b""):
+        """The verdict on the lines with the damaged record before one and a whole record
+        after another, and the capture."""
+        capture = capture_of([])
+        for i, line in enumerate(lines):
+            capture += bad * (i == damaged_before) + line.encode() + b"\r\n" + whole * (i == whole_after)
+        return check_service.judge(capture + tail, SPERIOD, SSLOTS, service_row(set_read=1), jobs=1), capture
+
+    assert judged(-1, second[-1])[0].line() == "HOLDS"
+    # the damaged record takes the second's latch lines with it, up to the next whole record:
+    # what is left is a run with eight latch lines, each the model's
+    v, capture = judged(second[0], second[-1])
+    assert sum(x.startswith("M ") for x in console.text_of(capture).splitlines()) == 8
+    why = f"1 damaged records in the run, the first at byte {capture.index(bad)} of the log: lines may be missing"
+    assert (v.status, v.reasons) == (2, [why]) and v.line() == "NO VERDICT " + why
+    # a wrong latch among the lines that went is not seen: no verdict is the most that can be said
+    sample = 3000 + 2 * PER_SEC * SPERIOD - 4321
+    wrong = replaced(good, m_line(2, 2, 0, sample), m_line(2, 2, 0, sample, latch=(1, 2, 3, 4)))
+    assert judged(-1, second[-1], wrong)[0].unmarked_mismatch
+    assert judged(second[0], second[-1], wrong)[0].reasons == [why]
+    # without a whole record after it the damaged one takes the rest of the run
+    assert judged(second[0], -1)[0].reasons == [why]
+    # damage after the run's END line, or before the restart, is not the run's
+    assert judged(-1, -1, tail=bad + b"garbage\r\n")[0].line() == "HOLDS"
+    v = check_service.judge(bad + b"lines\r\n" + judged(-1, -1)[1], SPERIOD, SSLOTS, service_row(set_read=1), jobs=1)
+    assert v.line() == "HOLDS"
+
+
+def test_counts_and_latches_past_the_run_s_seconds_are_refused_before_the_replay(monkeypatch):
+    good = service_console(seconds=3, set_read=1)
+    sample = 3000 + 3 * PER_SEC * SPERIOD - 4321
+    latch = check_service.model_latches(SSLOTS[1], STARTS[1], [sample])[0]
+    assert judge_service(good, set_read=1).holds
+    # at the bound: the run's counts and latches are 60,000 samples and less
+    monkeypatch.setattr(check_service, "RATE_CEILING", 15_000)
+    assert judge_service(good, set_read=1).holds
+    monkeypatch.setattr(check_service, "RATE_CEILING", 14_000)
+    assert judge_service(good, set_read=1).reasons == ["slot 0: a count or a latch past what 3 seconds can hold"]
+    monkeypatch.undo()
+
+    def no_replay(*_):
+        raise AssertionError("the model was replayed")
+
+    monkeypatch.setattr(check_service, "replay", no_replay)
+    cases = {
+        # one wrong digit in the last second's count of a slot: no later line contradicts it
+        "a count": replaced(good, s_line(3, 1), s_line(3, 1, count=30 | 1 << 31, crc=5)),
+        # one wrong bit in the high word of a latch's sample
+        "a latch": replaced(good, m_line(3, 3, 1, sample, latch), m_line(3, 3, 1, sample | 1 << 44, latch)),
+        # a mark's count in a run whose S lines show no mark
+        "a mark": [*good[:-1], " ".join(["K", word(1), word(1 << 30), word(5)]), good[-1]],
+    }
+    for name, lines in cases.items():
+        v = judge_service(lines, set_read=1)
+        assert v.no_verdict and v.reasons == ["slot 1: a count or a latch past what 3 seconds can hold"], name
+    # two lines that agree on a number of seconds the run does not have, and a run of none
+    far = [x.replace(f"seconds {word(3)}", f"seconds {word(1000)}") for x in good[:-1]] + [f"END {word(1000)}"]
+    v = judge_service(far, set_read=1, seconds=None)
+    assert v.no_verdict and v.reasons == ["the run names 1000 seconds and has the lines of 3"]
+    v = judge_service(service_console(seconds=0), seconds=None)
+    assert v.no_verdict and v.reasons[0].startswith("a run of no second or of no slot: SERVICE ")
+
+
 def test_the_options_line_must_be_the_row_asked_for():
     good = service_console()
     assert check_service.options_line(SROW) == (
@@ -1157,6 +1249,38 @@ def test_the_options_line_must_be_the_row_asked_for():
     assert judge_service(lines).no_verdict
     lines = replaced(good, good[2], good[2].replace(word(64), word(65)))
     assert judge_service(lines).no_verdict
+
+
+def test_the_model_s_digest_follows_its_sources(tmp_path, monkeypatch):
+    import fpgamodel
+
+    digest = check_service.model_digest.__wrapped__
+    assert digest() == check_service.model_digest()
+    copied = shutil.copytree(os.path.dirname(fpgamodel.__file__), tmp_path / "fpgamodel")
+    monkeypatch.setattr(fpgamodel, "__file__", str(copied / "__init__.py"))
+    assert digest() == check_service.model_digest()
+    with (copied / "channel.py").open("a") as f:
+        f.write("# another model\n")
+    assert digest() != check_service.model_digest()
+
+
+def test_a_cached_stream_is_kept_under_the_model_s_digest(tmp_path, monkeypatch):
+    s = SSLOTS[3]
+    assert check_service.model_stream(s, 25, cache=tmp_path) == STREAMS[3][:25]
+    (kept,) = tmp_path.iterdir()
+    # a kept stream of other numbers under this model's name is taken for the model's ...
+    np.save(kept, np.arange(25, dtype=np.uint32))
+    assert check_service.model_stream(s, 25, cache=tmp_path) == list(range(25))
+    # ... and never under another model's: the stream is replayed and kept beside it
+    monkeypatch.setattr(check_service, "model_digest", lambda: "another model")
+    assert check_service.model_stream(s, 25, cache=tmp_path) == STREAMS[3][:25]
+    (new,) = set(tmp_path.iterdir()) - {kept}
+    assert list(np.load(new)) == STREAMS[3][:25]
+    # a kept file that does not load, or holds something else, is made again
+    for content in (b"", b"no array", None):
+        new.write_bytes(content) if content is not None else np.save(new, np.zeros((25, 2)))
+        assert check_service.model_stream(s, 25, cache=tmp_path) == STREAMS[3][:25]
+        assert list(np.load(new)) == STREAMS[3][:25]
 
 
 def test_a_cached_stream_is_the_model_s(tmp_path):
@@ -1210,6 +1334,40 @@ def test_the_service_checker_s_exit_status(tmp_path, monkeypatch, capsys):
     log.write_bytes(marked_too)
     assert check_service.main(args) == 1
     capsys.readouterr()
+
+
+def test_a_checker_that_cannot_judge_says_so_with_status_2(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(gen_service, "BUILD", tmp_path)
+    gen_service.main([str(SPERIOD), "--short", "2", "--long", "2", "--short-len", "64", "--long-len", "128"])
+    capsys.readouterr()
+    log, slots = tmp_path / "row.console", tmp_path / "service_slots.json"
+    args = [str(log), "--slots", str(slots), "--cache", str(tmp_path / "cache"), "--options", *map(str, SROW)]
+    log.write_bytes(capture_of(service_console()))
+    assert check_service.main(args) == 0
+    capsys.readouterr()
+    # a file that is not there, a slots file that is not the generator's: status 2 under
+    # the checker's own last line, where a traceback alone ends with the status of DOES NOT HOLD
+    for change, error in (
+        (log.unlink, "FileNotFoundError"),
+        (lambda: (log.write_bytes(capture_of(service_console())), slots.write_text("{}")), "KeyError"),
+        (slots.unlink, "FileNotFoundError"),
+    ):
+        change()
+        assert check_service.main(args) == 2
+        out, err = capsys.readouterr()
+        assert out.splitlines()[-1].startswith(f"NO VERDICT the checker could not judge: {error}: "), out
+        assert err.startswith("Traceback (most recent call last):")
+    # the records' checker the same, under its own
+    olog = tmp_path / "session.olog"
+    olog.write_bytes(b"".join(_made_log()))
+    log.write_bytes(obs_console(_made_log()))
+    assert check_obs.main([str(log), "--log", str(olog)]) == 0
+    capsys.readouterr()
+    olog.unlink()
+    assert check_obs.main([str(log), "--log", str(olog)]) == 2
+    out, err = capsys.readouterr()
+    assert out.splitlines()[-1].startswith("NOTHING TO COMPARE (the checker could not judge: FileNotFoundError: ")
+    assert err.startswith("Traceback (most recent call last):")
 
 
 ROW_SCRIPTS = ("bench.sh", "bench_l5.sh", "service_row.sh", "matrix.sh", "load.sh")
@@ -2248,6 +2406,15 @@ def test_a_record_damaged_or_lost_on_the_way_differs():
     # every record the console holds is the log's, and the program queued one more
     status, lines = check_obs.judge(obs_console(log[:8], records=9), b"".join(log))
     assert (status, lines[-1]) == (1, "DIFFERS (the program queued 9 records and the capture holds 8)")
+    # a damaged record takes the lines up to the next whole record with it, here the chain's
+    # line of the first second: the verdict names the damage and where it is in the capture
+    at = capture.index(log[3])
+    damaged = capture[: at + 5] + bytes([capture[at + 5] ^ 0x10]) + capture[at + 6 :]
+    assert b"O " + word(1).encode() not in console.text_of(damaged).encode()
+    status, lines = check_obs.judge(damaged, b"".join(log))
+    assert (status, lines) == (1, [f"DIFFERS (1 records damaged on the way, the first at byte {at})"])
+    assert check_service.judge(damaged, SPERIOD, SSLOTS, service_row(seconds=2, **LOOPS), jobs=1).reasons == [
+        f"1 damaged records in the run, the first at byte {at} of the log: lines may be missing"]  # fmt: skip
     # what the chain was told is said in the verdict's line, the one a row prints
     told = "; the chain was told of 2 lost dumps and 1 late commits: its records are then another log's"
     status, lines = check_obs.judge(obs_console(log, lost=2, late=1), b"".join(log))

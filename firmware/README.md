@@ -209,6 +209,8 @@ and nothing is padded. No text line begins with `0xA5`, and a line or a record i
 whole, so a reader takes a capture apart by first bytes and CRCs and goes around damage:
 a whole frame anywhere is a frame, and at the start of a line a `0xA5` that begins no
 whole frame is a damaged one, dropped with what follows it up to the next whole frame.
+The lines between the two go with it, so the tools that judge a capture's text give no
+verdict on a run with a dropped frame in it (`console.py` fails such a reading).
 `fpgamodel.obslog` reads and writes the format.
 
 | Type | Record | Payload, bytes | Fields |
@@ -300,7 +302,7 @@ at that count no more of them than it says.
 | -------------------- | ---- | ------- |
 | `EQUAL`              | 0    | every record of the run is the log's, in the log's order, and the run went as far as the program's counts say; the line gives the number of records and how often the log began |
 | `DIFFERS`            | 1    | a record is not the log's (the first one is named), a frame arrived damaged, records are missing that the program does not count as dropped, or the run fell short of the program's own counts |
-| `NOTHING TO COMPARE` | 2    | no whole run in the capture, no record, no epoch among the records, or a line with the program's counts that is torn, missing or twice in a second |
+| `NOTHING TO COMPARE` | 2    | no whole run in the capture, no record, no epoch among the records, a line with the program's counts that is torn, missing or twice in a second, or a checker that could not compare (the error is named) |
 
 Records that are the log's as far as they go are not enough for `EQUAL`: a chain that
 stops forming epochs leaves such a record. So the run is held to the `O` line of each
@@ -505,7 +507,7 @@ the verdict, and exits 0, 1 or 2:
 | `HOLDS`             | 0    | every slot's dumps are the model's in every second and nothing went wrong: every commit shown in time, no dump lost, no second without a dump of a slot, the link's counters and the failed reads at zero, no failed request, and with `SET_READ=1` a measurement set in every second, each latch the model's |
 | `DOES NOT HOLD`     | 1    | something of that went wrong, and the reasons follow; a slot that was marked is compared through its mark and left out from there on |
 | `UNMARKED MISMATCH` | 2    | a slot's dumps or latches differ from the model's with no mark before: the service returned wrong data without knowing |
-| `NO VERDICT`        | 2    | the record is not one whole run of the row asked for, or the row could not be built, flashed or recorded |
+| `NO VERDICT`        | 2    | the record is not one whole run of the row asked for, a record of the log in the run arrived damaged, the checker could not judge (the error is named), or the row could not be built, flashed or recorded |
 
 The run judged is the first one after the last banner in the record, which is the run
 the row's restart began: what an earlier program sent comes before that banner. A record
@@ -513,6 +515,14 @@ without the banner, or whose first run after it ended in a failure (`SETUP_FAILE
 `RATIO_FAILED`, `OPEN_FAILED` and the like) or without its `END` line, gets no verdict,
 with the line the run ended on. Any other run in the record that ended, whole or in a
 failure, is named in a line before the verdict and is not judged.
+
+A damaged record of the log takes the lines up to the next whole record with it, so a
+run with one in it gets no verdict, with the record's place in the capture: what is left
+can hold fewer latch lines than the program printed, each of them right. Counts and
+latches are held to what the run's seconds can hold at 50 MHz of sample clock before the
+model is replayed to them, so one wrong digit in a count ends in no verdict and not in a
+replay without end. The model's streams are kept in `build/service_cache` under the
+slot's parameters and a digest of the model's sources: a changed model replays.
 
 A row with `LOOPS=1` is built without the stand-in and judged with the loops' lines as
 well. The program's `SERVICE` line says whether the loops are in it, and the length of an

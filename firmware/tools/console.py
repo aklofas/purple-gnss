@@ -5,7 +5,8 @@ of the changing PB_ADDR has its own), then PASS or FAIL; with LINES, the first t
 as read come before all that. Exit status 0 when there was at least one whole pass and every
 whole pass was clean: the session it opened with the image's shape, then its seven report
 lines, each ok. The pass under way when the reading begins and the one its end cuts are not
-judged."""
+judged. A reading with a damaged record of the receiver's log in it fails: the lines up to
+the next whole record went with it, and the passes left need not be all there were."""
 import collections
 import itertools
 import sys
@@ -18,10 +19,19 @@ SESSION = ("SESSION", "N_CHANNELS", "N_SUMS", "N_INPUTS", "CODE_LEN_MAX", "BUILD
 REPORTS = ("ID      ", "VERSION ", "ID again", "PB_ADDR ", "LINK_STATUS", "LINK_STATUS2", "READ_FAILURES")
 
 
+def split(capture: bytes) -> tuple[str, list[tuple[int, str]]]:
+    """The text of a console capture, and the records dropped from it as (offset, reason).
+    The receiver's log shares the console with the programs' lines, so its records are
+    taken out before a byte is read as text. A damaged record is dropped through the next
+    whole one, and the lines between them with it: text that has a dropped record in it
+    may lack lines."""
+    _, text, dropped = obslog.split(capture)
+    return text.decode(errors="replace"), dropped
+
+
 def text_of(capture: bytes) -> str:
-    """The text of a console capture. The receiver's log shares the console with the
-    programs' lines, so its records are taken out before a byte is read as text."""
-    return obslog.split(capture)[1].decode(errors="replace")
+    """The text of a console capture, whatever was dropped from it."""
+    return split(capture)[0]
 
 
 def whole_passes(lines):
@@ -42,7 +52,8 @@ def clean(report):
     )
 
 
-def judge(text, secs, shown=0):
+def judge(text, secs, shown=0, dropped=()):
+    """Print the judgment of a reading's text; `dropped` are the records `split` dropped."""
     lines = text.splitlines()
     if shown:
         print("\n".join(lines[1 : 1 + shown]))  # the first line may be cut
@@ -53,6 +64,9 @@ def judge(text, secs, shown=0):
     for line, n in sorted(count.items()):
         print(f"{n:6d}  {line}")
     ok = bool(passes) and n_clean == len(passes)
+    if dropped:
+        print(f"{len(dropped)} damaged records in the reading, the first at byte {dropped[0][0]}: lines may be missing")
+        ok = False
     print("PASS" if ok else "FAIL")
     return ok
 
@@ -63,8 +77,9 @@ if __name__ == "__main__":
     secs = float(sys.argv[1])
     with serial.Serial(console_port(), console_baud(), timeout=0.2) as s:
         s.reset_input_buffer()
-        buf, end = b"", time.time() + secs
+        buf, end = bytearray(), time.time() + secs
         while time.time() < end:
             buf += s.read(4096)
     shown = int(sys.argv[2]) if len(sys.argv) > 2 else 0
-    sys.exit(0 if judge(text_of(buf), secs, shown) else 1)
+    text, dropped = split(bytes(buf))
+    sys.exit(0 if judge(text, secs, shown, dropped) else 1)
