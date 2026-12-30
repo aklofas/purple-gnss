@@ -374,13 +374,17 @@ What the tests cover:
   host program with it, and a third time on the library as a program for the processor
   has it, with `-O2` and without the debug build's check (`make host-lib-release`); each
   of these runs must pass exactly the tests it selects. `link/fpga_regs.h` is
-  generated from the model's register map, and `test_regs_header.py` compares it.
+  generated from the model's register map, and `test_regs_header.py` compares it;
+  `test_mirrors.py` holds the structures the tests write in Python to the C ones, every
+  field's offset and size.
 - **The loops' core.** The table [above](#the-tracking-loops-core).
 - **The observation chain.** The table [above](#the-observation-chain); `test_log2rinex.py`
   for the log's converter.
-- **The target builds.** `test_target_builds.py` builds every program with each option;
+- **The target builds.** `test_target_builds.py` builds every program with each option
+  and the service with one bench row's options in full;
   `test_sources.py` and `test_third_party.py` check what the sources and the build must and
-  must not carry.
+  must not carry: which layer a file may include, that a program names no device, and
+  that each submodule's checkout is its pinned commit with no file changed.
 - **The tools.** `test_tools.py` runs the console checkers on consoles written there, one
   that passes and the ways a console must not pass, and the row scripts against stand-ins
   for the board.

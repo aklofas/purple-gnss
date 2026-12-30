@@ -22,9 +22,8 @@ from ctypes import (
 from pathlib import Path
 from typing import ClassVar
 
-from hostcc import host_cc
-
 from fpgamodel import regmap as R
+from hostcc import host_cc
 from linklib import (
     FIRMWARE,
     OK,
@@ -337,9 +336,8 @@ class Program:
                  obs_tracks=None, obs_damage=None, set_read: int = 0):  # fmt: skip
         sys.path.insert(0, str(FIRMWARE / "tools"))
         import gen_excerpt
-        import gen_session
-
         import gen_service
+        import gen_session
 
         self.directory, self.obs = directory, obs
         library = directory / "libservice.so"

@@ -15,10 +15,10 @@ from conftest import FIRMWARE, REPO, needs_record
 sys.path.insert(0, str(FIRMWARE / "tools"))
 sys.path.insert(0, str(REPO / "fpga" / "model" / "tests"))
 
-import gen_session
 import record_sessions
 
 import check_service
+import gen_session
 from fpgamodel import loop, obs, obslog, regmap, session
 from linklib import OK
 from servicelib import REQ_SET, Program, Request

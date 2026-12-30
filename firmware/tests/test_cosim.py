@@ -23,18 +23,17 @@ TARGET = FIRMWARE / "targets" / "nucleo-h723zg"
 OUT = BUILD / "cosim"
 sys.path[:0] = [str(FIRMWARE / "tools"), str(COSIM)]  # the simulator's Python gets this path
 
-import check_obs
-import gen_excerpt
-import gen_session
-from hostcc import host_cc
-
 import check
 import check_l5
+import check_obs
 import check_service
+import gen_excerpt
 import gen_service
+import gen_session
 import schedule
 from fpgamodel import obslog
 from fpgamodel import regmap as R
+from hostcc import host_cc
 
 
 def corrupt_passes(lines: list[str], expected: dict, n_channels: int, build_id: int, options: str) -> bool:

@@ -1,6 +1,7 @@
 """What the firmware's own files must not carry."""
 
 import re
+import tomllib
 
 import pytest
 from conftest import FIRMWARE
@@ -26,13 +27,21 @@ def test_sources_name_no_date_and_no_private_path():
     assert not found, "\n".join(found)
 
 
+def test_the_linter_knows_the_tree_s_own_modules():
+    # the import sorter takes a module it is not told of for another project's
+    listed = tomllib.loads((FIRMWARE / "ruff.toml").read_text())["lint"]["isort"]["known-first-party"]
+    own = sorted(path.stem for folder in ("tools", "tests/host") for path in (FIRMWARE / folder).glob("*.py"))
+    assert len(own) > 20 and listed == ["fpgamodel", "tb", *own]
+
+
 def test_the_scan_reads_the_programs():
     names = {path.name for path in own_files()}
     assert {"fpga_link.c", "id.c", "board.c", "ospi.c", "check.py", "bench.sh", "Makefile"} <= names
 
 
 TARGET = FIRMWARE / "targets" / "nucleo-h723zg"
-PROGRAMS = ("id.c", "playback.c", "playback_l5.c", "corrupt.c", "service.c", "service_bare.c", "service_rtos.c")
+PROGRAMS = ("id.c", "playback.c", "playback_l5.c", "corrupt.c", "service.c", "service_bare.c", "service_rtos.c",
+            "service_loops.c", "service_obs.c", "report.c")  # fmt: skip
 
 
 def code(path) -> str:
@@ -47,6 +56,52 @@ def test_a_program_reaches_the_board_through_board_h_alone(program):
     assert '#include "board.h"' in text
     for name in ("stm32", "GPIO", "OCTOSPI", "USART", "SysTick", "RCC->", "ospi_", "TIM1", "TIM2", "timebase_"):
         assert name not in text, name
+
+
+def includes(path) -> set[str]:
+    """What a C file includes, every line of it: a header's name, or the macro that names
+    one."""
+    text = code(path)
+    found = re.findall(r'^[ \t]*#[ \t]*include[ \t]*(?:<([^>\n]+)>|"([^"\n]+)"|(\w+))[ \t]*$', text, flags=re.MULTILINE)
+    assert len(found) == len(re.findall(r"#\s*include", text)), path.name
+    return {a or b or c for a, b, c in found}
+
+
+STANDARD = {"stdint.h", "stddef.h", "stdbool.h", "string.h", "math.h"}
+LINK = {path.name for path in (FIRMWARE / "link").glob("*.h")}
+CORE = {path.name for path in (FIRMWARE / "core").glob("*.h")}
+# the board's own files: the device's header and the two drivers' are theirs alone
+BOARD = {"board.c": {"ospi.h", "timebase.h"}, "ospi.c": {"ospi.h"}, "timebase.c": {"timebase.h"},
+         "ospi.h": set(), "timebase.h": set(), "crt.c": set(), "FreeRTOSConfig.h": set()}  # fmt: skip
+# what a program is built with beside its sources: the generators' headers, and the name
+# the pilot's playback takes its own by
+GENERATED = {"data.h", "service_data.h", "excerpt.h", "session.h", "PILOT_DATA_H"}
+KERNEL = {"FreeRTOS.h", "queue.h", "task.h"}
+
+
+def test_the_link_includes_itself_alone():
+    # the link is the layer under everything: no header of the core, of a board or of a
+    # program reaches into it
+    sources = sorted((FIRMWARE / "link").glob("*.[ch]"))
+    assert len(sources) >= 11 and "fpga_regs.h" in LINK
+    for path in sources:
+        assert includes(path) <= {"stdint.h", "stddef.h", "string.h"} | LINK, path.name
+
+
+def test_the_target_s_files_include_by_layer():
+    # a program and its parts stand on board.h, the link, the core and what the generators
+    # write; the device's header is the board's files' alone, and the kernel's are the
+    # kernel shell's
+    portable = {path.name for path in TARGET.glob("*.[ch]")} - set(BOARD)
+    assert set(PROGRAMS) < portable and "board.h" in portable
+    own = {name for name in portable if name.endswith(".h")}
+    for name in sorted(portable):
+        allowed = STANDARD | LINK | CORE | GENERATED | own | (KERNEL if name == "service_rtos.c" else set())
+        assert includes(TARGET / name) <= allowed, name
+    for name, drivers in BOARD.items():
+        allowed = STANDARD | LINK | own | drivers | {"stm32h7xx.h"}
+        assert includes(TARGET / name) <= allowed, name
+    assert "stm32h7xx.h" in includes(TARGET / "board.c") and "board.h" in includes(TARGET / "service_obs.c")
 
 
 def test_the_portable_code_names_no_microcontroller():

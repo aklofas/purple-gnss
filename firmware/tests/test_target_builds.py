@@ -37,6 +37,48 @@ def test_every_program_builds_for_the_nucleo(program, quad):
     assert (BUILD / f"{program}.elf").stat().st_mtime >= options.stat().st_mtime
 
 
+@pytest.mark.parametrize(("program", "option", "compiled_with"), [
+    ("id", "HEADER_ALT=1", "-DOSPI_HEADER_ALT=1 "),
+    ("id", "SSHIFT=1", "-DOSPI_SSHIFT=1 "),
+    ("id", "IOSPEED=0", "-DLINK_IO_SPEED=0 "),
+    ("id", "IOSPEED=3", "-DLINK_IO_SPEED=3 "),
+    ("playback_l5", "PILOT=e5a", None),
+    ("service", "SECONDS=120", "-DSERVICE_SECONDS=120 "),
+    ("service", "STANDIN=0", "-DSERVICE_STANDIN=0 "),
+])  # fmt: skip
+def test_a_program_builds_with_each_option_of_the_lanes_and_the_run(program, option, compiled_with):
+    needs_cross()
+    needs_submodules()
+    if program.startswith("playback"):
+        needs_captures()
+    run = make(f"build/{program}.elf", option)
+    assert run.returncode == 0, run.stdout + run.stderr
+    # the option reached the compiler (a warning is an error of the build)
+    if compiled_with:
+        assert compiled_with in (BUILD / "flags").read_text()
+    else:
+        assert (BUILD / "obj" / "playback_l5.d").read_text().count("build/data_e5a.h") >= 1
+    options = BUILD / "options"
+    assert f" {option} " in options.read_text()
+    assert (BUILD / f"{program}.elf").stat().st_mtime >= options.stat().st_mtime
+
+
+def test_the_chain_s_bench_row_builds_as_the_readme_writes_it():
+    # one row of the bench in full: the chain under the kernel with the DMA mover, the
+    # lanes' settings of the board and a run of two minutes
+    needs_cross()
+    needs_submodules()
+    needs_record()
+    (row,) = re.findall(r"^O10 (.+)$", (FIRMWARE / "README.md").read_text(), flags=re.MULTILINE)
+    assert {"MOVER=dma", "OBS=1", "KERNEL=1", "SSHIFT=1", "IOSPEED=0", "SECONDS=120"} <= set(row.split())
+    run = make("build/service.elf", *row.split())
+    assert run.returncode == 0, run.stdout + run.stderr
+    built = (BUILD / "options").read_text() + f" OBS_HZ={(BUILD / 'session').read_text().strip()} "
+    assert [word for word in row.split() if f" {word} " not in built] == []
+    assert {"obsx_dump", "vTaskStartScheduler", "MDMA_IRQHandler"} <= symbols(BUILD / "service.elf")
+    assert flash(BUILD / "service.elf") < 1024 * 1024
+
+
 def test_a_program_is_built_again_for_another_console_rate():
     needs_cross()
     needs_submodules()

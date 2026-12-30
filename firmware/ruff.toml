@@ -5,4 +5,12 @@ extend-exclude = ["third_party", "build"]
 extend-select = ["I", "FURB", "PLW"]
 
 [lint.isort]
-known-first-party = ["fpgamodel", "tb", "paths", "check", "check_l5", "check_service", "console", "corelib", "gen_service", "linklib", "obslib", "schedule", "servicelib"]
+# the two packages of the tree, then every module of tools/ and tests/host/, which the tests
+# and the tools import by name
+known-first-party = [
+    "fpgamodel", "tb",
+    "check", "check_l5", "check_obs", "check_service", "console", "corelib",
+    "gen_data", "gen_data_l5", "gen_excerpt", "gen_loop_codes", "gen_obs_consts", "gen_regmap",
+    "gen_service", "gen_session", "hostcc", "linklib", "log2rinex", "obslib", "paths", "readcon",
+    "schedule", "servicelib",
+]

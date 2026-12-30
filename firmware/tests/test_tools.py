@@ -13,21 +13,21 @@ import sys
 import numpy as np
 import pytest
 from conftest import FIRMWARE
+
 from hostcc import host_cc
 
 sys.path.insert(0, str(FIRMWARE / "tools"))
 
+import check
+import check_l5
 import check_obs
+import check_service
+import console
 import gen_data
 import gen_data_l5
 import gen_excerpt
-import gen_session
-
-import check
-import check_l5
-import check_service
-import console
 import gen_service
+import gen_session
 import paths
 import schedule
 

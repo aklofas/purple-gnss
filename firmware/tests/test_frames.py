@@ -6,11 +6,11 @@ import subprocess
 
 import pytest
 from conftest import FIRMWARE
-from hostcc import host_cc
 
 import linklib
 from fpgamodel import frame
 from fpgamodel import regmap as R
+from hostcc import host_cc
 from linklib import BAD_CLOSE, BAD_CRC, BUSY, OK, TIMEOUT, Config, Link, Script
 
 
