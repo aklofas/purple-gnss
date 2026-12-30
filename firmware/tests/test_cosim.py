@@ -27,6 +27,7 @@ import check
 import check_l5
 import check_obs
 import check_service
+import console as identity
 import gen_excerpt
 import gen_service
 import gen_session
@@ -118,6 +119,37 @@ def test_a_pass_against_the_simulated_core(program, lanes, judge, expected, para
         f"OPTIONS nucleo-evn-{program.replace('_', '-')} host simulation",
     )
     assert good, capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("damage", "failed"), [("", 0), (f"{R.N_CHANNELS:X} 1 1 0", 1)],
+                         ids=["clean", "a-read-of-the-open-damaged"])  # fmt: skip
+def test_an_identity_pass_against_the_simulated_core(damage, failed, monkeypatch):
+    OUT.mkdir(parents=True, exist_ok=True)
+    exe = OUT / "id-1"
+    host_cc(
+        "-DLINK_QUAD=0", f"-I{TARGET}", f"-I{FIRMWARE / 'link'}", f"-I{BUILD}", "-o", exe,
+        TARGET / "id.c", TARGET / "report.c", COSIM / "board_cosim.c", *sorted((FIRMWARE / "link").glob("*.c")),
+        sanitize=True,
+    )  # fmt: skip
+    record = OUT / f"id-1-{failed}.console"
+    record.unlink(missing_ok=True)
+    for name, value in {"COSIM_PROGRAM": exe, "COSIM_CONSOLE": record, "COSIM_FRAMES": record.with_suffix(".frames"),
+                        "COSIM_HOLD": "", "COSIM_DAMAGE": "", "COSIM_DAMAGE_READ": damage}.items():  # fmt: skip
+        monkeypatch.setenv(name, str(value))
+    run_cocotb(build("rx_spi", RTL_SOURCES, {"N_CHANNELS": 2}), "rx_spi", "cocotb_cosim", "program_runs_a_pass")
+    lines = record.read_text().splitlines()
+    assert lines[:2] == ["nucleo-evn-id: host simulation", "pass 0x00000000"]
+    # the pass is held to the row as on the bench: the host board's options line, the core's
+    # two channels and the simulation's BUILD_ID of 0
+    row = ("OPTIONS nucleo-evn-id host simulation", 2, 0)
+    assert identity.clean(lines[2:], row) == (not failed), lines
+    assert not identity.clean(lines[2:], (row[0], 1, 0)) and not identity.clean(lines[2:], (row[0], 2, 1))
+    # a read of the open whose answer failed its check and was made again is one of the
+    # pass's failed reads: the session opened all the same, and every other report is ok
+    reads = [f for f in read_frames(record.with_suffix(".frames")) if not f.write and f.addr == R.N_CHANNELS]
+    assert len(reads) == 1 + failed
+    assert lines[-1] == (f"READ_FAILURES = 0x{failed:08X}  " + ("MISMATCH, expected 0x00000000" if failed else "ok"))
+    assert all(line.endswith("  ok") for line in lines[-7:-1]) and "N_CHANNELS 0x00000002" in lines
 
 
 # ---- the service program ----

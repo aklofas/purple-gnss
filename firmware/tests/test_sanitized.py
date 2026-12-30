@@ -97,8 +97,10 @@ def test_a_test_s_own_program_is_built_with_the_makefile_s_compiler_and_flags():
     assert sanitize == ("-g", "-fsanitize=address,undefined,float-cast-overflow", "-fno-sanitize-recover=all")
     by_name = re.compile(r"""\[\s*["'](cc|gcc|clang)["']""")  # a command that begins with a compiler's name
     assert [p.name for p in sorted([*TESTS.glob("*.py"), *TESTS.glob("*/*.py")]) if by_name.search(p.read_text())] == []
-    # the co-simulation's programs, the passes' and the service's, run under the sanitizers
-    assert (TESTS / "test_cosim.py").read_text().count("sanitize=True") == 2
+    # the co-simulation's programs, the passes', the identity pass's and the service's, run
+    # under the sanitizers
+    cosim = (TESTS / "test_cosim.py").read_text()
+    assert cosim.count("sanitize=True") == cosim.count("host_cc(") == 3
 
 
 def test_the_host_tests_pass_under_the_sanitizers():
