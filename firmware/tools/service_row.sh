@@ -6,7 +6,8 @@
 # ROW names the row and its files under LOGDIR (default build/rows): ROW.console, the
 # record, and ROW.log, what make and the checker printed. The variables are make's, each
 # with make's default when left out: QUAD PRESCALER SSHIFT IOSPEED HEADER_ALT CLOCK MOVER
-# KERNEL PERIOD_SAMPLES SECONDS SET_READ BULK STANDIN LOOPS OBS OBS_HZ. With LOOPS=1 the
+# KERNEL PERIOD_SAMPLES SECONDS SET_READ BULK STANDIN LOOPS OBS OBS_HZ BAUD (the console's
+# rate, which the record is read at; left out, the environment's). With LOOPS=1 the
 # tracking loops run in the stand-in's place: the row is built and judged with STANDIN=0.
 # With OBS=1, which needs LOOPS=1 and SET_READ=1, the observation chain runs too, and the
 # records on the console are held to the model's log of the chain's session excerpt
@@ -28,10 +29,11 @@ PYTHON=${PYTHON:-python3}
 ROW=$1; shift
 QUAD=0; PRESCALER=14; SSHIFT=0; IOSPEED=1; HEADER_ALT=0; CLOCK=hsi; MOVER=blocking; KERNEL=0
 PERIOD_SAMPLES=37500; SEC=60; SET_READ=0; BULK=0; STANDIN=; LOOPS=0; OBS=0; OBS_HZ=10
+BAUD=${BAUD:-115200}
 for arg in "$@"; do
     case $arg in
         SECONDS=*) SEC=${arg#*=} ;;     # the shell keeps a SECONDS of its own
-        QUAD=*|PRESCALER=*|SSHIFT=*|IOSPEED=*|HEADER_ALT=*|CLOCK=*|MOVER=*|KERNEL=*|PERIOD_SAMPLES=*|SET_READ=*|BULK=*|STANDIN=*|LOOPS=*|OBS=*|OBS_HZ=*)
+        QUAD=*|PRESCALER=*|SSHIFT=*|IOSPEED=*|HEADER_ALT=*|CLOCK=*|MOVER=*|KERNEL=*|PERIOD_SAMPLES=*|SET_READ=*|BULK=*|STANDIN=*|LOOPS=*|OBS=*|OBS_HZ=*|BAUD=*)
             declare "$arg" ;;
         *) echo "$ROW: '$arg' is not a variable of the service program"; exit 2 ;;
     esac
@@ -39,6 +41,8 @@ done
 case $CLOCK in hsi) C=0 ;; pll) C=1 ;; *) echo "$ROW: CLOCK is hsi or pll: got '$CLOCK'"; exit 2 ;; esac
 case $MOVER in blocking) M=0 ;; dma) M=1 ;; *) echo "$ROW: MOVER is blocking or dma: got '$MOVER'"; exit 2 ;; esac
 [ "$SEC" -ge 1 ] 2> /dev/null || { echo "$ROW: SECONDS is the run's length, at least 1: got '$SEC'"; exit 2; }
+[ "$BAUD" -ge 1 ] 2> /dev/null || { echo "$ROW: BAUD is the console's rate in baud: got '$BAUD'"; exit 2; }
+export BAUD     # the tools open the console at it
 case $LOOPS in
     0) STANDIN=${STANDIN:-1} ;;
     1) [ "${STANDIN:-0}" = 0 ] || { echo "$ROW: with LOOPS=1 the loops run in the stand-in's place: STANDIN is 0"; exit 2; }
@@ -56,6 +60,7 @@ BUILD_ID=${BUILD_ID:-$(sed -n 's/^BUILD_ID=//p' build/loaded-image 2> /dev/null)
 [ -n "$CHANNELS" ] && [ -n "$BUILD_ID" ] || { echo "$ROW: no image on record: run load.sh IMAGE first, or give CHANNELS and BUILD_ID"; exit 2; }
 VARS="QUAD=$QUAD PRESCALER=$PRESCALER SSHIFT=$SSHIFT IOSPEED=$IOSPEED HEADER_ALT=$HEADER_ALT CLOCK=$CLOCK MOVER=$MOVER KERNEL=$KERNEL PERIOD_SAMPLES=$PERIOD_SAMPLES SECONDS=$SEC SET_READ=$SET_READ BULK=$BULK STANDIN=$STANDIN LOOPS=$LOOPS"
 [ "$OBS" = 1 ] && VARS="$VARS OBS=1 OBS_HZ=$OBS_HZ"
+[ "$BAUD" = 115200 ] || VARS="$VARS BAUD=$BAUD"
 D=${LOGDIR:-build/rows}
 mkdir -p "$D" || exit 2
 LOG=$D/$ROW.log; CON=$D/$ROW.console

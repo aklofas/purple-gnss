@@ -33,6 +33,23 @@ def test_every_program_builds_for_the_nucleo(program, quad):
     assert (BUILD / f"{program}.elf").stat().st_mtime >= options.stat().st_mtime
 
 
+def test_a_program_is_built_again_for_another_console_rate():
+    needs_cross()
+    needs_submodules()
+    options = BUILD / "options"
+    images = []
+    for rate in ("BAUD=115200", "BAUD=230400"):
+        run = make("build/id.elf", rate)
+        assert run.returncode == 0, run.stdout + run.stderr
+        assert f" {rate} " in options.read_text()
+        assert (BUILD / "id.elf").stat().st_mtime >= options.stat().st_mtime
+        dump = subprocess.run(["arm-none-eabi-objcopy", "-O", "binary", str(BUILD / "id.elf"), "/dev/stdout"],
+                              capture_output=True, check=True)  # fmt: skip
+        images.append(dump.stdout)
+    # the rate is in the image: the port's divisor is another
+    assert len(images[0]) == len(images[1]) and images[0] != images[1]
+
+
 @pytest.mark.parametrize("program", PROGRAMS)
 def test_every_program_builds_on_the_pll(program):
     needs_cross()

@@ -8,9 +8,9 @@ from pathlib import Path
 
 import serial
 
-from paths import console_port
+from paths import console_baud, console_port
 
-with serial.Serial(console_port(), 115200, timeout=0.2) as s:
+with serial.Serial(console_port(), console_baud(), timeout=0.2) as s:
     s.reset_input_buffer()
     buf, end = b"", time.time() + float(sys.argv[1])
     while time.time() < end:

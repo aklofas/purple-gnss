@@ -225,8 +225,9 @@ static void report_fn(void *arg)
 {
     (void)arg;
     for (;;) {
-        /* The port takes sixteen characters at once and sends eleven in a tick: while
-           text is left, a tick's sleep; else until there are lines. */
+        /* The port takes sixteen characters at once and at 115200 baud sends eleven in a
+           tick: while text is left, a tick's sleep; else until there are lines. A
+           faster console is fed the same way, sixteen characters a tick. */
         (void)ulTaskNotifyTakeIndexed(WORK, pdTRUE, console_drain() ? 1 : portMAX_DELAY);
         service_print();
     }

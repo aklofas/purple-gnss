@@ -31,7 +31,7 @@ def test_the_variable_table_is_the_makefile_s():
     makefile = (FIRMWARE / "Makefile").read_text()
     table = {r[0].strip("`"): r[1].strip("`") for r in rows(README, "every build prints the three it used")}
     defaults = dict(re.findall(r"^([A-Z_]+) \?= (\S+)$", makefile, re.MULTILINE))
-    link = {"QUAD", "PRESCALER", "SSHIFT", "IOSPEED", "HEADER_ALT", "PILOT", "CLOCK", "MOVER"}
+    link = {"QUAD", "PRESCALER", "SSHIFT", "IOSPEED", "HEADER_ALT", "PILOT", "CLOCK", "MOVER", "BAUD"}
     service = {"KERNEL", "PERIOD_SAMPLES", "SECONDS", "SET_READ", "BULK", "STANDIN", "LOOPS", "EXCERPT_DUMPS",
                "OBS", "OBS_HZ"}  # fmt: skip
     assert set(table) == link | service

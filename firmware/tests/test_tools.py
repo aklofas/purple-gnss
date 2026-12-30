@@ -24,6 +24,7 @@ import check_l5
 import check_service
 import console
 import gen_service
+import paths
 import schedule
 
 BUILD_ID = 0x1B859A70
@@ -883,7 +884,8 @@ def test_a_row_script_names_no_fixed_port_or_path(script):
 def stubs(tmp_path, verdict: str, status: int, flash: str = "verified successfully", records=("EQUAL", 0)):
     """A make and an interpreter that stand in for the board: each writes down how it was
     called; the checker's stand-in prints `verdict` and exits `status`, and the stand-in of
-    the checker of the chain's records prints and exits with `records`."""
+    the checker of the chain's records prints and exits with `records`. The interpreter
+    also writes down the BAUD of its environment (`bauds`)."""
     calls = tmp_path / "calls"
     bin_ = tmp_path / "bin"
     bin_.mkdir()
@@ -893,6 +895,7 @@ def stubs(tmp_path, verdict: str, status: int, flash: str = "verified successful
     python.write_text(
         "#!/bin/sh\n"
         f'echo "python $*" >> {calls}\n'
+        f'echo "$1 ${{BAUD:-none}}" >> {tmp_path / "bauds"}\n'
         'case $1 in\n'
         '  tools/readcon.py) [ "$3" = /dev/null ] || echo console > "$3" ;;\n'
         f'  tools/check_service.py) echo "a reason of its own"; echo "{verdict}"; exit {status} ;;\n'
@@ -903,6 +906,7 @@ def stubs(tmp_path, verdict: str, status: int, flash: str = "verified successful
         script.chmod(script.stat().st_mode | stat.S_IEXEC)
     env = dict(os.environ, PATH=f"{bin_}:{os.environ['PATH']}", PYTHON=str(python), LOGDIR=str(tmp_path / "rows"),
                CHANNELS="10", BUILD_ID="1b859a70")  # fmt: skip
+    env.pop("BAUD", None)
     return calls, env
 
 
@@ -1018,12 +1022,49 @@ def test_service_row_gives_no_verdict_when_the_records_checker_fails(tmp_path):
 @pytest.mark.parametrize("args", [("A1", "FOO=1"), ("A1", "CLOCK=hse"), ("A1", "MOVER=irq"), ("A1", "SECONDS=x"),
                                   ("A1", "LOOPS=2"), ("A1", "EXCERPT_DUMPS=100"), ("A1", "OBS=2"),
                                   ("A1", "OBS=1"), ("A1", "OBS=1", "LOOPS=1"), ("A1", "OBS=1", "SET_READ=1"),
-                                  ("A1", "OBS=1", "LOOPS=1", "SET_READ=1", "OBS_HZ=3"), ()])  # fmt: skip
+                                  ("A1", "OBS=1", "LOOPS=1", "SET_READ=1", "OBS_HZ=3"), ("A1", "BAUD=fast"),
+                                  ()])  # fmt: skip
 def test_service_row_refuses_what_it_does_not_know(tmp_path, args):
     calls, env = stubs(tmp_path, "HOLDS", 0)
     run = run_service_row(env, *args)
     assert run.returncode == 2 and run.stdout.strip()
     assert not calls.exists()
+
+
+def test_service_row_builds_and_reads_at_the_console_s_rate(tmp_path):
+    calls, env = stubs(tmp_path, "HOLDS", 0)
+
+    def row(env, *args):
+        """The row's line, the variables make was given and the rate the record was read at."""
+        calls.unlink(missing_ok=True)
+        (tmp_path / "bauds").unlink(missing_ok=True)
+        run = run_service_row(env, "B", *args)
+        assert run.returncode == 0, run.stdout + run.stderr
+        made = next(line for line in calls.read_text().splitlines() if line.startswith("make flash-service"))
+        read = [line.split()[1] for line in (tmp_path / "bauds").read_text().splitlines()
+                if line.startswith("tools/readcon.py ")]  # fmt: skip
+        return run.stdout, made, read
+
+    # a rate in the row goes to make and to the reader of the console
+    out, made, read = row(env, "BAUD=230400", "SECONDS=5")
+    assert out.endswith(" LOOPS=0 BAUD=230400: HOLDS\n") and made.endswith(" LOOPS=0 BAUD=230400")
+    assert read == ["230400"]
+    # left out, it is the environment's
+    out, made, read = row(env | {"BAUD": "460800"})
+    assert out.endswith(" LOOPS=0 BAUD=460800: HOLDS\n") and made.endswith(" LOOPS=0 BAUD=460800")
+    assert read == ["460800"]
+    # and without one make's default, which the row's line does not name
+    out, made, read = row(env)
+    assert "BAUD" not in out + made and read == ["115200"]
+
+
+def test_the_tools_open_the_console_at_the_rate_of_their_environment(monkeypatch):
+    monkeypatch.setenv("BAUD", "230400")
+    assert paths.console_baud() == 230400
+    # without one, the rate the programs are built with when make is given none
+    monkeypatch.delenv("BAUD")
+    defaults = dict(re.findall(r"^([A-Z_]+) \?= (\S+)$", (FIRMWARE / "Makefile").read_text(), re.MULTILINE))
+    assert paths.console_baud() == int(defaults["BAUD"]) == 115200
 
 
 def test_the_matrix_takes_service_rows(tmp_path):

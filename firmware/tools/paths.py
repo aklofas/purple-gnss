@@ -21,5 +21,11 @@ def console_port() -> str:
     return found[0]
 
 
+def console_baud() -> int:
+    """BAUD from the environment, the rate the program on the board was built with;
+    115200 without one, as make's default."""
+    return int(os.environ.get("BAUD") or 115200)
+
+
 if __name__ == "__main__":
     print(console_port())
