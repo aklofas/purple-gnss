@@ -295,10 +295,11 @@ def test_the_observation_chain_runs_in_the_service_against_the_simulated_core():
     last = {v[1]: v[2] for v in run.lines["S"] if v[0] == SECONDS}
     assert sorted(last) == [0, 1, 2] and min(last.values()) >= SECONDS * OBS_DUMPS_A_SECOND
     # the chain's records are the model's log of the excerpt, which no epoch is inside of:
-    # its header at the setup and once more each time the excerpt started over
+    # its header at the setup and once more each time the excerpt started over. They are
+    # compared, and without an epoch the checker gives no verdict on them
     reference = (OUT / "service-obs" / f"session_{OBS_HZ}.olog").read_bytes()
     status, said = check_obs.judge(run.raw, reference)
-    assert (status, said[-1]) == (0, "EQUAL"), said
+    assert (status, said[-1]) == (2, "NOTHING TO COMPARE (none of the run's 3 records is an epoch)"), said
     frames = obslog.split(run.raw)[0]
     assert len(frames) == 3 and {kind for _, kind, _ in frames} == {obslog.REC_HEADER}
     assert said[0] == "3 records of the run are the log's, which has 1; the log began 3 times"

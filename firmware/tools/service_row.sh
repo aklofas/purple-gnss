@@ -120,7 +120,7 @@ if [ "$OBS" = 1 ]; then
     echo "$out" >> "$LOG"
     said=$(echo "$out" | tail -n 1)
     case "$records $said" in
-        "0 EQUAL"|"1 DIFFERS"*|"2 NOTHING TO COMPARE"*) ;;
+        "0 EQUAL"*|"1 DIFFERS"*|"2 NOTHING TO COMPARE"*) ;;
         *) no_verdict "the records' checker gave no verdict" ;;
     esac
     verdict="$verdict; records $said"

@@ -1100,7 +1100,39 @@ def test_latches_are_compared_at_meas_sample_less_the_start_sample():
     v = judge_service(service_console(), set_read=1)
     assert v.no_verdict
     v = judge_service([x for x in good if x[0] != "M"], set_read=1)
-    assert v.status == 1 and v.reasons == ["no measurement set was read"]
+    assert v.status == 1 and v.reasons == ["second 1: no measurement set was read"]
+
+
+def test_with_the_set_read_every_second_has_a_whole_set():
+    good = service_console(seconds=3, set_read=1)
+    sets = [x for x in good if x[0] == "M"]
+    assert len(sets) == 12 and judge_service(good, set_read=1).line() == "HOLDS"
+    # a set read that stops after its first second does not hold
+    v = judge_service([x for x in good if x not in sets[4:]], set_read=1)
+    assert (v.status, v.reasons) == (1, ["second 2: no measurement set was read"])
+    v = judge_service([x for x in good if x not in sets[4:8]], set_read=1)
+    assert (v.status, v.reasons) == (1, ["second 2: no measurement set was read"])
+    # more than one set in a second is what a program prints
+    sample = 3000 + 2 * PER_SEC * SPERIOD + 99
+    more = [m_line(2, 7, k, sample) for k in range(4)]
+    at = good.index(sets[4])
+    assert judge_service([*good[:at], *more, *good[at:]], set_read=1).line() == "HOLDS"
+    # a set is printed whole: one that lacks a slot's line, has one twice, or lies in two
+    # seconds or in none of the run's is a record that is not the program's
+    torn = {
+        "one line of a set": [x for x in good if x not in sets[1:4]],
+        "one line alone in the run": [x for x in good if x not in sets[1:]],
+        "a line twice": [*good[:at], sets[4], *good[at:]],
+        "a set in two seconds": replaced(good, sets[5], m_line(3, 2, 1, 3000 + 2 * PER_SEC * SPERIOD - 4321)),
+        "a set of a second the run does not have": [*good[:at], *(m_line(4, 9, k, sample) for k in range(4)), *good[at:]],
+    }
+    for name, lines in torn.items():
+        v = judge_service(lines, set_read=1)
+        assert v.no_verdict and len(v.reasons) == 1, name
+    assert judge_service(torn["one line alone in the run"], set_read=1).reasons == [
+        "measurement set 1: not one line for every slot in a second of the run"
+    ]
+    assert judge_service(torn["a line twice"], set_read=1).reasons == [f"a line that came twice: {sets[4]}"]
 
 
 def test_the_options_line_must_be_the_row_asked_for():
@@ -1363,7 +1395,7 @@ def test_service_row_gives_no_verdict_when_the_checker_fails(tmp_path):
 
 
 @pytest.mark.parametrize(("service", "records", "status"), [
-    (("HOLDS", 0), ("EQUAL", 0), 0),
+    (("HOLDS", 0), ("EQUAL (1597 records, the log began 4 times)", 0), 0),
     (("HOLDS", 0), ("DIFFERS (record 7 of the run, an epoch at byte 4411, is not record 7 of the log, an epoch)", 1), 1),
     (("DOES NOT HOLD slot 3: marked at dump 5", 1), ("EQUAL", 0), 1),
     (("HOLDS", 0), ("NOTHING TO COMPARE (the run has no record)", 2), 2),
@@ -2080,17 +2112,23 @@ def _made_log() -> list[bytes]:
     return frames
 
 
-def _o_line(sec: int, records: int, dropped: int = 0, lost: int = 0, late: int = 0) -> bytes:
-    return (" ".join(["O", *map(word, (sec, 3000 * sec, 30 * sec, 3, 1, records, dropped, 0, lost, late))]) + "\r\n").encode()
+def _o_line(sec: int, records: int, dropped: int = 0, lost: int = 0, late: int = 0, **more) -> bytes:
+    """A second's line of the chain; `more` gives other counts by their names."""
+    counts = {"second": sec, "dumps": 3000 * sec, "sets": 30 * sec, "epochs": 3, "fixes": 1, "records": records,
+              "dropped": dropped, "restarts": 0, "lost": lost, "late": late} | more  # fmt: skip
+    assert tuple(counts) == check_obs.O
+    return (" ".join(["O", *map(word, counts.values())]) + "\r\n").encode()
 
 
-def obs_console(frames: list[bytes], **told) -> bytes:
+def obs_console(frames: list[bytes], first: dict | None = None, **told) -> bytes:
     """A run's console: the program's lines with the records between them, the chain's
-    line counting every record the console holds unless told otherwise."""
+    line counting every record the console holds unless told otherwise (`first`: the
+    first second's line)."""
     half = len(frames) // 2
     lines = [(line + "\r\n").encode() for line in service_console(2, loops=1)]
     head, second, end = [capture_of([]), *lines[:3]], lines[3:-1], lines[-1]
-    return b"".join([*head, *frames[:half], *second[:4], _o_line(1, half), *frames[half:], *second[4:],
+    return b"".join([*head, *frames[:half], *second[:4], _o_line(1, **({"records": half, "epochs": 0} | (first or {}))),
+                     *frames[half:], *second[4:],
                      _o_line(2, **({"records": len(frames)} | told)), end])  # fmt: skip
 
 
@@ -2106,7 +2144,7 @@ def test_a_console_whose_records_are_the_log_s_is_equal():
     log = _made_log()
     # the excerpt started over twice: the log two times and its header a third
     status, lines = check_obs.judge(obs_console([*log, *log, log[0]]), b"".join(log))
-    assert (status, lines[-1]) == (0, "EQUAL"), lines
+    assert (status, lines[-1]) == (0, "EQUAL (19 records, the log began 3 times)"), lines
     assert lines[0] == "19 records of the run are the log's, which has 9; the log began 3 times"
     assert lines[1] == "the program queued 19 records and dropped 0; the capture is without 0 of the log's between its own"
     assert lines[2].startswith("largest differences: doppler 0, cn0 0, position 0, clock 0, ")
@@ -2137,7 +2175,7 @@ def test_a_fix_and_the_loops_doubles_may_differ_by_a_little():
     ]
     for i, dtype, change in near:
         status, verdict, worst = judged(i, dtype, change)
-        assert (status, verdict) == (0, "EQUAL") and sum(part.endswith(" 0") for part in worst.split(", ")) == 5, worst
+        assert (status, verdict) == (0, "EQUAL (9 records, the log began 1 times)") and sum(part.endswith(" 0") for part in worst.split(", ")) == 5, worst
     far = [
         (4, fix, lambda r: r["position"].__setitem__(1, r["position"][1] + 1.5e-3)),
         (4, fix, lambda r: r["clock"].__setitem__(0, r["clock"][0] + 4e-3)),
@@ -2172,7 +2210,7 @@ def test_records_the_program_dropped_are_allowed_and_counted():
     # an epoch with its fix, and the second pass's header, had no room on the console
     got = [f for i, f in enumerate(twice) if i not in (5, 6, 9)]
     status, lines = check_obs.judge(obs_console(got, dropped=3), b"".join(log))
-    assert (status, lines[-1]) == (0, "EQUAL"), lines
+    assert (status, lines[-1]) == (0, "EQUAL (15 records, the log began 2 times)"), lines
     assert lines[0] == "15 records of the run are the log's, which has 9; the log began 2 times"
     assert lines[1] == "the program queued 15 records and dropped 3; the capture is without 3 of the log's between its own"
     # from a program that says it dropped fewer, the records differ
@@ -2184,7 +2222,7 @@ def test_records_the_program_dropped_are_allowed_and_counted():
     # unless the last of them went missing after the program's last count: the gaps are
     # before the capture's records 5 and 7
     status, lines = check_obs.judge(obs_console(got, dropped=2, records=7), b"".join(log))
-    assert (status, lines[-1]) == (0, "EQUAL"), lines
+    assert (status, lines[-1]) == (0, "EQUAL (15 records, the log began 2 times)"), lines
     assert check_obs.judge(obs_console(got, dropped=2, records=8), b"".join(log))[0] == 1
     assert check_obs.judge(obs_console(got, dropped=1, records=7), b"".join(log))[0] == 1
     # the same console from a program that says it dropped none: the record after the gap
@@ -2210,10 +2248,58 @@ def test_a_record_damaged_or_lost_on_the_way_differs():
     # every record the console holds is the log's, and the program queued one more
     status, lines = check_obs.judge(obs_console(log[:8], records=9), b"".join(log))
     assert (status, lines[-1]) == (1, "DIFFERS (the program queued 9 records and the capture holds 8)")
-    # what the chain was told is said beside the verdict
+    # what the chain was told is said in the verdict's line, the one a row prints
+    told = "; the chain was told of 2 lost dumps and 1 late commits: its records are then another log's"
     status, lines = check_obs.judge(obs_console(log, lost=2, late=1), b"".join(log))
-    assert status == 0 and lines[3] == ("the chain was told of 2 lost dumps and 1 late commits: "
-                                        "its records are then another log's")  # fmt: skip
+    assert (status, len(lines), lines[-1]) == (0, 4, f"EQUAL (9 records, the log began 1 times{told})")
+    status, lines = check_obs.judge(obs_console(log[:8], records=9, lost=2, late=1), b"".join(log))
+    assert (status, lines[-1]) == (1, f"DIFFERS (the program queued 9 records and the capture holds 8){told}")
+
+
+def test_records_that_are_the_log_s_as_far_as_they_go_are_not_enough():
+    log = _made_log()
+    reference = b"".join(log)
+
+    def judged(frames, **told):
+        status, lines = check_obs.judge(obs_console(frames, **told), reference)
+        return status, lines[-1]
+
+    # a chain that formed no epoch: the header alone, or the header and a block
+    assert judged(log[:1], epochs=0) == (2, "NOTHING TO COMPARE (none of the run's 1 records is an epoch)")
+    assert judged(log[:3], epochs=0) == (2, "NOTHING TO COMPARE (none of the run's 3 records is an epoch)")
+    # one that says it formed some which the capture does not have
+    assert judged(log[:1]) == (
+        1, "DIFFERS (the program formed 3 epochs and dropped 0 records, and the capture holds 0 epochs)")  # fmt: skip
+    assert judged(log[:5]) == (
+        1, "DIFFERS (the program formed 3 epochs and dropped 0 records, and the capture holds 1 epochs)")  # fmt: skip
+    assert judged(log[:5], dropped=2) == (0, "EQUAL (5 records, the log began 1 times)")
+    # a chain that stood still while the seconds went on: it takes no dump of a slot that
+    # waits for a set (the sets themselves can be more than a second apart)
+    assert judged(log, dumps=3000) == (1, "DIFFERS (the chain was given no dump in second 2)")
+    assert judged(log, first={"dumps": 0}) == (1, "DIFFERS (the chain was given no dump in second 1)")
+    assert judged(log, sets=30) == (0, "EQUAL (9 records, the log began 1 times)")
+    # an excerpt that started over, and records that do not begin the log again
+    assert judged(log, restarts=1) == (
+        1, "DIFFERS (the program started the excerpt over 1 times and the capture's records begin the log 1 times)")  # fmt: skip
+    assert judged([*log, log[0]], restarts=1) == (0, "EQUAL (10 records, the log began 2 times)")
+    assert judged(log, restarts=1, dropped=1) == (0, "EQUAL (9 records, the log began 1 times)")
+    assert judged(log, restarts=2, dropped=1)[0] == 1
+    # the chain's line of every second, whole: a torn one is not passed over for an earlier
+    capture = obs_console(log, lost=5)
+    last, first = _o_line(2, records=len(log), lost=5), _o_line(1, records=len(log) // 2, epochs=0)
+    cases = {
+        "a line that is not the program's, or a torn one: O ": capture.replace(last, last[:-12] + b"\r\n"),
+        "a line of the observation chain is missing": capture.replace(first, b""),
+        "a line of the observation chain is missing, or one of a second the run does not have": capture.replace(
+            first, _o_line(3, records=len(log))),
+        "a line that came twice: O ": capture.replace(last, last + last),
+        "the observation chain: a count that went back in second 2": capture.replace(
+            first, _o_line(1, records=len(log) + 1, epochs=0)),
+    }  # fmt: skip
+    for why, got in cases.items():
+        assert got != capture
+        status, lines = check_obs.judge(got, reference)
+        assert status == 2 and lines == [next(line for line in lines if f"NOTHING TO COMPARE ({why}" in line)], (why, lines)
 
 
 def test_the_records_compared_are_those_of_the_run_the_service_checker_judges():
@@ -2259,7 +2345,7 @@ def test_a_console_without_records_or_a_log_without_any_is_nothing_to_compare(tm
     reference = b"".join(log)
     cases = {
         "the run has no END line": (capture[:-12], reference),
-        "no line of the observation chain": (b"".join(line for line in capture.splitlines(keepends=True) if not line.startswith(b"O ")), reference),
+        "the run has no line of the observation chain": (b"".join(line for line in capture.splitlines(keepends=True) if not line.startswith(b"O ")), reference),
         "no record": (obs_console([]), reference),
         "the reference is no log": (capture, b"".join(log[1:])),
         "the reference is no log)": (capture, b""),
@@ -2272,7 +2358,7 @@ def test_a_console_without_records_or_a_log_without_any_is_nothing_to_compare(tm
     (tmp_path / "console").write_bytes(capture)
     (tmp_path / "log").write_bytes(reference)
     assert check_obs.main([str(tmp_path / "console"), "--log", str(tmp_path / "log")]) == 0
-    assert capsys.readouterr().out.splitlines()[-1] == "EQUAL"
+    assert capsys.readouterr().out.splitlines()[-1] == "EQUAL (9 records, the log began 1 times)"
     (tmp_path / "console").write_bytes(obs_console([*log[:4], *log[5:]]))
     assert check_obs.main([str(tmp_path / "console"), "--log", str(tmp_path / "log")]) == 1
     last = capsys.readouterr().out.splitlines()[-1]

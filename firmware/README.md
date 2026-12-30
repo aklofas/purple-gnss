@@ -298,9 +298,19 @@ at that count no more of them than it says.
 
 | Verdict              | Exit | Meaning |
 | -------------------- | ---- | ------- |
-| `EQUAL`              | 0    | every record of the run is the log's, in the log's order |
-| `DIFFERS`            | 1    | a record is not the log's (the first one is named), a frame arrived damaged, or records are missing that the program does not count as dropped |
-| `NOTHING TO COMPARE` | 2    | no whole run in the capture, no record, or no line with the program's counts |
+| `EQUAL`              | 0    | every record of the run is the log's, in the log's order, and the run went as far as the program's counts say; the line gives the number of records and how often the log began |
+| `DIFFERS`            | 1    | a record is not the log's (the first one is named), a frame arrived damaged, records are missing that the program does not count as dropped, or the run fell short of the program's own counts |
+| `NOTHING TO COMPARE` | 2    | no whole run in the capture, no record, no epoch among the records, or a line with the program's counts that is torn, missing or twice in a second |
+
+Records that are the log's as far as they go are not enough for `EQUAL`: a chain that
+stops forming epochs leaves such a record. So the run is held to the `O` line of each
+of its seconds as well. The chain was given dumps in every second (one that waits for a
+set that does not come takes no more of them); the records begin the log
+once more than the program counts the excerpt started over (as often as it counts, when
+records were dropped); the capture holds the epochs the program counts, less the records
+dropped; and at least one record is an epoch. When the chain was told of lost dumps or
+late commits, the verdict's line says so after its counts: the records are then another
+log's, whatever the comparison gave, and the service's verdict is the row's.
 
 The run is the one `check_service.py` judges, the first after the program's last banner
 in the capture ([Service rows](#service-rows)); a reference that is not a log of the
@@ -492,7 +502,7 @@ the verdict, and exits 0, 1 or 2:
 
 | Verdict             | Exit | Meaning                                                                                     |
 | ------------------- | ---- | ------------------------------------------------------------------------------------------- |
-| `HOLDS`             | 0    | every slot's dumps are the model's in every second and nothing went wrong: every commit shown in time, no dump lost, no second without a dump of a slot, the link's counters and the failed reads at zero, no failed request |
+| `HOLDS`             | 0    | every slot's dumps are the model's in every second and nothing went wrong: every commit shown in time, no dump lost, no second without a dump of a slot, the link's counters and the failed reads at zero, no failed request, and with `SET_READ=1` a measurement set in every second, each latch the model's |
 | `DOES NOT HOLD`     | 1    | something of that went wrong, and the reasons follow; a slot that was marked is compared through its mark and left out from there on |
 | `UNMARKED MISMATCH` | 2    | a slot's dumps or latches differ from the model's with no mark before: the service returned wrong data without knowing |
 | `NO VERDICT`        | 2    | the record is not one whole run of the row asked for, or the row could not be built, flashed or recorded |

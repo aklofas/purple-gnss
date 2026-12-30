@@ -20,11 +20,23 @@ program's O lines count the records it queued and those its console had no room 
 record the capture does not have is allowed where the program dropped some, and both
 counts are printed. Without a dropped record every record must be the log's next one.
 
-Prints what was compared and one last line: EQUAL, DIFFERS with the first record that is
-not the log's, or NOTHING TO COMPARE. Exit status 0, 1, 2.
+Records that are the log's as far as they go are not enough: the run must have gone on
+as the program's O line of each second says it did. The chain was given dumps in every
+second (a chain that waits for a set that does not come takes no more of them);
+the records begin the log once more than the program counts the excerpt started over (as
+often as it counts when records were dropped); the capture holds the epochs the program
+counts, less those dropped; and at least one record is an epoch, without which there is
+NOTHING TO COMPARE, as with an O line that is torn, missing or twice in a second.
+
+Prints what was compared and one last line: EQUAL with the number of records and how
+often the log began, DIFFERS with the first record that is not the log's or the count
+that falls short, or NOTHING TO COMPARE. When the chain was told of lost dumps or late
+commits the last line says so: its records are then another log's, whatever the
+comparison gave. Exit status 0, 1, 2.
 """
 
 import argparse
+import itertools
 import sys
 from pathlib import Path
 
@@ -97,16 +109,25 @@ def apart(kind: int, got: bytes, want: bytes) -> dict[str, float] | None:
     return {} if got == want else None
 
 
-def counts(text: str) -> dict[str, int] | None:
-    """The program's last O line by its fields' names; None without one."""
-    last = None
-    for line in text.splitlines():
-        if line.startswith("O "):
-            try:
-                last = check_service.fields(line)[1]
-            except check_service.NoVerdict:
-                continue
-    return dict(zip(O, last, strict=True)) if last else None
+def counts(lines: list[str]) -> list[dict[str, int]]:
+    """The program's O line of each second of a run, by its fields' names, in the seconds'
+    order. NoVerdict for a torn line, a second without its line or with two, and counts
+    that went back."""
+    seconds = check_service.fields(lines[-1])[1][0]  # the END line
+    told = {}
+    for line in lines:
+        if line.split()[0] == "O":
+            values = dict(zip(O, check_service.fields(line)[1], strict=True))
+            check_service.once(told, values["second"], values, line)
+    if not told:
+        raise check_service.NoVerdict("the run has no line of the observation chain")
+    if set(told) != set(range(1, seconds + 1)):
+        raise check_service.NoVerdict("a line of the observation chain is missing, or one of a second the run does not have")
+    told = [told[second] for second in range(1, seconds + 1)]
+    for a, b in itertools.pairwise(told):
+        if any(b[name] < a[name] for name in O):
+            raise check_service.NoVerdict(f"the observation chain: a count that went back in second {b['second']}")
+    return told
 
 
 def judge(capture: bytes, log: bytes) -> tuple[int, list[str]]:
@@ -118,15 +139,17 @@ def judge(capture: bytes, log: bytes) -> tuple[int, list[str]]:
         run = check_service.find_run(capture)
     except check_service.NoVerdict as e:
         return 2, [f"NOTHING TO COMPARE ({e})"]
-    frames, text, damaged = obslog.split(run.capture)
-    told = counts(text.decode(errors="replace"))
-    if told is None:
-        return 2, ["NOTHING TO COMPARE (the run has no line of the observation chain)"]
+    frames, _, damaged = obslog.split(run.capture)
+    try:
+        by_second = counts(check_service.lines_of(run.capture))
+    except check_service.NoVerdict as e:
+        return 2, [f"NOTHING TO COMPARE ({e})"]
+    told = by_second[-1]
     if not frames:
         return 2, ["NOTHING TO COMPARE (the run has no record)"]
     lines, n = [*run.others], len(reference)
     worst = dict.fromkeys(("doppler", "cn0", "position", "clock", "velocity", "drift"), 0.0)
-    at = equal = missing = counted = 0  # `at` counts the log's records through its repeats
+    at = equal = missing = counted = epochs = 0  # `at` counts the log's records through its repeats
     verdict = None
     for i, (offset, kind, payload) in enumerate(frames):
         for skipped in range(n if told["dropped"] else 1):
@@ -143,6 +166,7 @@ def judge(capture: bytes, log: bytes) -> tuple[int, list[str]]:
         if i < told["records"]:  # queued before the program's last count of the dropped
             counted += skipped
         equal += 1
+        epochs += kind == obslog.REC_EPOCH
         for name, value in d.items():
             worst[name] = max(worst[name], value)
     lines.append(
@@ -153,9 +177,11 @@ def judge(capture: bytes, log: bytes) -> tuple[int, list[str]]:
     lines.append(
         "largest differences: " + ", ".join(f"{name} {value:.3g}" for name, value in worst.items())
     )
+    began = -(-at // n)
+    caveat = ""
     if told["lost"] or told["late"]:
-        lines.append(f"the chain was told of {told['lost']} lost dumps and {told['late']} late commits: "
-                     "its records are then another log's")  # fmt: skip
+        caveat = (f"; the chain was told of {told['lost']} lost dumps and {told['late']} late commits: "
+                  "its records are then another log's")  # fmt: skip
     if verdict is None and damaged:
         verdict = f"DIFFERS ({len(damaged)} records damaged on the way, the first at byte {damaged[0][0]})"
     if verdict is None and counted > told["dropped"]:
@@ -163,7 +189,22 @@ def judge(capture: bytes, log: bytes) -> tuple[int, list[str]]:
                    f"program had counted, and it counted {told['dropped']} dropped)")  # fmt: skip
     if verdict is None and len(frames) < told["records"]:
         verdict = f"DIFFERS (the program queued {told['records']} records and the capture holds {len(frames)})"
-    return (0, [*lines, "EQUAL"]) if verdict is None else (1, [*lines, verdict])
+    # the records are the log's as far as they go: did the run go as far as it says?
+    still = next((b["second"] for a, b in itertools.pairwise([dict.fromkeys(O, 0), *by_second])
+                  if b["dumps"] == a["dumps"]), None)  # fmt: skip
+    if verdict is None and still is not None:
+        verdict = f"DIFFERS (the chain was given no dump in second {still})"
+    if verdict is None and began < told["restarts"] + (0 if told["dropped"] else 1):
+        verdict = (f"DIFFERS (the program started the excerpt over {told['restarts']} times and "
+                   f"the capture's records begin the log {began} times)")  # fmt: skip
+    if verdict is None and epochs + told["dropped"] < told["epochs"]:
+        verdict = (f"DIFFERS (the program formed {told['epochs']} epochs and dropped {told['dropped']} "
+                   f"records, and the capture holds {epochs} epochs)")  # fmt: skip
+    if verdict is not None:
+        return 1, [*lines, verdict + caveat]
+    if not epochs:
+        return 2, [*lines, f"NOTHING TO COMPARE (none of the run's {equal} records is an epoch)"]
+    return 0, [*lines, f"EQUAL ({equal} records, the log began {began} times{caveat})"]
 
 
 def main(argv: list[str] | None = None) -> int:

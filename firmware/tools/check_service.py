@@ -13,7 +13,10 @@ not shown to be in time, or the last one before a dump was lost.
 
 A run HOLDS when every slot's CRC equals the model's in every second and nothing went wrong:
 no mark, no lost dump, no second without a dump of a slot, no overload, the link counters
-and the failed reads at zero, no failed request. A program built with the tracking loops
+and the failed reads at zero, no failed request, and with the set read a measurement set
+in every second (the program prints an M line for every slot of each set it reads, each
+held to the model's latch; a set without the line of every slot is a torn record and gets
+no verdict). A program built with the tracking loops
 prints an X line a second (the time in the loops' updates and in the longest one, the
 updates, and since the setup the updates whose words were compared, those that differed,
 the excerpts started over, the most windows without power; what the loops were told) and a
@@ -316,7 +319,7 @@ def _judge(lines, period, slots, row, cache, jobs) -> tuple[list[str], list[str]
         raise NoVerdict(f"the SERVICE line names an excerpt of {excerpt} dumps in a run "
                         f"{'with' if loops else 'without'} the loops")  # fmt: skip
 
-    start, s, k_lines, t, l, q, x, w_lines, m_lines = {}, {}, {}, {}, {}, {}, {}, {}, []
+    start, s, k_lines, t, l, q, x, w_lines, m_lines, m_sets = {}, {}, {}, {}, {}, {}, {}, {}, [], {}
     for line in lines[2:-1]:
         kind, v = fields(line)
         if kind in ("SERVICE", "END"):
@@ -332,6 +335,7 @@ def _judge(lines, period, slots, row, cache, jobs) -> tuple[list[str], list[str]
         elif kind == "K":
             once(k_lines, v[0], (v[1], v[2]), line)
         elif kind == "M":
+            once(m_sets.setdefault(v[1], {}), v[2], v[0], line)
             m_lines.append(v)
         elif kind == "W":
             once(w_lines, v[0], v[1:], line)
@@ -350,6 +354,10 @@ def _judge(lines, period, slots, row, cache, jobs) -> tuple[list[str], list[str]
         raise NoVerdict("a line of the loops in a run without them")
     if m_lines and not set_read:
         raise NoVerdict("a measurement set in a run without the set read")
+    # a set is printed whole, a line for every slot, in the second it was read in
+    for seq, of_slot in m_sets.items():
+        if len(of_slot) != n_slots or len(set(of_slot.values())) != 1 or not set(of_slot.values()) <= set(secs):
+            raise NoVerdict(f"measurement set {seq}: not one line for every slot in a second of the run")
 
     # what the model must give: each slot's stream through the last count that is compared,
     # and its latches up to the mark
@@ -409,8 +417,11 @@ def _judge(lines, period, slots, row, cache, jobs) -> tuple[list[str], list[str]
         first = next((sec for sec in secs if table[sec][i]), None)
         if first is not None:
             reasons.append(f"second {first}: " + what.format(table[first][i]))
-    if set_read and not m_lines:
-        reasons.append("no measurement set was read")
+    if set_read:
+        read = {v[0] for v in m_lines}
+        first = next((sec for sec in secs if sec not in read), None)
+        if first is not None:
+            reasons.append(f"second {first}: no measurement set was read")
     if loops:
         points = [[(s[sec, k][0], s[sec, k][2]) for sec in secs] for k in range(n_slots)]
         reasons += _loops(x, w_lines, secs, points, excerpt)
