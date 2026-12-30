@@ -260,9 +260,11 @@ What runs where:
   that was not shown in time is told.
 - **At a strobe**: the measurement period is a hundred code periods, so the core's own
   strobes come at the session's rate, and each real set is read and checked as without
-  the chain. A set of the excerpt goes into the chain at a strobe that finds every slot
-  at the dump that was under way at that set (a slot that is there takes no more dumps of
-  its track until then), so no record depends on the periods of the board's slots.
+  the chain. The program asks for the set every 5 ms, so that a set is in hand within
+  the dumps the chain keeps a slot's state for. A set of the excerpt goes into the chain
+  at a strobe that finds every slot at the dump that was under way at that set (a slot
+  that is there takes no more dumps of its track until then), so no record depends on
+  the periods of the board's slots.
 - **Between passes** (a task of its own below the link's and the traffic's, or the bare
   loop between two passes): the blocks into the store, the set's epoch, its fix, and
   every record of the log into the console's queue.

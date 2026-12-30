@@ -238,7 +238,7 @@ def test_the_chain_builds_without_a_kernel_and_the_default_build_has_none():
 def test_with_the_chain_the_strobe_comes_every_hundred_code_periods():
     needs_cross()
     needs_submodules()
-    strobe = "-DSERVICE_MEAS_SAMPLES=2400000u -DSERVICE_SET_US=50000u"
+    strobe = "-DSERVICE_MEAS_SAMPLES=2400000u -DSERVICE_SET_US=5000u"
     run = make("-n", "-B", "build/obj/service.o", "build/obj/service_rtos.o", "KERNEL=1", *OBS_ROW, "PERIOD_SAMPLES=24000")
     assert run.returncode == 0, run.stdout + run.stderr
     compiled = [line for line in run.stdout.splitlines() if "-c targets/nucleo-h723zg/service" in line]
