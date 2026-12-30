@@ -84,6 +84,7 @@ async def closed_loop_rtl(dut):
     results = [acquire_l1ca(head, FS, F_IF, prn) for prn in range(1, 33)]
     best = max(results, key=lambda a: a.cn0 if a.detected else -1.0)
     assert best.detected
+    reference = frozen_track("L1CA", best.prn)
     x = read_samples(path, FS, iq=False, duration=DURATION).real
     codes = to_sign_mag(x)
     chip_rate = CA_CHIP_RATE * (1 + best.doppler / L1_FREQ)
@@ -160,7 +161,7 @@ async def closed_loop_rtl(dut):
     assert_dumps_equal(dumps, expected, ignore_sample=True)
 
     # from 2 s: the pull-ins differ by design
-    dopp_rms, code_max = compare_with_pyrx(history, frozen_track("L1CA", best.prn), FS, t_from=2.0)
+    dopp_rms, code_max = compare_with_pyrx(history, reference, FS, t_from=2.0)
     dut._log.info(f"PRN {best.prn}: Doppler RMS {dopp_rms:.3f} Hz, code max {code_max:.4f} chips")
     assert dopp_rms < 0.1  # the same window and bounds as the model loop test
     assert code_max < 0.001
@@ -181,6 +182,7 @@ PILOT_DURATION = 1.0
 @cocotb.test()
 async def closed_loop_rtl_pilot(dut):
     spec, prn = L5, PILOT_PRN
+    ref = frozen_track(spec.name, prn)
     path = captures_dir(PILOT_RECORDING) / PILOT_RECORDING
     # the model's own loop from the acquisition: the sync comes 1.5 s in
     handover = pilot_handover(path, spec, prn, PILOT_AFTER_SYNC)
@@ -272,7 +274,6 @@ async def closed_loop_rtl_pilot(dut):
     assert_dumps_equal(dumps, [replace(d, sample=-1) for d in expected])
     assert model_tracker.doppler == tracker.doppler
 
-    ref = frozen_track(spec.name, prn)
     dopp_rms, code_max = compare_with_pyrx(history, ref, FS, t_from=0.0, spec=spec)
     dut._log.info(
         f"{spec.name} PRN {prn}: Doppler RMS {dopp_rms:.4f} Hz, code max {code_max:.5f} chips"

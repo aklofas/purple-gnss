@@ -23,7 +23,6 @@ Needs `PYRX_CAPTURES`. The sample codes (4.3 GB for both sets) are written to `-
 """
 
 import argparse
-import hashlib
 import multiprocessing
 import os
 import shutil
@@ -70,26 +69,41 @@ def parse(name: str) -> tuple[str, int]:
     return set_name, GRIDS[grid]
 
 
+HERE = Path(__file__).parent
+STREAMS, SESSIONS, LOGS = (
+    baseline.listed(HERE / f"{kind}_of_record.sha256") for kind in ("streams", "sessions", "logs")
+)
+OBS = baseline.listed(Path(baseline.__file__).parent / "golden" / "obs_baselines.sha256")
+
+
+def acquisition(set_name: str) -> dict:
+    """A set's frozen acquisition results, of the listed file."""
+    return baseline.read(baseline.frozen(captures(), f"acq/{set_name}.acq"))
+
+
 def track_names(set_name: str) -> list[str]:
     """A set's loop tracks, in the order of its acquisition file."""
-    acq = baseline.read(captures() / FROZEN / "acq" / f"{set_name}.acq")
-    return freeze_set.tracks(set_name, acq, loops_only=True)
+    return freeze_set.tracks(set_name, acquisition(set_name), loops_only=True)
+
+
+def stream_file(name: str) -> Path:
+    """Where a stream of record is kept, its bytes the listed ones."""
+    return baseline.kept(captures() / RECORD / f"{name}.stream", STREAMS[f"{name}.stream"])
 
 
 def streams_of(set_name: str) -> dict[str, tuple[stream.Header, np.ndarray]]:
     """A set's streams of record, by track."""
-    folder = captures() / RECORD
-    return {name: stream.read(folder / f"{name}.stream") for name in track_names(set_name)}
+    return {name: stream.read(stream_file(name)) for name in track_names(set_name)}
 
 
 def session_file(name: str) -> Path:
-    """Where a session of record is kept."""
-    return captures() / RECORD / "sessions" / f"{name}.session"
+    """Where a session of record is kept, its bytes the listed ones."""
+    return baseline.kept(captures() / RECORD / "sessions" / f"{name}.session", SESSIONS[f"{name}.session"])
 
 
 def log_file(name: str) -> Path:
-    """Where a session's log of record is kept."""
-    return captures() / RECORD / "logs" / f"{name}.log"
+    """Where a session's log of record is kept, its bytes the listed ones."""
+    return baseline.kept(captures() / RECORD / "logs" / f"{name}.log", LOGS[f"{name}.log"])
 
 
 def data_sets(log: bytes) -> tuple[DataSet, ...]:
@@ -116,9 +130,8 @@ def log_of(name: str, folder: Path | None = None) -> bytes:
 
 def frozen_tracks(set_name: str) -> dict:
     """A set's reference tracks of `pyrx`, by track."""
-    folder = captures() / FROZEN / "tracks"
     return {
-        name: baseline.to_track(baseline.read(folder / f"{name}.track"))
+        name: baseline.to_track(baseline.read(baseline.frozen(captures(), f"tracks/{name}.track")))
         for name in track_names(set_name)
     }
 
@@ -127,7 +140,7 @@ def baseline_cells(name: str) -> tuple[int, dict]:
     """(The clock at sample 0 in ms of the week, the cells) of `pyrx`'s reference
     observations of a set at a grid: (satellite, RINEX signal, ms of the week) to
     (pseudorange, phase, Doppler, C/N0, loss-of-lock indicator)."""
-    b = baseline.read(captures() / FROZEN / "obs" / f"{name}.obsb")
+    b = baseline.read(baseline.kept(captures() / FROZEN / f"obs/{name}.obsb", OBS[f"obs/{name}.obsb"]))
     signals = [s.decode() for s in b["signals"]]
     cells, row = {}, 0
     for e, tow in enumerate(b["joint_tow"]):
@@ -192,14 +205,14 @@ def _job(job):
     indexes `at`: (track, the latches as rows of five words, the count of dumps)."""
     name, at, limit, work = job
     set_name, signal, _ = freeze_set.parse(name)
-    acq = baseline.read(captures() / FROZEN / "acq" / f"{set_name}.acq")
+    acq = acquisition(set_name)
     codes = np.load(Path(work) / f"{set_name}_{BAND[signal]}.npy", mmap_mode="r")
     ch, tracker = record_streams.started(name, acq)
     recorder = record_streams.Recorder(ch, tracker, freeze_set.first_sample(set_name))
     latched: list[Measurement] = []
     track_model(ch, recorder, codes[:limit], strobes=tuple(at), latched=latched)
     rows = recorder.records()
-    _, want = stream.read(captures() / RECORD / f"{name}.stream")
+    _, want = stream.read(stream_file(name))
     if len(rows) > len(want) or stream.first_difference(rows, want[: len(rows)]) is not None:
         raise SystemExit(f"{name}: the run does not give the stream of record's dumps again")
     if [m.sample for m in latched] != list(at[: len(latched)]):
@@ -237,10 +250,7 @@ def record(name: str, work: Path, run) -> tuple[session.Header, list[session.Lat
     maps a function over jobs, in order."""
     set_name, _ = parse(name)
     streams = streams_of(set_name)
-    folder = captures() / RECORD
-    digests = {
-        t: hashlib.sha256((folder / f"{t}.stream").read_bytes()).hexdigest() for t in streams
-    }
+    digests = {t: STREAMS[f"{t}.stream"] for t in streams}
     first = freeze_set.first_sample(set_name)
     l1 = [t for t, (h, _) in streams.items() if h.signal == "L1CA"]
     at = first_tagged_strobe(name, streams)

@@ -33,7 +33,7 @@ DIGESTS = Path(__file__).parent / "streams_of_record.sha256"
 LISTED = dict(reversed(line.split()) for line in DIGESTS.read_text().splitlines())
 STREAMS = [Path(name).stem for name in LISTED]
 L1 = [n for n in STREAMS if "-L1CA-" in n]
-HEADS = ["parked-L1CA-29", "parked-L5-18", "parked-E5A-11"]
+HEADS = ["parked-L1CA-29", "parked-L5-18", "parked-E5A-11", "drive-E5A-13"]
 HEAD_SECONDS = 3.0
 
 pytestmark = pytest.mark.needs_captures(RECORD)
