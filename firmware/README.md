@@ -302,6 +302,10 @@ at that count no more of them than it says.
 | `DIFFERS`            | 1    | a record is not the log's (the first one is named), a frame arrived damaged, or records are missing that the program does not count as dropped |
 | `NOTHING TO COMPARE` | 2    | no whole run in the capture, no record, or no line with the program's counts |
 
+The run is the one `check_service.py` judges, the first after the program's last banner
+in the capture ([Service rows](#service-rows)); a reference that is not a log of the
+model's is nothing to compare with either.
+
 ## Building and testing on a host
 
 The tests need a C compiler, `arm-none-eabi-gcc`, `qemu-system-arm`, the three submodules,
@@ -480,8 +484,9 @@ printf '1 7 0\n1 7 1\n' | CLOCK=pll MOVER=dma BENCH=tools/bench_l5.sh tools/matr
 ### Service rows
 
 `service_row.sh ROW [VAR=value ...]` builds and flashes `service` with the row's variables
-(the table above; each left out has its default), starts the program again, records its
-console for the run's seconds and ten more and judges the record with `check_service.py`,
+(the table above; each left out has its default), begins the record of its console, starts
+the program again, records for the run's seconds and ten more from the banner the program
+prints at its start, and judges the record with `check_service.py`,
 which replays the run through the model. It prints one line, the row, its variables and
 the verdict, and exits 0, 1 or 2:
 
@@ -491,6 +496,13 @@ the verdict, and exits 0, 1 or 2:
 | `DOES NOT HOLD`     | 1    | something of that went wrong, and the reasons follow; a slot that was marked is compared through its mark and left out from there on |
 | `UNMARKED MISMATCH` | 2    | a slot's dumps or latches differ from the model's with no mark before: the service returned wrong data without knowing |
 | `NO VERDICT`        | 2    | the record is not one whole run of the row asked for, or the row could not be built, flashed or recorded |
+
+The run judged is the first one after the last banner in the record, which is the run
+the row's restart began: what an earlier program sent comes before that banner. A record
+without the banner, or whose first run after it ended in a failure (`SETUP_FAILED`,
+`RATIO_FAILED`, `OPEN_FAILED` and the like) or without its `END` line, gets no verdict,
+with the line the run ended on. Any other run in the record that ended, whole or in a
+failure, is named in a line before the verdict and is not judged.
 
 A row with `LOOPS=1` is built without the stand-in and judged with the loops' lines as
 well. The program's `SERVICE` line says whether the loops are in it, and the length of an

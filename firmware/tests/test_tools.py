@@ -9,6 +9,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 
 import numpy as np
 import pytest
@@ -383,13 +384,73 @@ def test_the_console_is_saved_as_its_bytes(tmp_path):
     assert saved.read_bytes() == capture
 
 
-@pytest.mark.parametrize("args", [(), ("5",), ("5", "out", "more"), ("soon", "out"), ("0", "out"), ("inf", "out")])
+def read_console(monkeypatch, tmp_path, reads: list[bytes], *args):
+    """Run the console reader on a port that gives `reads` one by one and then nothing,
+    each read 10 ms long. Returns the file, and what the file held at each read."""
+    import readcon
+
+    saved, held = tmp_path / "console.log", []
+
+    class Port:
+        def __init__(self, port, baud, timeout):
+            self.reads = list(reads)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def reset_input_buffer(self):
+            pass
+
+        def read(self, n):
+            held.append(saved.read_bytes() if saved.exists() else None)
+            time.sleep(0.01)
+            return self.reads.pop(0) if self.reads else b""
+
+    monkeypatch.setattr(readcon.serial, "Serial", Port)
+    monkeypatch.setenv("PORT", "none")
+    monkeypatch.setattr(sys, "argv", ["readcon.py", *args[:1], str(saved), *args[1:]])
+    readcon.main()
+    return saved, held
+
+
+def test_the_console_reader_makes_its_file_at_the_port_s_opening_and_writes_each_read(monkeypatch, tmp_path):
+    # a script that started the reader sees by the file that the record runs, and a reader
+    # that is stopped leaves what it read
+    saved, held = read_console(monkeypatch, tmp_path, [b"abc", b"\xff\x00def", b"g"], "0.2")
+    assert saved.read_bytes() == b"abc\xff\x00defg"
+    assert held[:4] == [b"", b"abc", b"abc\xff\x00def", b"abc\xff\x00defg"]
+
+
+def test_the_console_reader_counts_its_seconds_from_a_banner(monkeypatch, tmp_path, capsys):
+    import readcon
+
+    # the banner comes 0.3 s after the port's opening, in two reads: 0.2 s more are read
+    quiet = [b"M 0x00000008\r\n", *[b""] * 29]
+    after = [b"OPTIONS program\r\n"] * 15 + [b"SERVICE\r\n"] * 30
+    began = time.monotonic()
+    saved, _ = read_console(monkeypatch, tmp_path, [*quiet, b"\r\nprog", b"ram: four lanes\r\n", *after], "0.2", "program:")
+    assert 0.5 <= time.monotonic() - began < 3
+    text = saved.read_bytes()
+    assert text.startswith(b"M 0x00000008\r\n\r\nprogram: four lanes\r\n") and 15 <= text.count(b"\r\n") - 3 < 30
+    # without the banner the reader says so and ends with a status of its own
+    monkeypatch.setattr(readcon, "WAIT", 0.2)
+    with pytest.raises(SystemExit) as e:
+        read_console(monkeypatch, tmp_path, [b"program without its colon\r\n"], "5", "program:")
+    assert e.value.code == 3 and capsys.readouterr().out == "the console did not print 'program:' in 0.2 seconds\n"
+    assert saved.read_bytes() == b"program without its colon\r\n"
+
+
+@pytest.mark.parametrize("args", [(), ("5",), ("5", "out", "a", "more"), ("soon", "out"), ("0", "out"), ("inf", "out"),
+                                  ("5", "out", "")])  # fmt: skip
 def test_the_console_reader_refuses_what_is_not_seconds_and_a_file(tmp_path, args):
     (tmp_path / "serial.py").write_text("")  # refused before a port is opened
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(tmp_path), os.environ.get("PYTHONPATH", "")])}
     run = subprocess.run([sys.executable, str(FIRMWARE / "tools" / "readcon.py"), *args],
                          env=env, capture_output=True, text=True, check=False, cwd=tmp_path)  # fmt: skip
-    assert (run.returncode, run.stderr) == (2, "usage: readcon.py SECONDS FILE\n")
+    assert (run.returncode, run.stderr) == (2, "usage: readcon.py SECONDS FILE [BANNER]\n")
     assert sorted(p.name for p in tmp_path.iterdir() if p.name != "__pycache__") == ["serial.py"]
 
 
@@ -775,8 +836,17 @@ def service_console(seconds: int = 3, set_read: int = 0, loops: int = 0, excerpt
     return [*lines, f"END {word(seconds)}"]
 
 
-def judge_service(lines: list[str], **row) -> check_service.Verdict:
-    return check_service.judge("\n".join(lines) + "\n", SPERIOD, SSLOTS, service_row(**row), jobs=1)
+# what a restart prints before the first run: an empty line, the banner, the options
+START = ["", f"{check_service.PROGRAM}: OCTOSPI1 four data lanes, CLK 200 MHz / 0x00000008",
+         check_service.options_line(SROW)]  # fmt: skip
+
+
+def capture_of(lines: list[str], start=START) -> bytes:
+    return "".join(line + "\r\n" for line in [*start, *lines]).encode()
+
+
+def judge_service(lines: list[str], start=START, **row) -> check_service.Verdict:
+    return check_service.judge(capture_of(lines, start), SPERIOD, SSLOTS, service_row(**row), jobs=1)
 
 
 def test_a_made_up_console_of_the_model_holds():
@@ -789,27 +859,62 @@ def test_a_made_up_console_of_the_model_holds():
     assert judge_service(lines).line() == "HOLDS"
 
 
-def test_the_last_whole_run_of_a_record_is_judged():
+def test_the_first_run_after_the_last_banner_is_judged():
     # What a board's record holds: bytes of the program that ran before, the run the
     # restart cut short, the start's own lines, the run, and the beginning of the next.
     run = service_console()
-    start = ["", "nucleo-evn-service: OCTOSPI1 four data lanes, CLK 200 MHz / 0x00000008", run[0]]
-    record = ["ch 0 dump 0x00000001 0x0000016F", "x00000001 MOVER 0x00000000 KE", *run[:2], *start, *run, *run[:9]]
-    assert judge_service(record).line() == "HOLDS"
-    # of two whole runs the last one: what was sent before the record began comes first
+    record = ["ch 0 dump 0x00000001 0x0000016F", "x00000001 MOVER 0x00000000 KE", *run[:2], *START, *run, *run[:9]]
+    v = judge_service(record, start=[])
+    assert (v.line(), v.others) == ("HOLDS", [])
+    # of two whole runs after the banner the first one, and the other is named
     bad = replaced(run, s_line(1, 0), s_line(1, 0, crc=5))
-    assert judge_service([*bad, *run]).status == 0
-    assert judge_service([*run, *bad]).unmarked_mismatch
+    assert judge_service([*bad, *run]).unmarked_mismatch
+    v = judge_service([*run, *bad])
+    assert (v.line(), v.others) == ("HOLDS", ["not judged, a run after it: 1 whole"])
+    # a first run that failed is the row's run: no later one is judged in its place
+    failed = [*run[:2], "SETUP_FAILED 0x00000001 0x00000003"]
+    v = judge_service([*failed, *run])
+    assert v.no_verdict and v.reasons == ["the first run after the banner ended with SETUP_FAILED 0x00000001 0x00000003"]
+    refused = [run[0], "REFUSED N_CHANNELS 0x00000001"]
+    assert judge_service([*refused, *refused]).reasons == [
+        "the first run after the banner ended with REFUSED N_CHANNELS 0x00000001"
+    ]
+    v = judge_service([*run, *failed, *refused, *failed, *run[:4]])
+    assert (v.line(), v.others) == ("HOLDS", ["not judged, a run after it: 1 ended with REFUSED, 2 ended with SETUP_FAILED"])
+    # what ran before the restart is another program's: named, whatever it did
+    v = judge_service([*failed, *failed, *bad, *run[:6], *START, *run, *run[:3]], start=[])
+    assert (v.line(), v.others) == ("HOLDS", ["not judged, a run before the banner: 2 ended with SETUP_FAILED, 1 whole"])
+    # two restarts: the last one's run
+    assert judge_service([*bad[:9], *START, *run]).line() == "HOLDS"
+    assert judge_service([*run, *START, *bad]).unmarked_mismatch
+    # a record that began after the restart cannot tell the run from an earlier program's
+    v = judge_service(run, start=[])
+    assert v.no_verdict and v.reasons == ["no banner of the service program in the log: the record must begin before the restart"]
+    for lines in ([], run[:1], ["pass 0x00000001", "end pass"]):
+        assert judge_service(lines).reasons == ["no run after the program's banner"]
     # a start inside a run leaves no whole run
-    v = judge_service([*run[:5], *start, *run[:7]])
+    v = judge_service([*run[:5], *START, *run[:7]])
     assert v.no_verdict and v.reasons == ["the run has no END line"]
-    # and a line of the start inside a whole run is not the program's
-    assert judge_service([*run[:5], start[1], *run[5:]]).no_verdict
+    assert judge_service(run[:-1]).reasons == ["the run has no END line"]
+    # and a banner inside a whole run leaves none after it
+    assert judge_service([*run[:5], START[1], *run[5:]]).reasons == ["no run after the program's banner"]
+
+
+def test_the_checker_prints_the_other_runs_before_its_verdict(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(gen_service, "BUILD", tmp_path)
+    gen_service.main([str(SPERIOD), "--short", "2", "--long", "2", "--short-len", "64", "--long-len", "128"])
+    run = service_console()
+    log = tmp_path / "row.log"
+    log.write_bytes(capture_of([*run, *run[:2], "RATIO_FAILED 0x0000004B", *run[:5]]))
+    args = [str(log), "--slots", str(tmp_path / "service_slots.json"), "--cache", str(tmp_path / "cache"),
+            "--options", *map(str, SROW), "--seconds", "3", "--build-id", f"{BUILD_ID:X}", "--channels", "10"]  # fmt: skip
+    capsys.readouterr()
+    assert check_service.main(args) == 0
+    assert capsys.readouterr().out == "not judged, a run after it: 1 ended with RATIO_FAILED\nHOLDS\n"
 
 
 def test_the_model_s_streams_come_from_ten_processes_too():
-    text = "\n".join(service_console()) + "\n"
-    assert check_service.judge(text, SPERIOD, SSLOTS, service_row()).status == 0
+    assert check_service.judge(capture_of(service_console()), SPERIOD, SSLOTS, service_row()).status == 0
 
 
 def test_a_wrong_crc_without_a_mark_is_an_unmarked_mismatch():
@@ -924,7 +1029,6 @@ def test_a_torn_or_missing_line_is_no_verdict():
         "the end missing": good[:-1],
         "the end of another second": [*good[:-1], f"END {word(2)}"],
         "no run at all": ["pass 0x00000001", "end pass"],
-        "the run's first line missing": good[1:],
         "the slots' line missing": replaced(good, good[1], None),
         "a slot's start missing": replaced(good, good[3], None),
         "a line of another program": [*good[:5], "ch 0 SLOT 0x00000000", *good[5:]],
@@ -1062,15 +1166,15 @@ def test_the_service_checker_s_exit_status(tmp_path, monkeypatch, capsys):
         (replaced(service_console(), s_line(1, 0), s_line(1, 0, crc=1)), 2, "UNMARKED MISMATCH"),
         (service_console()[:-1], 2, "NO VERDICT"),
     ):
-        log.write_text("\n".join(lines) + "\n")
+        log.write_bytes(capture_of(lines))
         assert check_service.main(args) == status
         assert capsys.readouterr().out.splitlines()[-1].startswith(last)
     assert (tmp_path / "cache").is_dir()
     # a saved console with records of the receiver's log between its lines reads the same
-    log.write_bytes(spliced(service_console()))
+    log.write_bytes(capture_of([]) + spliced(service_console()))
     assert check_service.main(args) == 0
     assert capsys.readouterr().out.splitlines()[-1] == "HOLDS"
-    marked_too = spliced(marked(service_console(), 1, 14))
+    marked_too = capture_of([]) + spliced(marked(service_console(), 1, 14))
     log.write_bytes(marked_too)
     assert check_service.main(args) == 1
     capsys.readouterr()
@@ -1088,9 +1192,11 @@ def test_a_row_script_names_no_fixed_port_or_path(script):
     assert 'cd "$(dirname "$0")/.."' in text
 
 
-def stubs(tmp_path, verdict: str, status: int, flash: str = "verified successfully", records=("EQUAL", 0)):
+def stubs(tmp_path, verdict: str, status: int, flash: str = "verified successfully", records=("EQUAL", 0),
+          reader: str = 'echo console > "$3"'):  # fmt: skip
     """A make and an interpreter that stand in for the board: each writes down how it was
-    called; the checker's stand-in prints `verdict` and exits `status`, and the stand-in of
+    called; the reader's stand-in does `reader`, by default it makes the console's file;
+    the checker's stand-in prints `verdict` and exits `status`, and the stand-in of
     the checker of the chain's records prints and exits with `records`. The make also
     writes down the number of its words (`words`). The interpreter
     also writes down the BAUD of its environment (`bauds`) and its build directory
@@ -1109,7 +1215,7 @@ def stubs(tmp_path, verdict: str, status: int, flash: str = "verified successful
         f'echo "$1 ${{BAUD:-none}}" >> {tmp_path / "bauds"}\n'
         f'echo "$1 ${{FIRMWARE_BUILD:-none}}" >> {tmp_path / "builds"}\n'
         'case $1 in\n'
-        '  tools/readcon.py) [ "$3" = /dev/null ] || echo console > "$3" ;;\n'
+        f"  tools/readcon.py) {reader} ;;\n"
         f'  tools/check_service.py) echo "a reason of its own"; echo "{verdict}"; exit {status} ;;\n'
         f'  tools/check_obs.py) echo "what was compared"; echo "{records[0]}"; exit {records[1]} ;;\n'
         "esac\n"
@@ -1160,7 +1266,7 @@ def test_service_row_exit_statuses(tmp_path, verdict, status):
     assert made.endswith(wanted) and reset
     # recorded for the run and ten seconds more, and that record judged as the row built
     console = tmp_path / "rows" / "B4.console"
-    assert read == f"python tools/readcon.py 15 {console}"
+    assert read == f"python tools/readcon.py 15 {console} nucleo-evn-service:"
     assert checked == (f"python tools/check_service.py {console} --options 1 7 0 1 0 1 0 1 --seconds 5 "
                        "--set 0 --bulk 0 --standin 1 --loops 0 --build-id 1b859a70 --channels 10")  # fmt: skip
     # the board is started again while the record runs
@@ -1232,6 +1338,20 @@ def test_service_row_gives_no_verdict_without_a_verified_flash(tmp_path):
     calls, env = stubs(tmp_path, "HOLDS", 0, flash="Error: no target")
     run = run_service_row(env, "A1")
     assert run.returncode == 2 and run.stdout.startswith("A1 ") and "NO VERDICT (flash not verified" in run.stdout
+    assert "check_service" not in calls.read_text()
+
+
+@pytest.mark.parametrize(("reader", "why", "started_again"), [
+    ("exit 1", "the console could not be read", False),  # the port did not open: no file
+    ('echo console > "$3"; exit 1', "the console could not be read", True),
+    ('echo console > "$3"; exit 3', "the program's banner did not come after the restart", True),
+])  # fmt: skip
+def test_service_row_gives_no_verdict_without_a_record_from_the_banner_on(tmp_path, reader, why, started_again):
+    calls, env = stubs(tmp_path, "HOLDS", 0, reader=reader)
+    run = run_service_row(env, "A1", "SECONDS=1")
+    assert run.returncode == 2 and f"NO VERDICT ({why}" in run.stdout, run.stdout
+    # a reader that could not open the console ends the row before the board is started again
+    assert ("make reset" in calls.read_text().splitlines()) == started_again
     assert "check_service" not in calls.read_text()
 
 
@@ -1508,7 +1628,7 @@ def test_the_service_checker_takes_the_loops_from_its_command_line(tmp_path, mon
     monkeypatch.setattr(gen_service, "BUILD", tmp_path)
     gen_service.main([str(SPERIOD), "--short", "2", "--long", "2", "--short-len", "64", "--long-len", "128"])
     log = tmp_path / "row.log"
-    log.write_text("\n".join(service_console(loops=1)) + "\n")
+    log.write_bytes(capture_of(service_console(loops=1)))
     args = [str(log), "--slots", str(tmp_path / "service_slots.json"), "--cache", str(tmp_path / "cache"),
             "--options", *map(str, SROW), "--seconds", "3", "--build-id", f"{BUILD_ID:X}", "--channels", "10"]  # fmt: skip
     for more, status, last in (
@@ -1969,7 +2089,7 @@ def obs_console(frames: list[bytes], **told) -> bytes:
     line counting every record the console holds unless told otherwise."""
     half = len(frames) // 2
     lines = [(line + "\r\n").encode() for line in service_console(2, loops=1)]
-    head, second, end = lines[:3], lines[3:-1], lines[-1]
+    head, second, end = [capture_of([]), *lines[:3]], lines[3:-1], lines[-1]
     return b"".join([*head, *frames[:half], *second[:4], _o_line(1, half), *frames[half:], *second[4:],
                      _o_line(2, **({"records": len(frames)} | told)), end])  # fmt: skip
 
@@ -2096,18 +2216,41 @@ def test_a_record_damaged_or_lost_on_the_way_differs():
                                         "its records are then another log's")  # fmt: skip
 
 
-def test_the_last_whole_run_s_records_are_the_ones_compared():
+def test_the_records_compared_are_those_of_the_run_the_service_checker_judges():
     from fpgamodel import obslog
 
     log = _made_log()
     other = [obslog.frame(obslog.REC_EVENT, bytes([3, 255]))]
-    run = obs_console(log)
-    # a run before it with records of its own, and the beginning of the next
-    capture = obs_console(other) + b"\r\nnucleo-evn-service: OCTOSPI1\r\n" + run + run[:400] + other[0]
-    assert check_obs.judge(capture, b"".join(log))[0] == 0
-    assert check_obs.judge(run + obs_console(other), b"".join(log))[0] == 1
-    assert check_obs.last_run(run[:-12]) is None and check_obs.last_run(b"") is None
-    assert check_obs.last_run(obs_console(other) + run[:-12]) == obs_console(other)
+    start = capture_of([])
+    run, another = obs_console(log)[len(start) :], obs_console(other)[len(start) :]
+    assert start + run == obs_console(log)
+    # a run before the restart with records of its own, and the beginning of the next
+    capture = another + start + run + run[:400] + other[0]
+    status, lines = check_obs.judge(capture, b"".join(log))
+    assert (status, lines[0]) == (0, "not judged, a run before the banner: 1 whole")
+    assert check_service.find_run(capture).capture == run
+    # of two runs after the banner the first
+    assert check_obs.judge(start + run + another, b"".join(log))[0] == 0
+    assert check_obs.judge(start + another + run, b"".join(log))[0] == 1
+    # and no run where the service checker finds none, in its words
+    head = run[: run.index(b"\r\n", run.index(b"SERVICE ")) + 2]
+    for cut, why in ((start + run[:-12], "the run has no END line"), (b"", "no banner of the service program in the log"),
+                     (run, "no banner of the service program in the log"),
+                     (start + head + b"SETUP_FAILED 0x00000001 0x00000002\r\n" + run, "the first run after the banner ended with SETUP_FAILED")):  # fmt: skip
+        status, lines = check_obs.judge(cut, b"".join(log))
+        assert status == 2 and len(lines) == 1 and lines[0].startswith(f"NOTHING TO COMPARE ({why}"), lines
+    # a record the restart cut short, at a line's start, takes none of the next run's lines
+    # with it: the run is found in the bytes, before a record is taken out of them
+    cut = another[: another.index(other[0]) + len(other[0]) // 2]
+    assert console.text_of(cut + start + run).count("OPTIONS ") == 1  # the cut record swallows the next lines
+    assert check_service.find_run(cut + start + run).capture == run
+    assert check_obs.judge(cut + start + run, b"".join(log))[0] == 0
+    # a record that stands before the END line with no line feed between them is the run's
+    end = run.rfind(b"END ")
+    one_more = run[:end].replace(_o_line(2, records=len(log)), _o_line(2, records=len(log) + 1)) + log[0] + run[end:]
+    found = check_service.find_run(start + one_more)
+    assert found.capture == one_more and check_service.lines_of(found.capture)[-1] == "END 0x00000002"
+    assert check_obs.judge(start + one_more, b"".join(log))[1][0].startswith(f"{len(log) + 1} records of the run")
 
 
 def test_a_console_without_records_or_a_log_without_any_is_nothing_to_compare(tmp_path, capsys):
@@ -2115,7 +2258,7 @@ def test_a_console_without_records_or_a_log_without_any_is_nothing_to_compare(tm
     capture = obs_console(log)
     reference = b"".join(log)
     cases = {
-        "no whole run": (capture[:-12], reference),
+        "the run has no END line": (capture[:-12], reference),
         "no line of the observation chain": (b"".join(line for line in capture.splitlines(keepends=True) if not line.startswith(b"O ")), reference),
         "no record": (obs_console([]), reference),
         "the reference is no log": (capture, b"".join(log[1:])),

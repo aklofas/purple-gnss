@@ -227,7 +227,7 @@ def service(name: str) -> SimpleNamespace:
             kind, values = check_service.fields(line)
             lines.setdefault(kind, []).append(values)
     return SimpleNamespace(text=text, lines=lines, frames=read_frames(frames), period=period, slots=slots, raw=raw,
-                           verdict=check_service.judge(text, period, slots, row, jobs=1))  # fmt: skip
+                           verdict=check_service.judge(raw, period, slots, row, jobs=1))  # fmt: skip
 
 
 @pytest.mark.parametrize("name", ["service-4-holds", "service-1-holds"])
