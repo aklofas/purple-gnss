@@ -130,24 +130,39 @@ paths:
 	@echo "CMSIS_DEVICE=$(CMSIS_DEVICE)"
 	@echo "FREERTOS_KERNEL=$(FREERTOS_KERNEL)"
 
-# Rebuild when an option or a path changes: each stamp file is rewritten, while make reads
-# this file, only when its text is no longer the one asked for.
-stamp = $(shell mkdir -p $(BUILD)/obj; echo "$(2)" | cmp -s - $(BUILD)/$(1) || echo "$(2)" > $(BUILD)/$(1))
-$(call stamp,options,$(CMSIS_CORE) $(CMSIS_DEVICE) $(FREERTOS_KERNEL) \
+# Rebuild when an option, a path, a flag or a compiler changes: a stamp file holds a text,
+# and its rule, which runs in every make that needs the stamp (a dry run too, so that it
+# names what a build would do), writes the file only when the text is no longer the one
+# asked for. What depends on the stamp is then older than it.
+cc_id = $(shell $(1) --version 2> /dev/null | head -n 1)
+options_STAMP = $(CMSIS_CORE) $(CMSIS_DEVICE) $(FREERTOS_KERNEL) \
     QUAD=$(QUAD) PRESCALER=$(PRESCALER) SSHIFT=$(SSHIFT) IOSPEED=$(IOSPEED) \
     HEADER_ALT=$(HEADER_ALT) PILOT=$(PILOT) CLOCK=$(CLOCK) MOVER=$(MOVER) KERNEL=$(KERNEL) SECONDS=$(SECONDS) \
-    SET_READ=$(SET_READ) BULK=$(BULK) STANDIN=$(STANDIN) LOOPS=$(LOOPS) OBS=$(OBS) BAUD=$(BAUD) .)
-$(call stamp,captures,$(PYRX_CAPTURES))
-$(call stamp,slots,$(PERIOD_SAMPLES))
-$(call stamp,excerpt,$(EXCERPT_DUMPS))
-$(call stamp,session,$(OBS_HZ))
+    SET_READ=$(SET_READ) BULK=$(BULK) STANDIN=$(STANDIN) LOOPS=$(LOOPS) OBS=$(OBS) BAUD=$(BAUD) \
+    PERIOD_SAMPLES=$(PERIOD_SAMPLES) .
+flags_STAMP = $(call cc_id,$(CC)) | $(CFLAGS) | $(SERVICE_CFLAGS) | $(KERNEL_CFLAGS) | $(LDFLAGS)
+core-flags_STAMP = $(call cc_id,$(CC)) | $(CORE_CFLAGS)
+host-flags_STAMP = $(call cc_id,$(HOST_CC)) | $(HOST_CFLAGS) | $(SANITIZE)
+captures_STAMP = $(PYRX_CAPTURES)
+slots_STAMP = $(PERIOD_SAMPLES)
+excerpt_STAMP = $(EXCERPT_DUMPS)
+# gen_session.py writes this stamp too, with the arguments it was run with: a header made
+# by hand for another rate or a shorter excerpt is made again by the next make
+session_STAMP = $(OBS_HZ)
+STAMPS = options flags core-flags host-flags captures slots excerpt session
+quoted = '$(subst ','\'',$(1))'
+$(STAMPS:%=$(BUILD)/%): FORCE
+	+@mkdir -p $(@D) && printf '%s\n' $(call quoted,$($(@F)_STAMP)) | cmp -s - $@ \
+	    || printf '%s\n' $(call quoted,$($(@F)_STAMP)) > $@
+FORCE:
 
 # objects(sources): the object files of a list of sources, one directory for all.
 objects = $(addprefix $(BUILD)/obj/,$(addsuffix .o,$(basename $(notdir $(1)))))
 
 # compile(source, extra flags): the rule for one object.
 define compile
-$(call objects,$(1)): $(1) $(BUILD)/options | paths
+$(call objects,$(1)): $(1) $(BUILD)/options $(BUILD)/flags Makefile | paths
+	@mkdir -p $$(@D)
 	$$(CC) $$(CFLAGS) $(2) -c $$< -o $$@
 endef
 BOARD_SOURCES = $(TARGET)/board.c $(TARGET)/ospi.c $(TARGET)/timebase.c $(TARGET)/report.c \
@@ -184,37 +199,48 @@ $(eval $(call link,service,$(call service_sources,$(KERNEL)),$(SERVICE_CORE_$(LO
 $(eval $(call link,third_party_check,$(call service_sources,1),$(SERVICE_CORE_$(LOOPS))))
 
 # The playback programs are built with the samples they play and the words they load: a
-# header is made again when its generator, the model or the recordings' directory changes.
+# header is made again when its generator, the model, pyrx, the recordings' directory or a
+# recorded file it reads changes. Each generator writes, beside its header, what the board's
+# output is judged by: the two are one rule's targets, made together, and the program's
+# object asks for both, so that a build makes again a header whose other file is gone.
 MODEL = $(wildcard ../fpga/model/src/fpgamodel/*.py)
-$(BUILD)/data.h: tools/gen_data.py tools/paths.py $(MODEL) $(BUILD)/captures
+PYRX = $(wildcard ../pyrx/src/pyrx/*.py)
+GENERATED_FROM = tools/paths.py $(MODEL) $(PYRX)
+ifneq ($(PYRX_CAPTURES),)
+L1_SAMPLES = $(PYRX_CAPTURES)/L1_20211226_082401_24MHz_I.bin
+L5_SAMPLES = $(PYRX_CAPTURES)/L5_20211226_082401_24MHz_IQ.bin
+STREAMS = $(wildcard $(PYRX_CAPTURES)/loops/record/*.stream) ../fpga/model/tests/streams_of_record.sha256
+SESSION = $(PYRX_CAPTURES)/loops/record/sessions/parked-100ms.session
+endif
+$(BUILD)/data.h $(BUILD)/expected.json &: tools/gen_data.py $(GENERATED_FROM) $(BUILD)/captures $(L1_SAMPLES)
 	$(PYTHON) tools/gen_data.py
-$(BUILD)/data_l5.h: tools/gen_data_l5.py tools/paths.py $(MODEL) $(BUILD)/captures
+$(BUILD)/data_l5.h $(BUILD)/expected_l5.json &: tools/gen_data_l5.py $(GENERATED_FROM) $(BUILD)/captures $(L1_SAMPLES) $(L5_SAMPLES)
 	$(PYTHON) tools/gen_data_l5.py L5
-$(BUILD)/data_e5a.h: tools/gen_data_l5.py tools/paths.py $(MODEL) $(BUILD)/captures
+$(BUILD)/data_e5a.h $(BUILD)/expected_e5a.json &: tools/gen_data_l5.py $(GENERATED_FROM) $(BUILD)/captures $(L1_SAMPLES) $(L5_SAMPLES)
 	$(PYTHON) tools/gen_data_l5.py E5A
-$(call objects,$(TARGET)/playback.c): $(BUILD)/data.h
-$(call objects,$(TARGET)/playback_l5.c): $(BUILD)/data_$(PILOT).h
-data: $(BUILD)/data.h $(BUILD)/data_$(PILOT).h
+$(call objects,$(TARGET)/playback.c): $(BUILD)/data.h $(BUILD)/expected.json
+$(call objects,$(TARGET)/playback_l5.c): $(BUILD)/data_$(PILOT).h $(BUILD)/expected_$(PILOT).json
+data: $(BUILD)/data.h $(BUILD)/expected.json $(BUILD)/data_$(PILOT).h $(BUILD)/expected_$(PILOT).json
 
 # The service program is built with its slots: their codes and first steps, and beside the
 # header the same slots for the checker (build/service_slots.json).
-$(BUILD)/service_data.h: tools/gen_service.py tools/schedule.py tools/paths.py $(BUILD)/slots
+$(BUILD)/service_data.h $(BUILD)/service_slots.json &: tools/gen_service.py tools/schedule.py $(GENERATED_FROM) $(BUILD)/slots
 	$(PYTHON) tools/gen_service.py $(PERIOD_SAMPLES)
-$(call objects,$(TARGET)/service.c): $(BUILD)/service_data.h
+$(call objects,$(TARGET)/service.c): $(BUILD)/service_data.h $(BUILD)/service_slots.json
 
 # With the loops it is also built with the excerpts they run on: the first dumps of three
 # streams of record, read from the recordings' directory.
-$(BUILD)/excerpt.h: tools/gen_excerpt.py tools/paths.py $(MODEL) $(BUILD)/captures $(BUILD)/excerpt
+$(BUILD)/excerpt.h: tools/gen_excerpt.py $(GENERATED_FROM) $(BUILD)/captures $(BUILD)/excerpt $(STREAMS)
 	$(PYTHON) tools/gen_excerpt.py $(EXCERPT_DUMPS)
 $(call objects,$(TARGET)/service_loops.c): $(BUILD)/excerpt.h
 
 # With the observation chain it is built with the session excerpt the chain runs on, and
 # beside the header the model's log of that excerpt, which the chain's records are held to
-# (build/session_$(OBS_HZ).olog).
-SESSION = $(PYRX_CAPTURES)/loops/record/sessions/parked-100ms.session
-$(BUILD)/session.h: tools/gen_session.py tools/paths.py $(MODEL) $(BUILD)/captures $(BUILD)/session
+# (build/session_$(OBS_HZ).olog); the header names that log by its digest.
+$(BUILD)/session.h $(BUILD)/session_$(OBS_HZ).olog &: tools/gen_session.py $(GENERATED_FROM) $(BUILD)/captures \
+    $(BUILD)/session $(SESSION) $(STREAMS) ../fpga/model/tests/sessions_of_record.sha256
 	$(PYTHON) tools/gen_session.py $(SESSION) --hz $(OBS_HZ)
-$(call objects,$(TARGET)/service_obs.c): $(BUILD)/session.h
+$(call objects,$(TARGET)/service_obs.c): $(BUILD)/session.h $(BUILD)/session_$(OBS_HZ).olog
 
 # The register header is committed; this writes it again from the model's map.
 regs:
@@ -227,9 +253,9 @@ regs:
 HOST_CFLAGS = -std=c11 -Wall -Wextra -Werror -ffp-contract=off -Ilink -DLINK_DEBUG -fPIC -shared
 SANITIZE = -g -fsanitize=address,undefined -fno-sanitize-recover=all
 HOST_LIB_SOURCES = $(wildcard link/*.c) tests/host/debug_host.c
-$(BUILD)/liblink.so: $(HOST_LIB_SOURCES) $(wildcard link/*.h)
+$(BUILD)/liblink.so: $(HOST_LIB_SOURCES) $(wildcard link/*.h) $(BUILD)/host-flags Makefile
 	$(HOST_CC) $(HOST_CFLAGS) -o $@ $(HOST_LIB_SOURCES)
-$(BUILD)/liblink_san.so: $(HOST_LIB_SOURCES) $(wildcard link/*.h)
+$(BUILD)/liblink_san.so: $(HOST_LIB_SOURCES) $(wildcard link/*.h) $(BUILD)/host-flags Makefile
 	$(HOST_CC) $(HOST_CFLAGS) $(SANITIZE) -o $@ $(HOST_LIB_SOURCES)
 host-lib: $(BUILD)/liblink.so
 host-lib-sanitize: $(BUILD)/liblink_san.so
@@ -239,7 +265,8 @@ host-lib-sanitize: $(BUILD)/liblink_san.so
 # do not optimize, once more with -O2 added, and under the sanitizers.
 CORE_HOST_SOURCES = $(CORE_SOURCES) tests/host/replay_host.c tests/host/obs_host.c \
 	tests/host/session_host.c
-$(BUILD)/libcore.so $(BUILD)/libcore_o2.so $(BUILD)/libcore_san.so: $(CORE_HOST_SOURCES) $(wildcard core/*.h)
+$(BUILD)/libcore.so $(BUILD)/libcore_o2.so $(BUILD)/libcore_san.so: $(CORE_HOST_SOURCES) $(wildcard core/*.h) \
+    $(BUILD)/host-flags Makefile
 	$(HOST_CC) $(HOST_CFLAGS) $(CORE_FLAGS) -Icore -o $@ $(CORE_HOST_SOURCES) -lm
 $(BUILD)/libcore_o2.so: CORE_FLAGS = -O2
 $(BUILD)/libcore_san.so: CORE_FLAGS = $(SANITIZE)
@@ -248,10 +275,11 @@ core-lib-sanitize: $(BUILD)/libcore_san.so
 
 # The core for the Cortex-M7: objects of a directory of their own, built with the
 # processor's flags and no option of a board or of the link, so that every program that
-# runs the loops links the same files.
+# runs the loops links the same files. They are built again when a flag or the compiler
+# changes.
 CORE_CFLAGS = $(ARCH) -O2 -g -std=c11 -Wall -Wextra -Werror -ffp-contract=off \
               -ffunction-sections -fdata-sections -MMD -MP -Icore
-$(BUILD)/core/%.o: core/%.c
+$(BUILD)/core/%.o: core/%.c $(BUILD)/core-flags Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(CORE_CFLAGS) -c $< -o $@
 core-objects: $(CORE_OBJECTS)
@@ -260,7 +288,7 @@ core-objects: $(CORE_OBJECTS)
 # the streams through them (qemu-system-arm -machine mps2-an500 -semihosting -kernel ...).
 QEMU_TARGET = targets/qemu-mps2-an500
 QEMU_OBJECTS = $(BUILD)/qemu/replay.o $(BUILD)/qemu/startup.o
-$(BUILD)/qemu/%.o: $(QEMU_TARGET)/%.c
+$(BUILD)/qemu/%.o: $(QEMU_TARGET)/%.c $(BUILD)/core-flags Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(CORE_CFLAGS) -c $< -o $@
 $(BUILD)/replay_m7.elf: $(QEMU_OBJECTS) $(CORE_OBJECTS) $(QEMU_TARGET)/an500.ld
@@ -302,7 +330,10 @@ third-party-check: $(BUILD)/third_party_check.elf
 clean:
 	rm -rf $(BUILD)
 
+# A recipe that fails leaves no target behind.
+.DELETE_ON_ERROR:
+
 -include $(wildcard $(BUILD)/obj/*.d $(BUILD)/core/*.d $(BUILD)/qemu/*.d)
 
-.PHONY: all paths third-party-check data regs host-lib host-lib-sanitize core-lib core-lib-sanitize core-objects replay-m7 session-m7 secondary clean \
+.PHONY: FORCE all paths third-party-check data regs host-lib host-lib-sanitize core-lib core-lib-sanitize core-objects replay-m7 session-m7 secondary clean \
         flash-id flash-playback flash-playback-l5 flash-corrupt flash-service reset

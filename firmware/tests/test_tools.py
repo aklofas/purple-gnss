@@ -2,6 +2,7 @@
 passes, and the ways a console must not pass."""
 
 import dataclasses
+import hashlib
 import os
 import re
 import shutil
@@ -885,7 +886,9 @@ def stubs(tmp_path, verdict: str, status: int, flash: str = "verified successful
     """A make and an interpreter that stand in for the board: each writes down how it was
     called; the checker's stand-in prints `verdict` and exits `status`, and the stand-in of
     the checker of the chain's records prints and exits with `records`. The interpreter
-    also writes down the BAUD of its environment (`bauds`)."""
+    also writes down the BAUD of its environment (`bauds`) and its build directory
+    (`builds`). The row's build directory is the test's own, with a session header and
+    the log it names for each rate."""
     calls = tmp_path / "calls"
     bin_ = tmp_path / "bin"
     bin_.mkdir()
@@ -896,6 +899,7 @@ def stubs(tmp_path, verdict: str, status: int, flash: str = "verified successful
         "#!/bin/sh\n"
         f'echo "python $*" >> {calls}\n'
         f'echo "$1 ${{BAUD:-none}}" >> {tmp_path / "bauds"}\n'
+        f'echo "$1 ${{FIRMWARE_BUILD:-none}}" >> {tmp_path / "builds"}\n'
         'case $1 in\n'
         '  tools/readcon.py) [ "$3" = /dev/null ] || echo console > "$3" ;;\n'
         f'  tools/check_service.py) echo "a reason of its own"; echo "{verdict}"; exit {status} ;;\n'
@@ -904,10 +908,20 @@ def stubs(tmp_path, verdict: str, status: int, flash: str = "verified successful
     )
     for script in (make, python):
         script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    build = tmp_path / "build"
+    build.mkdir()
+    session_pair(build, 5)
     env = dict(os.environ, PATH=f"{bin_}:{os.environ['PATH']}", PYTHON=str(python), LOGDIR=str(tmp_path / "rows"),
-               CHANNELS="10", BUILD_ID="1b859a70")  # fmt: skip
+               CHANNELS="10", BUILD_ID="1b859a70", BUILD=str(build))  # fmt: skip
     env.pop("BAUD", None)
     return calls, env
+
+
+def session_pair(build, hz: int, log: bytes = b"a log") -> None:
+    """A session header in `build` as gen_session.py begins it, and the log it names."""
+    (build / f"session_{hz}.olog").write_bytes(log)
+    (build / "session.h").write_text(
+        f"/* Held to session_{hz}.olog, sha256 {hashlib.sha256(log).hexdigest()}. */\n#define SESSION_SLOTS 10\n")
 
 
 def run_service_row(env, *args):
@@ -1005,7 +1019,7 @@ def test_service_row_with_the_chain_holds_its_records_to_the_model_s_log(tmp_pat
     lines = calls.read_text().splitlines()
     assert next(line for line in lines if line.startswith("make flash-service")).endswith(f" {built}")
     console = tmp_path / "rows" / "O5.console"
-    assert lines[-1] == f"python tools/check_obs.py {console} --log build/session_5.olog"
+    assert lines[-1] == f"python tools/check_obs.py {console} --log {tmp_path / 'build' / 'session_5.olog'}"
     assert lines[-2].startswith(f"python tools/check_service.py {console} ") and " --set 1 " in lines[-2]
     log = (tmp_path / "rows" / "O5.log").read_text()
     assert "what was compared" in log and records[0] in log and "a reason of its own" in log
@@ -1013,10 +1027,50 @@ def test_service_row_with_the_chain_holds_its_records_to_the_model_s_log(tmp_pat
 
 def test_service_row_gives_no_verdict_when_the_records_checker_fails(tmp_path):
     calls, env = stubs(tmp_path, "HOLDS", 0, records=("Traceback (most recent call last):", 1))
+    session_pair(tmp_path / "build", 10)
     run = run_service_row(env, "O", "LOOPS=1", "SET_READ=1", "OBS=1")
     assert run.returncode == 2 and "NO VERDICT (the records' checker gave no verdict" in run.stdout
     # the rate is make's default when the row leaves it out
-    assert " LOOPS=1 OBS=1 OBS_HZ=10\n" in calls.read_text() and "--log build/session_10.olog" in calls.read_text()
+    text = calls.read_text()
+    assert " LOOPS=1 OBS=1 OBS_HZ=10\n" in text and f"--log {tmp_path / 'build' / 'session_10.olog'}" in text
+
+
+def test_service_row_judges_by_the_files_of_the_directory_it_builds_in(tmp_path):
+    calls, env = stubs(tmp_path, "HOLDS", 0)
+    run = run_service_row(env, "O5", "LOOPS=1", "SET_READ=1", "OBS=1", "OBS_HZ=5", "SECONDS=5")
+    assert run.returncode == 0, run.stdout + run.stderr
+    build = tmp_path / "build"
+    # make builds there, and the checkers look there for the slots and the log
+    made = next(line for line in calls.read_text().splitlines() if line.startswith("make flash-service"))
+    assert f" BUILD={build} " in made
+    seen = dict(line.split() for line in (tmp_path / "builds").read_text().splitlines())
+    assert seen["tools/check_service.py"] == seen["tools/check_obs.py"] == str(build)
+    # a directory named from firmware/, as make reads it
+    named = os.path.relpath(build, FIRMWARE)
+    run = run_service_row(env | {"BUILD": named}, "O5", "LOOPS=1", "SET_READ=1", "OBS=1", "OBS_HZ=5")
+    assert run.returncode == 0, run.stdout + run.stderr
+    seen = dict(line.split() for line in (tmp_path / "builds").read_text().splitlines())
+    assert seen["tools/check_obs.py"] == str(build)
+    assert f" BUILD={named} " in calls.read_text() and f"--log {named}/session_5.olog" in calls.read_text()
+
+
+@pytest.mark.parametrize("case", ["another log", "no log", "another rate's header", "no header"])
+def test_service_row_gives_no_verdict_on_a_log_the_session_header_does_not_name(tmp_path, case):
+    calls, env = stubs(tmp_path, "HOLDS", 0)
+    build = tmp_path / "build"
+    if case == "another log":  # left by an earlier build, or made by hand since
+        (build / "session_5.olog").write_bytes(b"another log")
+    elif case == "no log":
+        (build / "session_5.olog").unlink()
+    elif case == "another rate's header":  # the log of the rate asked for is an older one
+        (build / "session_5.olog").write_bytes(b"of an earlier build")
+        session_pair(build, 10)
+    else:
+        (build / "session.h").unlink()
+    run = run_service_row(env, "O5", "LOOPS=1", "SET_READ=1", "OBS=1", "OBS_HZ=5", "SECONDS=5")
+    assert run.returncode == 2 and "NO VERDICT (" in run.stdout and "is not the log that" in run.stdout
+    # nothing is recorded or judged
+    assert "readcon" not in calls.read_text() and "check_" not in calls.read_text()
 
 
 @pytest.mark.parametrize("args", [("A1", "FOO=1"), ("A1", "CLOCK=hse"), ("A1", "MOVER=irq"), ("A1", "SECONDS=x"),
@@ -1602,6 +1656,11 @@ def test_the_session_generator_writes_the_header_and_the_model_s_log(tmp_path, m
     out = capsys.readouterr().out
     assert "130 latch sets of 10 slots" in out and "session_5.olog" in out
     assert "#define SESSION_INTERVAL_MS 200u\n" in (tmp_path / "session.h").read_text()
+    # the header names the log made with it, and the arguments are kept as make's stamp words them
+    digest = hashlib.sha256((tmp_path / "session_5.olog").read_bytes()).hexdigest()
+    assert (tmp_path / "session.h").read_text().startswith(f"/* Held to session_5.olog, sha256 {digest}. */\n")
+    assert (tmp_path / "session").read_text() == "5 --dumps 13000\n"
+    assert not list(tmp_path.glob("*.tmp"))
     records = obslog.read(tmp_path / "session_5.olog")
     head = obslog.header(records)
     assert (head.identity, head.interval_ms, head.slots) == (regmap.VERSION_ALL, 200, 10)
@@ -1615,6 +1674,19 @@ def test_the_session_generator_writes_the_header_and_the_model_s_log(tmp_path, m
         with pytest.raises(SystemExit):
             gen_session.main(argv)
     assert "not the file of record" in capsys.readouterr().err
+
+
+def test_files_that_belong_together_are_written_all_or_not_at_all(tmp_path):
+    first, last = tmp_path / "expected.json", tmp_path / "data.h"
+    paths.write_all({first: "one", last: b"two"})
+    assert first.read_text() == "one" and last.read_bytes() == b"two"
+    # make's target is given last and is no older than the file beside it
+    assert last.stat().st_mtime_ns >= first.stat().st_mtime_ns
+    # a file that cannot be written leaves both as they were, and nothing beside them
+    with pytest.raises(TypeError):
+        paths.write_all({first: "another", last: None})
+    assert first.read_text() == "one" and last.read_bytes() == b"two"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["data.h", "expected.json"]
 
 
 # ---- the records of the service program with the observation chain ----

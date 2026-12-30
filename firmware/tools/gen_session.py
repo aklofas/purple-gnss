@@ -306,8 +306,11 @@ def header_text(header: session.Header, sets, streams) -> tuple[str, dict[str, i
 
 def generate(path: Path, hz: int, dumps: int | None = None, tracks=TRACKS) -> dict[str, int]:
     """Write build/session.h and build/session_<hz>.olog for the session of record at
-    `path`: the bytes of flash the header's parts take. ValueError for a file that is not
-    of record and for what an excerpt cannot hold."""
+    `path`: the bytes of flash the header's parts take. The header's first line names the
+    log by its digest, and build/session keeps the arguments of this run: make's stamp of
+    the rate it asked for, so that make makes again what was made for another rate or cut
+    at `dumps`. ValueError for a file that is not of record and for what an excerpt cannot
+    hold."""
     record = Path(os.environ["PYRX_CAPTURES"]) / "loops" / "record"
     header, sets = session.read(of_record(path, "sessions_of_record.sha256"))
     header, sets = excerpt(header, sets, hz, dumps, tracks)
@@ -317,9 +320,12 @@ def generate(path: Path, hz: int, dumps: int | None = None, tracks=TRACKS) -> di
     }
     text, sizes = header_text(header, sets, streams)
     log = session.log(header, session.run(header, sets, streams), regmap.VERSION_ALL)
+    text = f"/* Held to session_{hz}.olog, sha256 {hashlib.sha256(log).hexdigest()}. */\n" + text
     BUILD.mkdir(exist_ok=True)
-    (BUILD / "session.h").write_text(text)
-    (BUILD / f"session_{hz}.olog").write_bytes(log)
+    stamp, asked = BUILD / "session", f"{hz}\n" if dumps is None else f"{hz} --dumps {dumps}\n"
+    if not stamp.exists() or stamp.read_text() != asked:
+        stamp.write_text(asked)
+    paths.write_all({BUILD / f"session_{hz}.olog": log, BUILD / "session.h": text})
     return sizes | {
         "sets": sizes["sets"],
         "log": len(log),

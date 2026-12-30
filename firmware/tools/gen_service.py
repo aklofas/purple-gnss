@@ -57,10 +57,11 @@ def main(argv: list[str] | None = None) -> None:
         slots = schedule.slots(args.period, args.short, args.long, args.short_len, args.long_len)
     except ValueError as e:
         p.error(str(e))
-    BUILD.mkdir(exist_ok=True)
-    (BUILD / "service_data.h").write_text(header(args.period, slots))
     described = {"period_samples": args.period, "slots": [dataclasses.asdict(s) for s in slots]}
-    (BUILD / "service_slots.json").write_text(json.dumps(described))
+    paths.write_all({
+        BUILD / "service_slots.json": json.dumps(described),
+        BUILD / "service_data.h": header(args.period, slots),
+    })  # fmt: skip
     print(f"service: {len(slots)} slots, code periods near {args.period} samples")
 
 
