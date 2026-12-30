@@ -8,8 +8,6 @@ PYRX_CAPTURES set.
 """
 
 import json
-import os
-from pathlib import Path
 
 import numpy as np
 from pyrx.acquisition import acquire_l1ca
@@ -18,7 +16,7 @@ from pyrx.samples import read_samples
 
 from fpgamodel.channel import Channel, code_step, nco_step, start_phase
 from fpgamodel.quantize import code_bits, pack_words, to_sign_mag
-from paths import BUILD, write_all
+from paths import BUILD, captures, write_all
 
 RECORDING = "L1_20211226_082401_24MHz_I.bin"
 FS, F_IF = 24e6, 6.0e6
@@ -30,7 +28,7 @@ def c_array(name: str, words) -> str:
 
 
 def main() -> None:
-    x = read_samples(Path(os.environ["PYRX_CAPTURES"]) / RECORDING, FS, iq=False, duration=3e-3).real
+    x = read_samples(captures() / RECORDING, FS, iq=False, duration=3e-3).real
     results = [acquire_l1ca(x, FS, F_IF, prn) for prn in range(1, 33)]
     best = max(results, key=lambda a: a.cn0 if a.detected else -1.0)
     assert best.detected

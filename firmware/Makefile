@@ -22,16 +22,30 @@ PYTHON ?= python3
 FLASH_TOOL ?= STM32_Programmer_CLI
 export FIRMWARE_BUILD := $(abspath $(BUILD))
 
+# one_of(option, its values, the values in words): stop on a value that is none of them.
+one_of = $(if $(and $(filter 1,$(words $($(1)))),$(filter $(2),$($(1)))),,$(error $(1) is $(3), not '$($(1))'))
+# counts(option): stop unless the value is a whole number of at least 1, without a sign.
+no_digits = $(subst 0,,$(subst 1,,$(subst 2,,$(subst 3,,$(subst 4,,$(subst 5,,$(subst 6,,$(subst 7,,$(subst 8,,$(subst 9,,$(1)))))))))))
+counts = $(if $(and $(filter 1,$(words $($(1)))),$(filter-out 0%,$($(1))),$(if $(call no_digits,$($(1))),,1)),,$(error $(1) is $(2), a whole number of at least 1, not '$($(1))'))
+
 # Link options, e.g. make flash-playback QUAD=1 PRESCALER=2 (four data lanes, 64 MHz / 3).
+# PRESCALER is the divider less one, a field of eight bits; IOSPEED the lanes' drive speed,
+# a field of two.
 QUAD ?= 0
+$(call one_of,QUAD,0 1,0 or 1)
 PRESCALER ?= 14
+$(call one_of,PRESCALER,$(shell seq 0 255),0 to 255)
 SSHIFT ?= 0
+$(call one_of,SSHIFT,0 1,0 or 1)
 IOSPEED ?= 1
+$(call one_of,IOSPEED,0 1 2 3,0 to 3)
 # HEADER_ALT=1 sends the header's count and check byte as two alternate bytes; the default
 # sends them as the low half of a 32-bit address (see ospi.h).
 HEADER_ALT ?= 0
+$(call one_of,HEADER_ALT,0 1,0 or 1)
 # The pilot signal of the two-band playback program, l5 or e5a: each has its own data files.
 PILOT ?= l5
+$(call one_of,PILOT,l5 e5a,l5 or e5a)
 # The clock tree: hsi, the 64 MHz the microcontroller boots with, or pll, a 520 MHz core
 # with the OCTOSPI on a 200 MHz clock of its own (make flash-service CLOCK=pll QUAD=1
 # PRESCALER=7 is a 25 MHz link). See targets/nucleo-h723zg/board.c.
@@ -48,11 +62,13 @@ endif
 # The console's rate in baud. The bench tools open the port at the BAUD of their
 # environment, so a rate given there reaches both.
 BAUD ?= 115200
+$(call counts,BAUD,the console's rate in baud)
 # The service program: KERNEL 0 is one loop without a kernel, KERNEL 1 three tasks under
 # FreeRTOS; PERIOD_SAMPLES is the code period of its slots in samples; a run lasts SECONDS;
 # SET_READ=1 reads a measurement set at each strobe and BULK=1 writes a playback memory
 # beside the service; STANDIN=0 leaves out the stand-in for a loop's arithmetic. LOOPS=1
-# runs the core's tracking loops in the stand-in's place, every slot's on an excerpt of
+# runs the core's tracking loops in the stand-in's place (STANDIN is then 0, and 0 when
+# left out), every slot's on an excerpt of
 # EXCERPT_DUMPS dumps of a stream of record, kept in flash. OBS=1 runs the core's
 # observation chain beside them on a session of record, kept in flash too, with OBS_HZ
 # observations a second (1, 2, 5 or 10): it needs LOOPS=1 and SET_READ=1, the strobe then
@@ -64,12 +80,22 @@ $(error KERNEL is 0 or 1, not '$(KERNEL)')
 endif
 PERIOD_SAMPLES ?= 37500
 SECONDS ?= 60
+$(call counts,SECONDS,the run's length in seconds)
 SET_READ ?= 0
+$(call one_of,SET_READ,0 1,0 or 1)
 BULK ?= 0
+$(call one_of,BULK,0 1,0 or 1)
 STANDIN ?= 1
 LOOPS ?= 0
 ifeq ($(filter 0 1,$(LOOPS)),)
 $(error LOOPS is 0 or 1, not '$(LOOPS)')
+endif
+ifeq ($(LOOPS) $(origin STANDIN),1 file)
+STANDIN = 0
+endif
+$(call one_of,STANDIN,0 1,0 or 1)
+ifeq ($(LOOPS) $(STANDIN),1 1)
+$(error with LOOPS=1 the loops run in the stand-in's place: STANDIN is 0, not '1')
 endif
 OBS ?= 0
 ifeq ($(filter 0 1,$(OBS)),)
@@ -205,6 +231,13 @@ $(eval $(call link,third_party_check,$(call service_sources,1),$(SERVICE_CORE_$(
 # object asks for both, so that a build makes again a header whose other file is gone.
 MODEL = $(wildcard ../fpga/model/src/fpgamodel/*.py)
 PYRX = $(wildcard ../pyrx/src/pyrx/*.py)
+# The first line of a generator's recipe: one line, not a traceback, when PYTHON is not an
+# interpreter that has the two packages. A generator that reads the recordings says so
+# itself when PYRX_CAPTURES names no directory.
+define with_packages
+	@$(PYTHON) -c 'import pyrx, fpgamodel' 2> /dev/null \
+	    || { echo "PYTHON is an interpreter that has pyrx and fpgamodel, not '$(PYTHON)': make PYTHON=<interpreter>"; exit 1; }
+endef
 GENERATED_FROM = tools/paths.py $(MODEL) $(PYRX)
 ifneq ($(PYRX_CAPTURES),)
 L1_SAMPLES = $(PYRX_CAPTURES)/L1_20211226_082401_24MHz_I.bin
@@ -213,10 +246,13 @@ STREAMS = $(wildcard $(PYRX_CAPTURES)/loops/record/*.stream) ../fpga/model/tests
 SESSION = $(PYRX_CAPTURES)/loops/record/sessions/parked-100ms.session
 endif
 $(BUILD)/data.h $(BUILD)/expected.json &: tools/gen_data.py $(GENERATED_FROM) $(BUILD)/captures $(L1_SAMPLES)
+	$(with_packages)
 	$(PYTHON) tools/gen_data.py
 $(BUILD)/data_l5.h $(BUILD)/expected_l5.json &: tools/gen_data_l5.py $(GENERATED_FROM) $(BUILD)/captures $(L1_SAMPLES) $(L5_SAMPLES)
+	$(with_packages)
 	$(PYTHON) tools/gen_data_l5.py L5
 $(BUILD)/data_e5a.h $(BUILD)/expected_e5a.json &: tools/gen_data_l5.py $(GENERATED_FROM) $(BUILD)/captures $(L1_SAMPLES) $(L5_SAMPLES)
+	$(with_packages)
 	$(PYTHON) tools/gen_data_l5.py E5A
 $(call objects,$(TARGET)/playback.c): $(BUILD)/data.h $(BUILD)/expected.json
 $(call objects,$(TARGET)/playback_l5.c): $(BUILD)/data_$(PILOT).h $(BUILD)/expected_$(PILOT).json
@@ -225,12 +261,14 @@ data: $(BUILD)/data.h $(BUILD)/expected.json $(BUILD)/data_$(PILOT).h $(BUILD)/e
 # The service program is built with its slots: their codes and first steps, and beside the
 # header the same slots for the checker (build/service_slots.json).
 $(BUILD)/service_data.h $(BUILD)/service_slots.json &: tools/gen_service.py tools/schedule.py $(GENERATED_FROM) $(BUILD)/slots
+	$(with_packages)
 	$(PYTHON) tools/gen_service.py $(PERIOD_SAMPLES)
 $(call objects,$(TARGET)/service.c): $(BUILD)/service_data.h $(BUILD)/service_slots.json
 
 # With the loops it is also built with the excerpts they run on: the first dumps of three
 # streams of record, read from the recordings' directory.
 $(BUILD)/excerpt.h: tools/gen_excerpt.py $(GENERATED_FROM) $(BUILD)/captures $(BUILD)/excerpt $(STREAMS)
+	$(with_packages)
 	$(PYTHON) tools/gen_excerpt.py $(EXCERPT_DUMPS)
 $(call objects,$(TARGET)/service_loops.c): $(BUILD)/excerpt.h
 
@@ -239,6 +277,7 @@ $(call objects,$(TARGET)/service_loops.c): $(BUILD)/excerpt.h
 # (build/session_$(OBS_HZ).olog); the header names that log by its digest.
 $(BUILD)/session.h $(BUILD)/session_$(OBS_HZ).olog &: tools/gen_session.py $(GENERATED_FROM) $(BUILD)/captures \
     $(BUILD)/session $(SESSION) $(STREAMS) ../fpga/model/tests/sessions_of_record.sha256
+	$(with_packages)
 	$(PYTHON) tools/gen_session.py $(SESSION) --hz $(OBS_HZ)
 $(call objects,$(TARGET)/service_obs.c): $(BUILD)/session.h $(BUILD)/session_$(OBS_HZ).olog
 

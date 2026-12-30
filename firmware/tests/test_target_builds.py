@@ -47,6 +47,8 @@ def test_a_program_is_built_again_for_another_console_rate():
         assert run.returncode == 0, run.stdout + run.stderr
         assert f" {rate} " in options.read_text()
         assert (BUILD / "id.elf").stat().st_mtime >= options.stat().st_mtime
+        # the program's OPTIONS line names it, after the link's seven
+        assert b" BAUD \0" in (BUILD / "id.elf").read_bytes()
         dump = subprocess.run(["arm-none-eabi-objcopy", "-O", "binary", str(BUILD / "id.elf"), "/dev/stdout"],
                               capture_output=True, check=True)  # fmt: skip
         images.append(dump.stdout)
@@ -265,6 +267,51 @@ def test_with_the_chain_the_strobe_comes_every_hundred_code_periods():
 def test_a_chain_that_cannot_be_built_is_refused(options, reason):
     run = make("build/service.elf", *options)
     assert run.returncode != 0 and reason in run.stderr
+
+
+@pytest.mark.parametrize("option", [
+    "PRESCALER=256", "PRESCALER=-1", "PRESCALER=007", "IOSPEED=4", "QUAD=2", "QUAD=", "SSHIFT=2", "HEADER_ALT=2",
+    "BAUD=0", "BAUD=fast", "BAUD=-9600", "BAUD=115200 1", "PILOT=l1", "SET_READ=7", "BULK=x", "STANDIN=2",
+    "SECONDS=-1", "SECONDS=0", "SECONDS=1.5",
+])  # fmt: skip
+def test_an_option_outside_its_values_is_refused_in_one_line(option):
+    run = make("-n", "build/id.elf", option)
+    name, value = option.split("=", 1)
+    assert run.returncode != 0 and " -c " not in run.stdout
+    assert run.stderr.count("\n") == 1 and f"*** {name} is " in run.stderr and f", not '{value}'.  Stop." in run.stderr
+
+
+def test_with_the_loops_the_stand_in_is_left_out_or_refused():
+    needs_cross()
+    needs_submodules()
+    for options, standin in ((("LOOPS=1",), 0), (("LOOPS=1", "STANDIN=0"), 0), ((), 1), (("STANDIN=0",), 0)):
+        run = make("-n", "-B", "build/obj/service.o", *options)
+        assert run.returncode == 0, run.stdout + run.stderr
+        compiled = next(line for line in run.stdout.splitlines() if " -c targets/nucleo-h723zg/service.c" in line)
+        assert f" -DSERVICE_STANDIN={standin} " in compiled
+    run = make("-n", "build/obj/service.o", "LOOPS=1", "STANDIN=1")
+    assert run.returncode != 0 and "STANDIN is 0, not '1'" in run.stderr
+    make("-n", "build/service.elf")  # the stamps of the default options again
+
+
+def test_a_generator_s_missing_needs_are_named_in_one_line(tmp_path):
+    out = tmp_path / "build"
+    # an interpreter without the packages
+    run = make(f"BUILD={out}", f"{out}/service_data.h", "PYTHON=true -S -c pass;false")
+    said = (run.stdout + run.stderr).splitlines()
+    assert run.returncode != 0 and "Traceback" not in run.stdout + run.stderr
+    assert [line for line in said if "PYTHON" in line] == [
+        "PYTHON is an interpreter that has pyrx and fpgamodel, not 'true -S -c pass;false': make PYTHON=<interpreter>"
+    ]
+    assert not (out / "service_data.h").exists()
+    # no directory of recordings, and one that is not there
+    for named in (None, str(tmp_path / "none")):
+        env = {k: v for k, v in os.environ.items() if k != "PYRX_CAPTURES"} | ({"PYRX_CAPTURES": named} if named else {})
+        run = subprocess.run(["make", "-C", str(FIRMWARE), f"PYTHON={sys.executable}", f"BUILD={out}", f"{out}/excerpt.h"],
+                             capture_output=True, text=True, check=False, env=env)  # fmt: skip
+        assert run.returncode != 0 and "Traceback" not in run.stderr
+        assert f"PYRX_CAPTURES names the recordings' directory, not '{named or ''}': set it in the environment" in run.stderr
+        assert not (out / "excerpt.h").exists()
 
 
 def test_a_kernel_that_is_not_one_of_the_two_is_refused():

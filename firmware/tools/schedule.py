@@ -23,6 +23,9 @@ SHORT_LEN, LONG_LEN = 1023, 10230  # chips: GPS L1 C/A, GPS L5
 PPM_APART = 40  # a slot's code period is this much longer than the slot's before it
 # The shortest code period, in samples for LONG_LEN chips: under a chip per sample, with room.
 FLOOR_SAMPLES = 11_000
+# The longest: the code step travels 2^-17 of itself either way, which moves a period of
+# this many samples by 61, and the checker's replay has 64 samples to spare.
+PERIOD_MAX = 8_000_000
 
 
 def mix(slot: int, count: int) -> int:
@@ -83,8 +86,10 @@ def slots(period: int, n_short: int, n_long: int, short_len: int = SHORT_LEN, lo
     """The service's slots: n_short with a C/A code on input 0, then n_long with an L5 pilot
     and its data code on input 1, slot k's code period `period` samples and 40 k parts per
     million more. ValueError for a period the codes or the schedule cannot have."""
-    if not 1 <= n_short + n_long <= SLOTS_MAX:
-        raise ValueError(f"{n_short} + {n_long} slots: 1 to {SLOTS_MAX} can be served")
+    if min(n_short, n_long) < 0 or not 1 <= n_short + n_long <= SLOTS_MAX:
+        raise ValueError(f"{n_short} + {n_long} slots: 1 to {SLOTS_MAX} can be served, and no count is negative")
+    if period > PERIOD_MAX:
+        raise ValueError(f"a code period of {period} samples: the schedule holds one of at most {PERIOD_MAX}")
     if not (4 <= short_len <= SHORT_LEN and 4 <= long_len <= LONG_LEN):
         raise ValueError(f"codes of {short_len} and {long_len} chips: 4 to {SHORT_LEN} and to {LONG_LEN}")
     out = []

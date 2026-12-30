@@ -52,7 +52,7 @@ import numpy as np
 import schedule
 from console import text_of
 from fpgamodel.channel import Channel
-from paths import BUILD
+from paths import BUILD, named_baud
 
 PROGRAM = "nucleo-evn-service"
 OPTIONS = ("QUAD", "PRESCALER", "SSHIFT", "IOSPEED", "HEADER_ALT", "CLOCK", "MOVER", "KERNEL")
@@ -241,7 +241,8 @@ def judge(text: str, period: int, slots: list[schedule.Slot], row: Row,
 
 def _judge(text, period, slots, row, cache, jobs) -> tuple[list[str], list[str]]:
     lines = run_lines(text)
-    if lines[0] != (row.options if isinstance(row.options, str) else options_line(row.options)):
+    options, our_rate = named_baud(lines[0])
+    if options != (row.options if isinstance(row.options, str) else options_line(row.options)) or not our_rate:
         raise NoVerdict(f"the OPTIONS line is not the row's: {lines[0]}")
     kind, service = fields(lines[1]) if len(lines) > 1 else ("", [])
     if kind != "SERVICE":

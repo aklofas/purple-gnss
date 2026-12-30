@@ -13,7 +13,6 @@ from its loops/record, and each must be the one the repository lists by its dige
 
 import argparse
 import hashlib
-import os
 from pathlib import Path
 
 import numpy as np
@@ -93,7 +92,7 @@ def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("dumps", type=int, metavar="DUMPS")
     args = p.parse_args(argv)
-    record = Path(os.environ["PYRX_CAPTURES"]) / "loops" / "record"
+    record = paths.captures() / "loops" / "record"
     try:
         if args.dumps < 1:
             raise ValueError("an excerpt has at least one dump")

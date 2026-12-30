@@ -29,7 +29,6 @@ lists by their digests.
 
 import argparse
 import hashlib
-import os
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
@@ -311,7 +310,7 @@ def generate(path: Path, hz: int, dumps: int | None = None, tracks=TRACKS) -> di
     the rate it asked for, so that make makes again what was made for another rate or cut
     at `dumps`. ValueError for a file that is not of record and for what an excerpt cannot
     hold."""
-    record = Path(os.environ["PYRX_CAPTURES"]) / "loops" / "record"
+    record = paths.captures() / "loops" / "record"
     header, sets = session.read(of_record(path, "sessions_of_record.sha256"))
     header, sets = excerpt(header, sets, hz, dumps, tracks)
     streams = {

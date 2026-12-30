@@ -12,7 +12,11 @@
 set -u
 cd "$(dirname "$0")/.."
 PYTHON=${PYTHON:-python3}
+[ $# -ge 3 ] && [ $# -le 5 ] || { echo "usage: bench.sh QUAD PRESCALER SSHIFT [N [IOSPEED]]"; exit 1; }
 Q=$1; P=$2; S=$3; N=${4:-5}; IO=${5:-1}
+for v in "$Q" "$P" "$S" "$N" "$IO"; do
+    case $v in ""|*[!0-9]*) echo "a row is numbers, QUAD PRESCALER SSHIFT [N [IOSPEED]]: got '$v'"; exit 1 ;; esac
+done
 ALT=${HEADER_ALT:-0}; CLOCK=${CLOCK:-hsi}; MOVER=${MOVER:-blocking}
 case $CLOCK in hsi) C=0; TAG= ;; pll) C=1; TAG=-pll ;; *) echo "CLOCK is hsi or pll: got '$CLOCK'"; exit 1 ;; esac
 case $MOVER in blocking) M=0 ;; dma) M=1; TAG=$TAG-dma ;; *) echo "MOVER is blocking or dma: got '$MOVER'"; exit 1 ;; esac
