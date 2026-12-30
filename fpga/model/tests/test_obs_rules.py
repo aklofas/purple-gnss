@@ -336,6 +336,11 @@ def test_a_count_not_believed_at_a_set_that_comes_too_late():
     rig.feed(2, 12_600 + HISTORY)
     assert at_dump(rig, 12_600, residual={0: -0.4}) is None
     assert [c.causes for c in at_dump(rig, 12_700).cells] == [CAUSE_TURNS, 0, 0]
+    # and at a set that is refused because its sequence number repeats
+    rig = rig_l1()
+    assert at_dump(rig, 12_600, residual={0: 0.4}, seq=rig.seq) is None
+    assert rig.events == [(EVT_CLOCK_SET, -1), (EVT_SEQ_REPEAT, -1)]
+    assert cell(at_dump(rig, 12_700)).causes == CAUSE_TURNS
 
 
 def test_a_tag_named_again():
@@ -617,6 +622,19 @@ def test_the_clock_is_held_to_a_majority_whichever_week_it_counts_in():
     epoch = at_dump(rig, 14_001)
     assert rig.events == [(EVT_TRACK_END, 3)] and rig.rx.clock == clock
     assert epoch.ms == 501 + TRAVEL_MS
+
+
+@pytest.mark.parametrize("past, apart", [(10, -20), (-10, 20)])
+def test_a_clock_and_a_majority_on_the_two_sides_of_the_week_s_end(past, apart):
+    # the majority would set a clock that reads `past` ms after the end of the week
+    # at its strobe, the clock set alone reads `apart` ms from that
+    week = WEEK_MS + past - (TAG_MS + 9_201 + TRAVEL_MS)
+    tags = {slot: (at, dump, ms + week) for slot, (at, dump, ms) in LATER.items()}
+    rig = alone_first(week + apart, tags)
+    clock = rig.rx.clock
+    epoch = at_dump(rig, 14_001)
+    assert rig.events == [(EVT_TRACK_END, 3)] and rig.rx.clock == clock
+    assert epoch.ms == (past + apart) % WEEK_MS
 
 
 def test_a_clock_is_held_to_a_majority_once():

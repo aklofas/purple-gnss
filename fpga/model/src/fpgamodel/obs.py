@@ -501,6 +501,9 @@ class Receiver:
         and the events since the last set as (EVT_ code, slot or -1)."""
         events, self.pending = self.pending, []
         seq, sample = self.seq.take(seq), self.samples.take(sample)
+        for slot, sm in sampled.items():  # the count has moved on, whatever becomes of the set
+            if abs(sm.residual) > TURN_LIMIT:
+                self.slots[slot].turns = True
         if self.last is not None:
             if seq <= self.last[0] or sample <= self.last[1]:
                 return None, [*events, (EVT_SEQ_REPEAT, -1)]
@@ -508,9 +511,6 @@ class Receiver:
                 self.skipped += seq - self.last[0] - 1
                 events.append((EVT_SET_SKIPPED, -1))
         self.last = (seq, sample)
-        for slot, sm in sampled.items():  # the count has moved on, whatever becomes of the set
-            if abs(sm.residual) > TURN_LIMIT:
-                self.slots[slot].turns = True
         states: dict[int, SlotState] = {}
         for slot, sm in sampled.items():
             rules = self.slots[slot].rules
