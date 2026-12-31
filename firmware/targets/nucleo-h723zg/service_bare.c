@@ -76,6 +76,11 @@ int main(void)
                 console_drain();
             }
             link_service_stop();
+            if (status == LINK_SESSION_OVER) {
+                console_puts("SESSION_OVER ");      /* the run has no END: its line */
+                console_hex(session.number);
+                console_puts("\n");
+            }
         }
         console_defer(0);       /* what is left goes out before the pause */
         board_delay_ms(1000);

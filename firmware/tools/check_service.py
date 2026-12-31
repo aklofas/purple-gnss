@@ -111,7 +111,7 @@ RATE_CEILING = 50_000_000
 
 # the lines a run ends with when it does not reach its END line
 FAILURES = ("OPEN_FAILED", "REFUSED", "SETUP_FAILED", "SLOT_FAILED", "RATIO_FAILED", "KERNEL_FAILED", "CLOCK_FAILED",
-            "FAULT")  # fmt: skip
+            "FAULT", "SESSION_OVER")  # fmt: skip
 BANNER = f"{PROGRAM}: ".encode()
 MARK = f"OPTIONS {PROGRAM} ".encode()
 END = re.compile(rb"END 0x[0-9A-F]{8}\r?\n")
@@ -125,12 +125,13 @@ class NoVerdict(Exception):
 @dataclasses.dataclass(frozen=True)
 class Run:
     """The run a capture is judged by: its bytes from the OPTIONS line through the END
-    line, a line for the other runs of the capture that ended, and where in the capture
-    the run begins."""
+    line, a line for the other runs of the capture that ended, where in the capture the
+    run begins, and how many runs after it lost their session."""
 
     capture: bytes
     others: list[str]
     start: int = 0
+    sessions_lost: int = 0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -322,14 +323,16 @@ def find_run(capture: bytes) -> Run:
     if end is None:
         raise NoVerdict(f"the first run after the banner ended with {failure}" if failure
                         else "the run has no END line")  # fmt: skip
-    others = []
+    others, lost = [], 0
     for where, some in (("before the banner", [p for s, p in parts if s < banner]), ("after it", [p for _, p in after[1:]])):
         ends = [_ended(p) for p in some]
         count = collections.Counter("whole" if e else f.split()[0] for e, f in ends if e or f)
         if count:
             others.append(f"not judged, a run {where}: " + ", ".join(
                 f"{n} whole" if how == "whole" else f"{n} ended with {how}" for how, n in sorted(count.items())))  # fmt: skip
-    return Run(part[: end.end()], others, start)
+        if where == "after it":
+            lost = count["SESSION_OVER"]
+    return Run(part[: end.end()], others, start, lost)
 
 
 def once(table: dict, key, values, line: str):
@@ -352,6 +355,9 @@ def judge(capture: bytes, period: int, slots: list[schedule.Slot], row: Row,
         mismatches, reasons, figures = _judge(text_lines(text), period, slots, row, cache, jobs)
     except NoVerdict as e:
         return Verdict(False, False, True, [str(e)])
+    if run.sessions_lost:
+        # a row is one run: a session lost after it is something that went wrong on the bench
+        reasons.append(f"{run.sessions_lost} of the runs after it lost the session")
     return Verdict(not mismatches and not reasons, bool(mismatches), False, mismatches + reasons, run.others, figures)
 
 

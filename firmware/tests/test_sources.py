@@ -207,6 +207,44 @@ def test_the_kernel_s_shell_starts_no_run_while_a_second_is_being_printed():
     assert shell.count("console_drain()") == 1 and "console_drain()" in body(shell, "report_fn")
 
 
+def test_the_kernel_s_shell_sets_no_run_up_over_the_chain_s_work():
+    # The chain's task may be in the middle of a set when a run ends, and a setup clears
+    # what it reads. The shell asks the chain, with a bound and a named stop, in the
+    # statement that calls the setup: nothing blocks between the answer and the setup.
+    shell = code(TARGET / "service_rtos.c")
+    work = body(shell, "obs_fn")
+    assert re.search(r"chain_at_work_ = 1;\s*while \(obsx_work\(\)\) \{\s*\}\s*chain_at_work_ = 0;", work)
+    assert shell.count("obsx_work()") == 1
+    rests = body(shell, "chain_rests")
+    assert "; chain_at_work_; " in rests and "CHAIN_REST_TICKS" in rests and 'stop("chain", "")' in rests
+    assert "vTaskDelay(1);" in rests
+    assert re.search(r"else if \(chain_rests\(\)\s*&& service_setup\(", body(shell, "link_fn"))
+    assert shell.count("service_setup(") == 1
+
+
+def test_the_kernel_s_link_task_gives_up_a_tick_when_a_pass_gave_up():
+    # A pass that returns with dumps pending is called again at once, and the line never
+    # falls: without the tick the tasks below never run, and a run that asks too much
+    # prints nothing and never ends.
+    link = body(code(TARGET / "service_rtos.c"), "link_fn")
+    gave_up = re.search(r"if \(status == LINK_BUSY\) \{\s*vTaskDelay\(1\);\s*\}", link)
+    assert link.index("status = service_pass();") < gave_up.start() < link.index("if (service_second()) {")
+
+
+@pytest.mark.parametrize("shell", ["service_rtos.c", "service_bare.c"])
+def test_a_run_cut_by_the_session_s_end_prints_its_line(shell):
+    text = code(TARGET / shell)
+    loop = text.index("while (!service_done() && status != LINK_SESSION_OVER) {")
+    stop = text.index("link_service_stop();", loop)
+    line = text.index('if (status == LINK_SESSION_OVER) {', stop)
+    said = text.index('console_puts("SESSION_OVER ");', line)
+    assert said < text.index("console_hex(session.number);", line)
+    if shell == "service_rtos.c":
+        # text has one writer: after the second that is being printed
+        turn = text.index("while (service_reporting()) {", line)
+        assert line < turn < said
+
+
 def test_a_dma_read_is_in_read_mode_before_its_channel_is_enabled():
     # The channel's request is the FIFO's threshold flag, and in write mode an empty FIFO
     # raises it: a channel enabled before the switch to read mode takes a read's first

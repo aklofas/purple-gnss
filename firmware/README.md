@@ -570,7 +570,7 @@ the verdict, and exits 0, 1 or 2:
 | Verdict             | Exit | Meaning                                                                                     |
 | ------------------- | ---- | ------------------------------------------------------------------------------------------- |
 | `HOLDS`             | 0    | every slot's dumps are the model's in every second and nothing went wrong: every commit shown in time, no dump lost, no second without a dump of a slot, the link's counters and the failed reads at zero, no failed request, and with `SET_READ=1` a measurement set in every second, each latch the model's in the sets the program printed (eight a second at most; the checker's line before the verdict counts them and those read and not printed) |
-| `DOES NOT HOLD`     | 1    | something of that went wrong, and the reasons follow; a slot that was marked is compared through its mark and left out from there on |
+| `DOES NOT HOLD`     | 1    | something of that went wrong, or a run after the judged one lost its session, and the reasons follow; a slot that was marked is compared through its mark and left out from there on |
 | `UNMARKED MISMATCH` | 2    | a slot's dumps or latches differ from the model's with no mark before: the service returned wrong data without knowing |
 | `NO VERDICT`        | 2    | the record is not one whole run of the row asked for, a record of the log in the run arrived damaged, the checker could not judge (the error is named), or the row could not be built, flashed or recorded |
 
@@ -578,8 +578,10 @@ The run judged is the first one after the last banner in the record, which is th
 the row's restart began: what an earlier program sent comes before that banner. A record
 without the banner, or whose first run after it ended in a failure (`SETUP_FAILED`,
 `RATIO_FAILED`, `OPEN_FAILED` and the like) or without its `END` line, gets no verdict,
-with the line the run ended on. A fault of the processor is such a line, in every
-program: `FAULT` and six words (the address of the instruction that faulted, the return
+with the line the run ended on. A run that the session's end cut (the core was reset or
+loaded anew under it) ends with `SESSION_OVER` and the session's number; such a run
+anywhere after the judged one makes the row not hold. A fault of the processor is such a
+line, in every program: `FAULT` and six words (the address of the instruction that faulted, the return
 address it had, the fault status registers CFSR and HFSR, the fault addresses MMFAR and
 BFAR), once a second. Under the kernel the run's last second prints an `H` line before
 `END`: the least the stacks of the link's, the traffic's, the chain's and the report's
