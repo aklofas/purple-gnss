@@ -327,6 +327,10 @@ class Program:
     core's stamps, which `stamps` answers: an edge a stamp read and `sample_hz` samples a
     second of the host's clock.
 
+    `slots` are other arguments for the slots' generator, `defines` more of the
+    compiler's, and `setup` is the status the program's setup is to return: a program
+    whose setup was refused has printed its lines (`first`) and is given nothing more.
+
     A directory is one build: the program is built the first time the directory is named,
     and naming it again with other options is refused (a function that damages is the
     same option only when it is the same function)."""
@@ -338,7 +342,7 @@ class Program:
     def __init__(self, directory: Path, *, loops: int = 1, excerpt_dumps: int = 40, seconds: int = SECONDS,
                  period: int = 2000, damage=None, step: int = 3, obs: int = 0, obs_dumps: int | None = None,
                  obs_tracks=None, obs_damage=None, set_read: int = 0, edge: int = 0,
-                 sample_hz: int = 0):  # fmt: skip
+                 sample_hz: int = 0, slots=None, defines=(), setup: int = 0):  # fmt: skip
         sys.path.insert(0, str(FIRMWARE / "tools"))
         import gen_excerpt
         import gen_service
@@ -347,13 +351,13 @@ class Program:
         self.directory, self.obs = directory, obs
         library = directory / "libservice.so"
         options = (loops, excerpt_dumps, seconds, period, damage, obs, obs_dumps, obs_tracks, obs_damage, set_read,
-                   edge, sample_hz)  # fmt: skip
+                   edge, sample_hz, slots, defines)  # fmt: skip
         if self.BUILT.setdefault(directory, options) != options:
             raise ValueError(f"{directory.name} is a program built with other options")
         if not library.exists():
             directory.mkdir(parents=True, exist_ok=True)
             gen_service.BUILD = directory
-            gen_service.main([str(period), *(self.TEN if obs else self.SLOTS)])
+            gen_service.main([str(period), *(slots or (self.TEN if obs else self.SLOTS))])
             sources = [TARGET / "service.c", FIRMWARE / "tests" / "host" / "service_host.c",
                        FIRMWARE / "link" / "clock_ratio.c"]  # fmt: skip
             if loops:
@@ -376,6 +380,7 @@ class Program:
                 "-fPIC", "-shared",
                 f"-DSERVICE_LOOPS={loops}", f"-DSERVICE_SECONDS={seconds}", f"-DSERVICE_OBS={int(bool(obs))}",
                 f"-DSERVICE_SET_READ={set_read}", *([f"-DSERVICE_SAMPLE_HZ={sample_hz}"] if sample_hz else []),
+                *defines,
                 f"-I{TARGET}", f"-I{FIRMWARE / 'link'}", f"-I{FIRMWARE / 'core'}", f"-I{directory}",
                 "-o", library, *sources, "-lm",
                 sanitize=SANITIZE,
@@ -399,7 +404,10 @@ class Program:
         # an image with room for the slots; the setup of a library loaded before starts afresh
         session = Session(number=1, n_channels=10, n_sums=8, n_inputs=2, code_len_max=10230, build_id=0x1234)
         self.stamp, self.stamp_status = [0, 0, edge * sample_hz // SECOND], OK
-        assert lib.service_setup(byref(session), None, None, edge) == 0
+        assert lib.service_setup(byref(session), None, None, edge) == setup
+        if setup:
+            self.first = self.console()
+            return
         self.cfg = lib.service_host_cfg().contents
         # the ratio's stamps come an edge apart: the clock is moved to the next one
         while self.stamps() or (edge and lib.service_traffic_waiting()):

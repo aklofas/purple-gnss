@@ -222,6 +222,15 @@ def test_the_kernel_s_shell_sets_no_run_up_over_the_chain_s_work():
     assert shell.count("service_setup(") == 1
 
 
+def test_a_record_the_encoder_gave_no_bytes_for_is_dropped():
+    # no build makes one: a frame that does not fit the chain's buffer has length 0, and
+    # the console takes nothing as a frame that fits
+    text = (TARGET / "service_obs.c").read_text()
+    body = re.search(r"static void record\(size_t n\)\n\{(.*?)\n\}", text, re.DOTALL).group(1)
+    assert "if (n && console_frame(x_.frame, n)) {\n        x_.now.records++;" in body
+    assert "} else {\n        x_.now.dropped++;" in body
+
+
 def test_the_kernel_s_shares_begin_where_the_run_s_seconds_do():
     # what ran before (the open, the setup, the run before) is no part of the first second
     text = (TARGET / "service_rtos.c").read_text()

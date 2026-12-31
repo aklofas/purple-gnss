@@ -1209,6 +1209,8 @@ def test_the_first_run_after_the_last_banner_is_judged():
     assert judge_service([*run[:-1], stacks[:-11], run[-1]]).no_verdict
     # a run cut by the session's end has a line of its own: no verdict when it is the row's
     # run, and a run that held does not hold with such a run after it in the record
+    refused = [*run[:9], "SET_FAILED 0x00000002"]
+    assert judge_service(refused).reasons == ["the first run after the banner ended with SET_FAILED 0x00000002"]
     cut = [*run[:9], "SESSION_OVER 0x00000002"]
     assert judge_service(cut).reasons == ["the first run after the banner ended with SESSION_OVER 0x00000002"]
     v = judge_service([*run, *cut, *run[:4]])

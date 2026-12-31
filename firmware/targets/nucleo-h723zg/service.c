@@ -726,7 +726,17 @@ int service_setup(const struct link_session *s, int (*irq_level)(void), int (*ir
     console_puts("\n");
 #if SERVICE_OBS
     obs_seq_ = 0;
-    obsx_setup();
+    status = obsx_setup(N);
+    if (status != 0) {
+        if (status == OBSX_SLOTS) {
+            refused("OBS_SLOTS", N);
+        } else if (status == OBSX_INIT) {
+            refused("OBS_INIT", 0);
+        } else {
+            refused("OBS_SLOT", (uint32_t)(status - OBSX_SLOT));
+        }
+        return -1;
+    }
 #endif
 
     capture_ = irq_capture;
@@ -829,13 +839,19 @@ int service_second(void)
            the link gives the requests no answer */
         halt("SETUP_FAILED", (uint32_t)phase_, slot_next_, 2);
     }
+#if SERVICE_OBS
+    if (phase_ != HALT && !done_ && obsx_refused()) {
+        halt("SET_FAILED", (uint32_t)obsx_refused() - 1u, 0, 1);
+    }
+#endif
     if (phase_ == HALT && !done_) {
         if (pending_report_) {
             return 0;       /* the text's turn is the printer's: the line waits for it */
         }
         /* no run: SLOT_FAILED with the slot and what its programming returned,
            RATIO_FAILED with the event number last read, or SETUP_FAILED with where the
-           setup was (1: programming a slot) and the slot it had come to */
+           setup was (1: programming a slot) and the slot it had come to. Or a run cut:
+           SET_FAILED with the set of the excerpt that the chain's core refused. */
         line(halt_name_, halt_words_, halt_n_);
         done_ = 1;
         return 0;
