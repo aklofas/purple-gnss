@@ -607,13 +607,12 @@ class Receiver:
         """A set already sampled. ValueError for one the core refuses."""
         entries, mask = (SampledC * self.obs.slots)(), 0
         for slot, sm in sampled.items():
-            self.signals[slot]
             entries[slot] = SampledC(sm.n, sm.code, sm.adr, sm.residual)
             mask |= 1 << slot
         out = self.obs.Epoch()
         found = self.lib.obs_strobe(self.state, seq, sample, mask, entries, byref(out))
         if found < 0:
-            raise ValueError("a set the receiver refuses: a dump that has not been served")
+            raise ValueError("a set the receiver refuses")
         return (epoch_of(out) if found else None), self._events()
 
     def set(self, seq: int, sample: int, latches: dict[int, Measurement]) -> None:

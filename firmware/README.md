@@ -198,11 +198,12 @@ is no epoch, with an event, when it comes later. The week is not kept with those
 an epoch's week, and whether the vote on it leaves a GPS L1 C/A slot out, are the store's
 when the epoch is formed, so a program puts a block into the store before it asks for the
 epochs. A track's end is told with the next set that is taken, wherever the strobes lie.
-`fix_solve` takes an epoch and the store. None of it allocates, waits or calls a kernel.
-The receiver has room for 32 slots. It takes a sample rate as p samples in q milliseconds
-in lowest terms and refuses one with p over 52,480 or q over 32,767: 38.4 MHz is 38,400
-samples in one millisecond and 24 MHz 24,000, while 16.3676 MHz, 81,838 in five, is
-refused.
+`fix_solve` takes an epoch and the store. None of it allocates, waits or calls a kernel,
+and none of it locks: the calls are one caller's, and no dump is given while an epoch is
+formed. The receiver has room for 32 slots. It takes a sample rate as p samples in q
+milliseconds in lowest terms and refuses one with p over 52,480 or q over 32,767, and an
+epoch interval that does not divide a week: 38.4 MHz is 38,400 samples in one millisecond
+and 24 MHz 24,000, while 16.3676 MHz, 81,838 in five, is refused.
 
 What holds the chain to the model:
 

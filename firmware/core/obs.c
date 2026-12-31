@@ -332,7 +332,8 @@ int obs_init(struct obs_rx *rx, const struct obs_config *c)
 {
     memset(rx, 0, sizeof *rx);
     /* a millisecond's parts times a code period's units must fit 63 bits */
-    if (c->interval_ms == 0 || obs_clock_rate(&rx->clock, c->fs_num, c->fs_den) != 0
+    if (c->interval_ms == 0 || OBS_WEEK_MS % c->interval_ms != 0
+        || obs_clock_rate(&rx->clock, c->fs_num, c->fs_den) != 0
         || rx->clock.p > INT64_MAX / (int64_t)obs_code_units(LOOP_L5))
         return -1;
     rx->interval = c->interval_ms;

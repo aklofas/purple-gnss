@@ -261,6 +261,20 @@ def test_a_loaded_set_dates_the_weeks_that_follow():
 # The ionosphere
 
 
+def test_a_satellite_without_a_place_is_refused():
+    # the store has a place for GPS's PRNs 1 to 32 and Galileo's 1 to 36: a set of another
+    # satellite is refused, and its blocks are passed over with the week they name
+    ds, st = loaded(), Store()
+    for system, prn in (("G", 0), ("G", 33), ("E", 0), ("E", 37), ("R", 4), ("G", 255)):
+        with pytest.raises(ValueError):
+            st.load(DataSet(replace(ds.eph, system=system, prn=prn), ds.tow1, ds.week))
+        assert st.usable(system, prn, ds.week, 28800.0) is None
+    for prn in (0, 33, 255):
+        assert take(st, issue(149, prn=prn)) == [0, 0, 0]
+    assert st.current == {} and st.weeks(28800.0) == {} and st.week(28800.0) is None
+    assert take(st, issue(149, prn=32)) == [0, 0, EVT_DATA_SET]
+
+
 def test_page_18_gives_the_ionosphere_parameters():
     st = Store()
     assert st.iono() is None

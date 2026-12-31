@@ -1204,6 +1204,30 @@ def test_the_state_of_the_strobes_dump_is_used_whatever_came_after():
     assert rig.events == [(EVT_CLOCK_SET, -1), (EVT_SET_LATE, -1)]
 
 
+def test_a_receiver_a_slot_and_a_set_that_are_refused():
+    # an epoch interval that does not divide a week has no grid at the week's end
+    for fs_num, fs_den, interval in ((24_000_000, 1, 0), (24_000_000, 1, 11), (0, 1, 1000)):
+        with pytest.raises(ValueError):
+            Receiver(fs_num, fs_den, interval, {}, {})
+    Receiver(24_000_000, 1, 7, {}, {})
+    with pytest.raises(ValueError):
+        Receiver(24_000_000, 1, 1, {0: ("L1CA", 256)}, {})
+    Receiver(24_000_000, 1, 1, {0: ("L1CA", 255)}, {})
+    # a set in order that names a slot not started, or a code phase of a period, is
+    # refused with nothing changed: the set that follows is not one after a skipped one
+    rig = rig_l1()
+    rig.feed(0, 12_600)
+    units = code_units("L1CA")
+    for sampled in ({0: Sampled(12_600, 0, 0.0), 3: Sampled(12_600, 0, 0.0)}, {0: Sampled(12_600, units, 0.0)}):
+        with pytest.raises(ValueError):
+            rig.rx.strobe(rig.seq + 1, 12_600 * P, sampled)
+    epoch, events = rig.rx.strobe(rig.seq + 1, 12_600 * P, {0: Sampled(12_600, units - 1, 0.0)})
+    assert epoch is not None and events == []
+    # a set out of order is answered as one, whatever it names
+    odd = {3: Sampled(12_600, 0, 0.0, 0.4), 0: Sampled(12_600, units, 0.0)}
+    assert rig.rx.strobe(rig.seq + 1, 12_600 * P, odd) == (None, [(EVT_SEQ_REPEAT, -1)])
+
+
 def test_a_strobe_whose_dump_has_not_been_served_is_refused():
     rig = rig_l1()
     with pytest.raises(ValueError, match="not been served"):

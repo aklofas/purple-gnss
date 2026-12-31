@@ -293,6 +293,46 @@ def test_a_fix_that_cannot_be_had():
     no_fix(f, f.status)
 
 
+def test_a_set_whose_field_overflows_has_no_position():
+    # a set from outside passes the store's test with a field so large or so small that
+    # the satellite's time, its anomaly, an angle or its place is no number: it has no
+    # position, and the other five give the fix
+    at = TOW + 100
+    sets = fix_cases.sky(6)
+    e = fix_cases.epoch([fix_cases.cell(s, at) for s in sets], at)
+    right(solve(FixState(), e, held(sets)))
+    for change in (
+        {"sqrt_a": 1e-52},  # the mean motion is an infinity
+        {"sqrt_a": 1e155},  # the axis is
+        {"delta_n": 1e307},  # the mean anomaly overflows 100 s from the reference time
+        {"af1": 1e307},  # the clock's polynomial is an infinity: so is the time
+        {"af2": 1e305},
+        {"omega": 1e308},  # twice the argument of latitude
+        {"idot": 1e307},  # the inclination
+        {"omega_dot": 1e307},  # the node
+    ):
+        odd = replace(sets[2], **change)
+        assert fix.satellite(odd, at - 0.07) is None, change
+        store = held([*sets[:2], odd, *sets[3:]])
+        assert store.usable("G", odd.prn, WEEK, float(at)) is not None
+        f = solve(FixState(), e, store)
+        right(f)
+        assert odd.prn not in prns(f) and len(prns(f)) == 5, change
+
+
+def test_a_c_n0_whose_term_overflows_weighs_nothing():
+    # no channel gives a C/N0 of -4,000 dB-Hz; its term of the variance is an infinity,
+    # the satellite's weight nothing, and the fix is the other satellites'
+    assert fix.variance(0, 1.0, 0.0, -3000.0) < inf
+    assert fix.variance(0, 1.0, 0.0, -3037.0) == fix.variance(0, 1.0, 0.0, -4000.0) == inf
+    sets = fix_cases.sky(6)
+    cells = [fix_cases.cell(s, TOW) for s in sets]
+    faint = [replace(c, cn0=-4000.0) if k == 2 else c for k, c in enumerate(cells)]
+    f = solve(FixState(), fix_cases.epoch(faint, TOW), held(sets))
+    assert f.status == FIX_OK and all(isfinite(v) for v in numbers(f))
+    assert off(f.position, RX) < 1e-5 and len(prns(f)) == 6
+
+
 def test_an_orbit_that_is_no_gps_orbit_gives_no_nan():
     # an eccentricity of 0.99: the satellite has no position where the iteration for its
     # place on the orbit does not settle, and a place far from where it is where it does
@@ -452,17 +492,10 @@ def test_a_satellite_needs_a_bit_among_those_used():
     f = solve(FixState(), epoch, held(sets))
     right(f)
     assert prns(f) == sorted(s.prn for s in sets) and f.used["G"] >> 31 == f.used["G"] & 1 == 1
-    # and a PRN of 0 has none (the core's store has no place for such a set: the model's
-    # store and fix alone are asked)
-    sets[0] = replace(six[0], prn=0)
-    store = fix.Store()
-    for s in sets:
-        store.load(fix_cases.data_set(s))
-    assert store.usable("G", 0, WEEK, float(TOW)) is not None
-    cells = [fix_cases.cell(s, TOW) for s in sets]
-    f = fix.solve(fix.FixState(), fix_cases.epoch(cells), store)
-    right(f)
-    assert prns(f) == sorted(s.prn for s in sets[1:])
+    # a satellite outside a system's PRNs has no place in the store
+    for system, prn in (("G", 0), ("G", 33), ("E", 0), ("E", 37), ("R", 1)):
+        with pytest.raises(ValueError):
+            held([replace(six[0], system=system, prn=prn)])
 
 
 def test_an_accuracy_index_below_zero_counts_as_zero():
@@ -1112,8 +1145,9 @@ def test_the_constants_are_pyrx_s():
 
 
 def test_the_calls_the_fix_may_make():
-    """The library gives the fix `sqrt`, `sin`, `cos`, `atan2`, `exp` and `pow` and the
-    exact `fmod`, `isfinite` and `isnan`; a power is a product or `pow`, never the operator."""
+    """The library gives the fix `sqrt`, `sin`, `cos`, `atan2`, `exp` and `pow`, the exact
+    `fmod`, `isfinite` and `isnan` and the infinity; a power is a product or `pow`, never
+    the operator."""
     tree = ast.parse(inspect.getsource(fix))
     imported = {
         (node.module, alias.name)
@@ -1122,7 +1156,7 @@ def test_the_calls_the_fix_may_make():
         for alias in node.names
     }
     from_math = {name for module, name in imported if module == "math"}
-    assert from_math == {"atan2", "cos", "exp", "fmod", "isfinite", "isnan", "pow", "sin", "sqrt"}
+    assert from_math == {"atan2", "cos", "exp", "fmod", "inf", "isfinite", "isnan", "pow", "sin", "sqrt"}  # fmt: skip
     assert not any(isinstance(n, ast.Import) for n in ast.walk(tree))
     assert {module.split(".")[0] for module, _ in imported} == {"dataclasses", "math", "pyrx", "fpgamodel"}  # fmt: skip
     assert not any(isinstance(n, ast.Pow) for n in ast.walk(tree))

@@ -148,7 +148,8 @@ def code_time(signal: str, latch: Measurement) -> tuple[int, int]:
 @dataclass(frozen=True)
 class Clock:
     """The receiver clock: `ms` milliseconds of the week at the sample count `sample`,
-    and from there on samples at the nominal rate `fs_num / fs_den` Hz."""
+    and from there on samples at the nominal rate `fs_num / fs_den` Hz. (In 64 bits the
+    product in `at` holds for 2^63 / q samples from the clock's setting.)"""
 
     ms: int
     sample: int
@@ -472,6 +473,10 @@ class Receiver:
         partners: dict[int, int],
         store: Store | None = None,
     ):
+        if fs_num <= 0 or fs_den <= 0:
+            raise ValueError(f"a sample rate of {fs_num} / {fs_den} Hz is none")
+        if interval_ms <= 0 or WEEK_MS % interval_ms:
+            raise ValueError(f"an epoch interval of {interval_ms} ms does not divide a week")
         self.fs = (fs_num, fs_den)
         self.interval = interval_ms
         self.store = store
@@ -495,6 +500,8 @@ class Receiver:
             raise ValueError(f"slot {slot} started twice")
         if signal not in SYSTEMS:
             raise ValueError(f"no rule gives a slot of {signal} its observations")
+        if not 0 <= prn <= 255:
+            raise ValueError(f"slot {slot}: a record holds no PRN {prn}")
         if partner is not None:
             if SIGNALS[signal].time_source != "l1":
                 raise ValueError(f"slot {slot}: a {signal} slot takes no time from another")
@@ -521,17 +528,23 @@ class Receiver:
         clock, off the grid, a set out of order or too late, no slot with an observation),
         and the events since the last set as (EVT_ code, slot or -1). `late` says that a
         slot's count of turns no longer reaches back to the set. ValueError, with nothing
-        changed, for a set in order that holds a slot whose dump's result has not come:
-        the set can be given again after it."""
+        changed, for a set in order that names a slot not started, a code phase of a
+        period or more, or a slot whose dump's result has not come: such a set can be
+        given again after the result."""
         seq, sample = self.seq.at(seq), self.samples.at(sample)
         if self.last is None or (seq > self.last[0] and sample > self.last[1]):
-            for sm, rules in ((sm, self.slots[slot].rules) for slot, sm in sampled.items()):
+            for slot, sm in sampled.items():
+                if slot not in self.slots:
+                    raise ValueError(f"slot {slot} is not started")
+                if not 0 <= sm.code < self.slots[slot].units:
+                    raise ValueError(f"slot {slot}: a code phase of {sm.code} units")
+                rules = self.slots[slot].rules
                 if sm.n > rules.last and not (rules.ended is not None and sm.n > rules.ended):
                     rules.state(sm.n)  # raises
         events, self.pending = self.pending, []
         seq, sample = self.seq.take(seq), self.samples.take(sample)
         for slot, sm in sampled.items():  # the count has moved on, whatever becomes of the set
-            if abs(sm.residual) > TURN_LIMIT:
+            if slot in self.slots and abs(sm.residual) > TURN_LIMIT:
                 self.slots[slot].turns = True
         if self.last is not None:
             if seq <= self.last[0] or sample <= self.last[1]:

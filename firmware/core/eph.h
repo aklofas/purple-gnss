@@ -76,8 +76,9 @@ struct eph_store {
 void eph_init(struct eph_store *s);
 
 /* Take the block of a decoder's step, if it has one: EVT_DATA_SET when it completes a set
-   that replaces the satellite's current one, else 0. The block is a decoder's: its parity
-   is not checked again. */
+   that replaces the satellite's current one, else 0. The block is a decoder's: neither
+   its parity nor the data ID of a page of subframe 4 is checked again. A block of a
+   satellite without a place, or one that names no subframe of 1 to 3, changes no set. */
 int eph_block(struct eph_store *s, const struct nav_step *step);
 
 /* Take a set from outside as its satellite's current one. 0, or -1 for a satellite the

@@ -25,10 +25,12 @@ from pyrx.ephemeris import Ephemeris, Ionosphere
 from pyrx.gpstime import WEEK_S, full_week
 from pyrx.lnav import IONO_PAGE_SV_ID, decode_subframe
 from pyrx.orbits import usable
+from pyrx.signalspec import SIGNALS
 
 from fpgamodel.nav import Block
 
 EVT_DATA_SET = 8  # a new data set became a satellite's current one (the receiver's events)
+_PRNS = {"G": SIGNALS["L1CA"].prns, "E": SIGNALS["E1"].prns}  # the satellites with a place
 WEEKS_10_BIT = 1024
 
 
@@ -82,7 +84,7 @@ class Store:
             alpha = tuple(f[f"alpha{i}"] for i in range(4))
             beta = tuple(f[f"beta{i}"] for i in range(4))
             self.ionosphere = Ionosphere(alpha, beta)
-        if sf.sf_id > 3:
+        if sf.sf_id > 3 or b.prn not in _PRNS["G"]:
             return 0
         key = ("G", b.prn)
         latest = self.assembly.setdefault(key, {})
@@ -106,8 +108,11 @@ class Store:
         return 0 if before is not None and before.eph == eph else EVT_DATA_SET
 
     def load(self, ds: DataSet) -> None:
-        """Take a set from outside as its satellite's current one."""
+        """Take a set from outside as its satellite's current one. ValueError for a
+        satellite that is none of GPS's or Galileo's."""
         key = (ds.eph.system, ds.eph.prn)
+        if ds.eph.prn not in _PRNS.get(ds.eph.system, ()):
+            raise ValueError(f"no satellite {ds.eph.system}{ds.eph.prn:02d}")
         self.current[key] = ds
         self.named[key] = (ds.week, ds.tow1)
         self.last_week = ds.week

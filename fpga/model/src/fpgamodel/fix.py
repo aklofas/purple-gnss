@@ -40,7 +40,9 @@ The arithmetic (the contract a C repeats line for line):
   no `asin`, no sum in pairs.
 - Kepler's equation by Newton's iteration from the mean anomaly, `KEPLER_ITER` times; a
   last step that is not under `KEPLER_LIMIT` means no position (an orbit as eccentric as
-  no GPS or Galileo orbit is).
+  no GPS or Galileo orbit is). Nor has a satellite a position whose time, anomaly, angles
+  or place are not finite: a set from outside can hold a field that overflows one, and
+  where C computes on with no number, the library here would raise.
 - Latitude and height by `GEODETIC_ITER` rounds of the fixed-point iteration on the
   height above the equator's plane (RTKLIB's `ecef2pos`), which gains more than two
   digits a round.
@@ -59,7 +61,7 @@ exactly zero as missing, as RINEX writes it).
 """
 
 from dataclasses import dataclass
-from math import atan2, cos, exp, fmod, isfinite, isnan, pow, sin, sqrt
+from math import atan2, cos, exp, fmod, inf, isfinite, isnan, pow, sin, sqrt
 
 from pyrx.ephemeris import URA_BOUNDS, Ephemeris, Ionosphere
 from pyrx.gpstime import C_LIGHT, WEEK_S
@@ -165,6 +167,8 @@ def _clock_polynomial(e: Ephemeris, t: float) -> float:
 def _place(e: Ephemeris, t: float) -> tuple[float, float, float, float] | None:
     """The satellite's position (ECEF, m) and clock error (s) at the time `t` of the week,
     None when its orbit gives none."""
+    if not isfinite(t):
+        return None
     tk = _wrap_week(t - e.toe)
     a = e.sqrt_a * e.sqrt_a
     a3 = a * a * a
@@ -175,6 +179,8 @@ def _place(e: Ephemeris, t: float) -> tuple[float, float, float, float] | None:
     big_e = m
     d = 0.0
     for _ in range(KEPLER_ITER):
+        if not isfinite(big_e):
+            return None
         d = (big_e - e.e * sin(big_e) - m) / (1.0 - e.e * cos(big_e))
         big_e -= d
     if not -KEPLER_LIMIT < d < KEPLER_LIMIT:
@@ -182,20 +188,25 @@ def _place(e: Ephemeris, t: float) -> tuple[float, float, float, float] | None:
     sin_e, cos_e = sin(big_e), cos(big_e)
     nu = atan2(sqrt(1.0 - e.e * e.e) * sin_e, cos_e - e.e)
     phi = nu + e.omega
+    if not isfinite(2.0 * phi):
+        return None
     s2, c2 = sin(2.0 * phi), cos(2.0 * phi)
     u = phi + e.cus * s2 + e.cuc * c2
     r = a * (1.0 - e.e * cos_e) + e.crs * s2 + e.crc * c2
     i = e.i0 + e.cis * s2 + e.cic * c2 + e.idot * tk
     big_omega = e.omega0 + (e.omega_dot - OMEGA_E) * tk - OMEGA_E * e.toe
+    if not (isfinite(u) and isfinite(i) and isfinite(big_omega)):
+        return None
     xp, yp = r * cos(u), r * sin(u)
     sin_o, cos_o, cos_i = sin(big_omega), cos(big_omega), cos(i)
     f_rel = F_REL_GAL if e.system == "E" else F_REL
-    return (
+    out = (
         xp * cos_o - yp * cos_i * sin_o,
         xp * sin_o + yp * cos_i * cos_o,
         yp * sin(i),
         _clock_polynomial(e, t) + f_rel * e.e * e.sqrt_a * sin_e,
     )
+    return out if all(isfinite(v) for v in out) else None
 
 
 def satellite(e: Ephemeris, t: float):
@@ -288,8 +299,9 @@ def saastamoinen(lat: float, height: float, el: float) -> float:
 
 def variance(ura: int, el: float, dion: float, cn0: float) -> float:
     """A pseudorange's variance (m^2): RTKLIB's single-point variance and the term of the
-    C/N0, which a C/N0 that is not a number does not get. An accuracy index below zero,
-    which no decoded set has, counts as zero."""
+    C/N0, which a C/N0 that is not a number does not get and which is an infinity where
+    the power overflows (a C/N0 no channel gives). An accuracy index below zero, which no
+    decoded set has, counts as zero."""
     s = sin(max(el, _MIN_EL_WEIGHT))
     bound = URA_BOUNDS[min(max(ura, 0), 14)]
     iono = _ERR_BRDCI * dion
@@ -303,7 +315,11 @@ def variance(ura: int, el: float, dion: float, cn0: float) -> float:
     )
     if isnan(cn0):
         return var
-    return var + CN0_SIGMA * CN0_SIGMA * pow(10.0, -0.1 * (cn0 - CN0_REF))
+    try:
+        term = pow(10.0, -0.1 * (cn0 - CN0_REF))
+    except OverflowError:  # the library's pow raises where C's gives the infinity
+        term = inf
+    return var + CN0_SIGMA * CN0_SIGMA * term
 
 
 def _factor(n: int, a) -> list[list[float]] | None:
