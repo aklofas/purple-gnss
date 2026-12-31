@@ -1359,22 +1359,27 @@ every second and every 100 ms:
   and a half times what it measures. On the drive the two sets of loops do not see the
   same fades, and what each side gives is pinned track by track.
 
-**The sessions of record** (`record_sessions.py`, `test_sessions_of_record.py`) are what
-a receiver in another language is compared with. A session is a set's
-[streams of record](#the-arithmetic) run together under a measurement strobe that runs
-free until the clock is set and falls on the clock's grid from then on; its file holds
-the clock, the strobes and every strobe's latch set, and names the streams it stands on
-(`fpgamodel.session` has the layout). There are five: the parked and the drive set at
-1 s and at 100 ms, and the parked set at 1 s started with the data sets its own run
-decoded. The model's log of a session (`session.run`, then `session.log`: the decode, the
-store, the observations, a fix after every epoch) is its log of record. Sessions and
+**The sessions of record** (`record_sessions.py`, `test_sessions_of_record.py`) are what a
+receiver in another language is compared with. A session is a set's [streams of
+record](#the-arithmetic) run together under a measurement strobe that runs free until the
+clock is set and falls on the clock's grid from then on; its file holds the clock, the
+strobes and every strobe's latch set, and names the streams it stands on
+(`fpgamodel.session` has the layout). There are five: the parked and the drive set at 1 s
+and at 100 ms, and the parked set at 1 s started with the data sets its own run decoded.
+The model's log of a session (`session.run`, then `session.log`: the decode, the store,
+the observations, a fix after every epoch) is its log of record. The order is
+`session.run`'s: before each latch set every slot the set holds, slots ascending, is given
+its stream's records up to the dump under way at the strobe, and where that dump was lost,
+the next record, whose result serves it. What a slot's stream holds after the last set
+that holds the slot is no part of the log: a block decoded there is not logged, and a
+track's end is told only when a set holds the slot at or after its last dump. Sessions and
 logs are kept beside the streams, under `loops/record/sessions/` and `loops/record/logs/`
 of the captures directory, with their digests in `sessions_of_record.sha256` and
-`logs_of_record.sha256` beside the tests. A receiver that is given a session's streams
-and latch sets must write the log of record byte for byte, as the firmware's core does on
-a host; the logs' doubles are those of the C library they were made on, so on another
-library the Doppler, the C/N0 and a fix are held within limits and everything else by
-its bits.
+`logs_of_record.sha256` beside the tests. A receiver that is given a session's streams and
+latch sets must write the log of record byte for byte, as the firmware's core does on a
+host; the logs' doubles are those of the C library they were made on, so on another
+library the Doppler, the C/N0 and a fix are held within limits and everything else by its
+bits.
 
 The model's fix makes `pyrx.pvt.solve_epoch`'s decision with the same satellites at every
 epoch of every session and is within a millimeter of its position (`test_fix.py`). The

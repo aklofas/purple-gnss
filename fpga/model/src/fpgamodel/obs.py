@@ -116,12 +116,15 @@ class Extender:
         self.range = 1 << bits
         self.last: int | None = None
 
-    def take(self, word: int) -> int:
+    def at(self, word: int) -> int:
+        """The word extended, the counter left as it is."""
         if self.last is None:
-            self.last = word
-        else:
-            back = (self.last - word) % self.range
-            self.last += -back if back <= self.range // 2 else self.range - back
+            return word
+        back = (self.last - word) % self.range
+        return self.last + (-back if back <= self.range // 2 else self.range - back)
+
+    def take(self, word: int) -> int:
+        self.last = self.at(word)
         return self.last
 
 
@@ -221,9 +224,10 @@ class Turns:
     def at(self, n: int, f: float, carr_phase: int, sample: int) -> tuple[float, float]:
         """(The accumulated phase in cycles, the residual in cycles) at a strobe on the
         sample count `sample`, `f` of the way through the period of dump `n`, with the
-        latched NCO phase `carr_phase`. KeyError for a period too long ago; ValueError
-        for one whose word is not known yet (the word of dump `n - 2` or a later one
-        has not come)."""
+        latched NCO phase `carr_phase`. With nothing changed: KeyError for a period too
+        long ago; ValueError for one whose word is not known yet (the word of dump
+        `n - 2` or a later one has not come); ZeroDivisionError when the two strobes are
+        no time apart that a count could be made over."""
         if n >= self.next:
             raise ValueError(f"the word of period {n} has not come")
         for period, total, word in self.periods:
@@ -235,7 +239,10 @@ class Turns:
         residual = 0.0
         if self.before is not None:
             n0, f0, phase0, sample0, total0, word0, if_turns0 = self.before
-            length = (sample - sample0) / ((n - n0) + (f - f0))  # samples a period
+            periods = (n - n0) + (f - f0)
+            if periods == 0:
+                raise ZeroDivisionError("the same strobe again: no time to count turns over")
+            length = (sample - sample0) / periods  # samples a period
             whole = total - (total0 + word0)  # the periods between the two
             estimate = (word0 * (1.0 - f0) + whole + word * f) * length / 2.0**32
             part = (carr_phase - phase0) / 2.0**32
@@ -503,12 +510,20 @@ class Receiver:
             self.pending.append((EVT_TRACK_END, slot))
 
     def strobe(
-        self, seq: int, sample: int, sampled: dict[int, Sampled]
+        self, seq: int, sample: int, sampled: dict[int, Sampled], late: bool = False
     ) -> tuple[EpochRecord | None, list[tuple[int, int]]]:
         """Take a latch set: its sequence and sample count as the core counts them, and
         every slot it holds. Returns the epoch, or None where there is none (before the
         clock, off the grid, a set out of order or too late, no slot with an observation),
-        and the events since the last set as (EVT_ code, slot or -1)."""
+        and the events since the last set as (EVT_ code, slot or -1). `late` says that a
+        slot's count of turns no longer reaches back to the set. ValueError, with nothing
+        changed, for a set in order that holds a slot whose dump's result has not come:
+        the set can be given again after it."""
+        seq, sample = self.seq.at(seq), self.samples.at(sample)
+        if self.last is None or (seq > self.last[0] and sample > self.last[1]):
+            for sm, rules in ((sm, self.slots[slot].rules) for slot, sm in sampled.items()):
+                if sm.n > rules.last and not (rules.ended is not None and sm.n > rules.ended):
+                    rules.state(sm.n)  # raises
         events, self.pending = self.pending, []
         seq, sample = self.seq.take(seq), self.samples.take(sample)
         for slot, sm in sampled.items():  # the count has moved on, whatever becomes of the set
@@ -521,6 +536,8 @@ class Receiver:
                 self.skipped += seq - self.last[0] - 1
                 events.append((EVT_SET_SKIPPED, -1))
         self.last = (seq, sample)
+        if late:
+            return None, [*events, (EVT_SET_LATE, -1)]
         states: dict[int, SlotState] = {}
         for slot, sm in sampled.items():
             rules = self.slots[slot].rules

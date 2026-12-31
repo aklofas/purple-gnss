@@ -13,11 +13,12 @@ import pytest
 
 from fpgamodel import session, stream
 from fpgamodel.channel import Measurement
-from fpgamodel.loop import ENDED_GAP, ENDED_SUM, EV_WINDOW
+from fpgamodel.loop import ENDED_GAP, ENDED_LOCK, ENDED_SUM, EV_GAP, EV_WINDOW
 from fpgamodel.obs import (
     CAUSE_FIRST,
     CAUSE_WRAP,
     EVT_CLOCK_SET,
+    EVT_SEQ_REPEAT,
     EVT_TRACK_END,
     LLI_SLIP,
     M_PER_MS,
@@ -72,7 +73,8 @@ def test_a_slot_a_set_holds_is_flagged_with_a_one(tmp_path):
 def test_names_as_long_as_their_fields_are_kept(tmp_path):
     path = tmp_path / "made.session"
     for name in ("p", "p" * 16):
-        header = replace(HEADER, set_name=name, tracks=(("t" * 24, "11" * 32), ("u", "22" * 32)))
+        tracks = (("t" * 16 + "-L1CA-04", "11" * 32), ("u-L5-4", "22" * 32))
+        header = replace(HEADER, set_name=name, tracks=tracks)
         session.write(path, header, made_sets()[:2])
         assert session.read(path) == (header, made_sets()[:2])
 
@@ -112,6 +114,45 @@ def test_a_file_that_is_not_a_whole_session_is_refused(tmp_path, change, reason)
     assert "made.session" in str(refused.value)
 
 
+def rewritten(path, at: int, new: bytes) -> None:
+    """The file with `new` at the byte `at` and the CRC of the result."""
+    data = bytearray(path.read_bytes()[:-4])
+    data[at : at + len(new)] = new
+    path.write_bytes(bytes(data) + zlib.crc32(bytes(data)).to_bytes(4, "little"))
+
+
+def field(name: str) -> int:
+    return session.HEADER.fields[name][1]
+
+
+NAME1 = session.HEADER.itemsize + session.TRACK.itemsize  # the second track's name
+
+
+@pytest.mark.parametrize(
+    "at, new, reason",
+    [
+        (field("grid_ms"), bytes(4), "a grid_ms of 0"),
+        (field("fs_num"), bytes(8), "a fs_num of 0"),
+        (field("fs_den"), bytes(8), "a fs_den of 0"),
+        (field("free_step"), bytes(8), "a free_step of 0"),
+        (field("set"), b"\xff", "a name is not UTF-8"),
+        (NAME1, b"\xff", "a name is not UTF-8"),
+        (NAME1, b"parked".ljust(24, b"\0"), "'parked' names no track"),
+        (NAME1, b"parked-L1CA-x9".ljust(24, b"\0"), "names no track"),
+        (NAME1, b"parked-L9-09".ljust(24, b"\0"), "names no track"),
+        # a count of tracks no layout could be made of
+        (field("tracks"), (200_000_000).to_bytes(4, "little"), "cut short or not whole"),
+    ],
+)
+def test_a_whole_file_whose_header_no_session_has_is_refused(tmp_path, at, new, reason):
+    path = tmp_path / "made.session"
+    session.write(path, HEADER, made_sets())
+    rewritten(path, at, new)
+    with pytest.raises(ValueError, match=reason) as refused:
+        session.read(path)
+    assert "made.session" in str(refused.value)
+
+
 def test_another_version_is_refused(tmp_path):
     path = tmp_path / "made.session"
     session.write(path, HEADER, made_sets())
@@ -127,6 +168,13 @@ def test_what_does_not_fit_is_not_written(tmp_path):
     for seq, sample in ((2**32, 5), (-1, 5), (0, 2**48), (0, -1)):
         with pytest.raises(ValueError, match="as the core counts"):
             session.write(path, HEADER, [session.LatchSet(seq, sample, {})])
+    m = Measurement(1, 2, 3, 4, 0)
+    for slots in ({-1: m}, {len(TRACKS): m}, {0: replace(m, carr_phase=2**32)}, {0: replace(m, chip_q=-1)}):
+        with pytest.raises(ValueError, match="does not fit the session"):
+            session.write(path, HEADER, [session.LatchSet(0, 5, slots)])
+    for change in ({"grid_ms": 2**32}, {"clock_sample": -1}, {"fs_num": 2**64}, {"clock_ms": 2**32}):
+        with pytest.raises(ValueError, match=f"{next(iter(change))} .* does not fit the header"):
+            session.write(path, replace(HEADER, **change), [])
     long_name = (("x" * 25, "11" * 32),)
     no_name = (("", "11" * 32),)
     for header, reason in (
@@ -173,6 +221,14 @@ def test_strobes_that_cannot_be():
         session.strobes(off, 300_000_000)
     odd = session.Header("parked", 1, False, 16_367_600, 1, 0, 0, 0, 16_368, TRACKS)
     with pytest.raises(ValueError, match="no whole number of samples"):
+        session.strobes(odd, 1_000_000)
+
+
+def test_a_clock_that_reads_no_whole_millisecond_on_a_sample_is_refused():
+    # 16,367,600 Hz is 81,838 samples in 5 ms: with the clock on an odd millisecond no
+    # sample is a multiple of the grid
+    odd = session.Header("parked", 5, False, 16_367_600, 1, 3, 0, 0, 81_838, TRACKS)
+    with pytest.raises(ValueError, match="no whole number of samples in a millisecond"):
         session.strobes(odd, 1_000_000)
 
 
@@ -303,6 +359,60 @@ def test_a_stream_that_ends_with_its_loop_s_end_without_a_dump_of_its_own(reason
     told = next(i for i, (kind, content) in enumerate(records) if content == end_told)
     before = [c.seq for kind, c in records[:told] if kind == session.REC_EPOCH]
     assert before == (list(range(88, 96)) if last >= 0 else [])
+
+
+def epochs_and_events(records):
+    return (
+        [content for kind, content in records if kind == session.REC_EPOCH],
+        [content for kind, content in records if kind == session.REC_EVENT],
+    )
+
+
+@pytest.mark.parametrize("again", [94, 90], ids=["the last one", "one five back"])
+def test_a_set_that_comes_again_is_reported_and_gives_no_epoch(again):
+    # the second one of the two is counted over no time, or names periods whose carrier
+    # words are no longer kept: either way it is a set out of order
+    header, sets, streams = made_session(0)
+    epochs, events = epochs_and_events(session.run(header, sets, streams))
+    twice = session.run(header, sets[:95] + [sets[again]] + sets[95:], streams)
+    assert epochs_and_events(twice) == (epochs, [*events, (EVT_SEQ_REPEAT, -1)])
+    assert len(epochs) == 15
+
+
+def test_a_strobe_in_a_lost_dump_takes_the_next_result():
+    # slot 0 loses the dumps 9,498 to 9,502; set 95 has the dump 9,500 under way
+    header, sets, streams = made_session(0)
+    name = header.tracks[0][0]
+    h, r = streams[name]
+    told = np.concatenate([r[:9_498], r[9_503:]])
+    told["lost"][9_498], told["gap"][9_498] = 5, 5
+    told["events"][9_498] |= EV_GAP
+    epochs, events = epochs_and_events(session.run(header, sets, {**streams, name: (h, told)}))
+    assert [e.seq for e in epochs] == list(range(88, 103)) and events == [(EVT_CLOCK_SET, -1)]
+    assert [[c.lost for c in e.cells] for e in epochs] == [[e.seq == 95, False] for e in epochs]
+    assert epochs[95 - 88].cells[0].pseudorange == (TRAVEL_MS - 0.25) * M_PER_MS
+
+
+def test_a_track_that_ends_between_two_sets_that_hold_its_slot_on():
+    # slot 1's loop ends for its lock at the dump 9,540; its channel counts on
+    header, sets, streams = made_session(0)
+    name = header.tracks[1][0]
+    h, r = streams[name]
+    cut = r[: 1 + 9_540 + 1].copy()  # with the record of the first dump it skipped
+    cut["ended"][-1] = ENDED_LOCK
+    epochs, events = epochs_and_events(session.run(header, sets, {**streams, name: (h, cut)}))
+    assert events == [(EVT_CLOCK_SET, -1), (EVT_TRACK_END, 1)]
+    assert [[c.prn for c in e.cells] for e in epochs] == [
+        [7, 9] if e.seq <= 95 else [7] for e in epochs
+    ] and len(epochs) == 15
+
+
+def test_the_data_sets_to_start_with_are_what_the_header_says():
+    header, sets, streams = made_session(0)
+    with pytest.raises(ValueError, match="made: 1 data sets to start with.*starts empty"):
+        session.run(header, sets, streams, (object(),))
+    with pytest.raises(ValueError, match="made: 0 data sets to start with.*starts loaded"):
+        session.run(replace(header, warm=True), sets, streams)
 
 
 def made_track(signal: str, prn: int, dumps: int, start: float, **marks):
