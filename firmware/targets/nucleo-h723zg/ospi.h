@@ -11,7 +11,10 @@
 /* The OCTOSPI's kernel clock and CLK = kernel clock / (PRESCALER + 1). On the HSI the
    kernel clock is rcc_hclk3, 64 MHz: 14 gives 4.27 MHz, 3 gives 16 MHz, 2 gives 21.3 MHz,
    1 gives 32 MHz. Under the PLL it is PLL2's R output, 200 MHz: 49 gives 4 MHz, 15 gives
-   12.5 MHz, 9 gives 20 MHz, 7 gives 25 MHz, each with a clock of even halves. */
+   12.5 MHz, 9 gives 20 MHz, 7 gives 25 MHz, each with a clock of even halves. Nothing
+   here knows the FPGA's fabric clock: the rate chosen must stay under the bound that
+   fpga/README.md gives for it under "SCK rate" (25 MHz asks for a fabric clock of
+   21.1 MHz or more). */
 #ifndef BOARD_CLOCK_PLL
 #define BOARD_CLOCK_PLL 0
 #endif
@@ -40,9 +43,8 @@
 #endif
 /* How the header's count and check byte go out. 0: as the low half of a 32-bit address
    phase, whose bytes are sent high byte first. 1: as two alternate bytes behind a 16-bit
-   address; the reference manual does not say which of ABR's bytes goes first, and this
-   build takes it to be the high one (as for the address). The bytes on the wire are meant
-   to be the same either way. */
+   address; ABR's high byte goes out first (the reference manual does not say; the run
+   on the board showed it), so the bytes on the wire are the same either way. */
 #ifndef OSPI_HEADER_ALT
 #define OSPI_HEADER_ALT 0
 #endif

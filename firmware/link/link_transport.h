@@ -19,7 +19,7 @@ enum {
                                it: nobody answered (a rejected header, an FPGA in reset) */
     LINK_BAD_CRC = 2,       /* a read's CRC-16 is not that of the header and the words: a
                                damaged frame, or the slave's mark of an underrun */
-    LINK_TIMEOUT = 3,       /* the frame did not finish inside its bound and was aborted */
+    LINK_TIMEOUT = 3,       /* a wait for the frame outlasted its bound: it was aborted */
     LINK_BAD_ARG = 4,       /* refused before any frame went out */
     LINK_TORN = 5,          /* a dump's head and tail disagree: nothing was acknowledged */
     LINK_SEEN = 6,          /* the dump taken last came again: acknowledged again */
@@ -37,8 +37,11 @@ struct link_transport {
        or, after eight dummy clocks, sampled into `data` (a read: the words, the CRC-16, the
        closing byte). `head` and `data` stay valid until finish returns. */
     void (*start)(const uint8_t head[5], uint8_t *data, uint32_t n_bytes, int write);
-    /* Wait for the frame begun last, `timeout` ticks at most: LINK_OK, or LINK_TIMEOUT after
-       the frame was aborted and the transport made ready for the next one. */
+    /* Wait for the frame begun last: LINK_OK, or LINK_TIMEOUT after the frame was aborted
+       and the transport made ready for the next one. `timeout`, in ticks, bounds each wait
+       of the transport for its device, not the frame: a transport that moves the bytes
+       itself and is kept from the processor in mid-frame returns LINK_OK for a frame as
+       long as its absence, when it finds the bytes there on its return. */
     int (*finish)(link_ticks timeout);
     link_ticks (*now)(void);
     uint32_t ticks_per_ms;

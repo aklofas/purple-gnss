@@ -23,7 +23,9 @@ struct link_ratio {
        that one; without, when the measurement before it was not refused for the rated
        ratio and the two agree to one part in 1024. */
     uint64_t rated;
-    uint64_t last;      /* the measurement before, when it was near the rated ratio */
+    uint64_t last;      /* the measurement before, when it was near the rated ratio; kept
+                           over a stamp that gave no measurement at all (the same stamp
+                           again, a torn one, one 2^32 samples or more on) */
     uint32_t misses;    /* stamps in a row that gave no ratio while one was in use */
 };
 

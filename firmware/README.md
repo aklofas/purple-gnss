@@ -74,7 +74,9 @@ wait for its end with a bound, and read a free-running timer. On top of them:
   drops one that is five seconds old whether its stamps were read or not, and without one
   no commit is shown in time. The window of one part in 512 is no wider than the part of
   the code period the rule leaves for the ratio (2,000 parts per million), which the
-  build checks.
+  build checks. The rule's claim holds from a floor of its margins on, which
+  `fpga_service.h` states where they are declared (7 samples, or 8 with a period rounded
+  to the nearest; the service program has 12), and under the conditions listed there.
 
 The programs (`targets/nucleo-h723zg/`), each printing to the ST-LINK's serial console at
 115200 baud (or at the `BAUD` it was built with):
@@ -382,7 +384,7 @@ make CMSIS_CORE=<dir> CMSIS_DEVICE=<dir> FREERTOS_KERNEL=<dir>
 | ---------------- | ---------- | --------------------------------------------------------------------------------------- |
 | `QUAD`           | 0          | 1: data on four lanes                                                                   |
 | `CLOCK`          | `hsi`      | `hsi`: the 64 MHz the microcontroller boots with; `pll`: a 520 MHz core, the OCTOSPI on a 200 MHz clock of its own |
-| `PRESCALER`      | 14         | SCK is the OCTOSPI's clock over `PRESCALER` + 1: 4.27 MHz by default, 25 MHz with `CLOCK=pll PRESCALER=7` |
+| `PRESCALER`      | 14         | SCK is the OCTOSPI's clock over `PRESCALER` + 1: 4.27 MHz by default, 25 MHz with `CLOCK=pll PRESCALER=7`; no build checks it against the core's fabric clock, which bounds it ([SCK rate](../fpga/README.md#sck-rate)) |
 | `SSHIFT`         | 0          | 1: read data is sampled half a clock late                                               |
 | `IOSPEED`        | 1          | the data pins' `OSPEEDR` setting, 1 medium; the service rows take 0, the slowest        |
 | `HEADER_ALT`     | 0          | 1: the header's count and check byte go out as two alternate bytes                      |
