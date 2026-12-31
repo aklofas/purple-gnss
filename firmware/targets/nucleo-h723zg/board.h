@@ -22,14 +22,22 @@ void console_puts(const char *s);   /* a line feed goes out as the console's lin
 void console_hex(uint32_t v);       /* 0x and eight digits */
 /* For a program that must not wait for the console: after console_defer(1) text is set
    aside, and each console_drain sends as much of it as the port takes at once; 1 while
-   text is left. One writer of text at a time. */
+   text is left. Any context of the program may send, and may hand in a frame. Text has
+   one writer at a time: a line is put together in one place, and a program with several
+   contexts that print gives the turn from one to the other itself. Text that finds no
+   room waits for the port, in the writer. */
 void console_defer(int on);
 int console_drain(void);
+/* 1 on a board whose console waits so, 0 on one that takes everything at once: a program
+   that may not wait where it prints asks. */
+int console_waits(void);
 /* A frame of n bytes that are no text, for a console that carries both: it goes out whole
    between two lines of the text, and never waits. 1, or 0 when there is no room for all
    of it: nothing of it is sent then. */
 int console_frame(const uint8_t *frame, size_t n);
 
+/* A wait in a loop, for a program without a kernel or one whose kernel has stopped: a
+   board may take the kernel's tick timer for it, and leave it stopped. */
 void board_delay_ms(uint32_t ms);
 void led_toggle(void);
 

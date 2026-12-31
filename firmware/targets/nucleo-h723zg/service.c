@@ -774,6 +774,9 @@ int service_second(void)
         halt("SETUP_FAILED", (uint32_t)phase_, slot_next_, 2);
     }
     if (phase_ == HALT && !done_) {
+        if (pending_report_) {
+            return 0;       /* the text's turn is the printer's: the line waits for it */
+        }
         /* no run: SLOT_FAILED with the slot and what its programming returned,
            RATIO_FAILED with the event number last read, or SETUP_FAILED with where the
            setup was (1: programming a slot) and the slot it had come to */
@@ -969,6 +972,11 @@ void service_shares(link_ticks link, link_ticks busy)
 {
     shown_.link = link;
     shown_.busy = busy;
+}
+
+int service_reporting(void)
+{
+    return pending_report_;
 }
 
 int service_done(void)

@@ -158,6 +158,12 @@ static void link_fn(void *arg)
         struct link_session session;
         int status;
 
+        /* This task prints the lines before a run's first second, the report task the
+           seconds': a run begins only once the last one's seconds are printed, however
+           far behind the console is. */
+        while (service_reporting()) {
+            vTaskDelay(1);
+        }
         board_options(SERVICE_PROGRAM, OPTIONS);
         status = link_open(&session);
         if (status != LINK_OK) {

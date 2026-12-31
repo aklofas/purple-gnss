@@ -169,6 +169,16 @@ int console_drain(void)
     return 0;
 }
 
+/* A file takes everything at once. COSIM_CONSOLE_WAITS=1 builds a board that says it
+   waits, for the program's answer to that. */
+#ifndef COSIM_CONSOLE_WAITS
+#define COSIM_CONSOLE_WAITS 0
+#endif
+int console_waits(void)
+{
+    return COSIM_CONSOLE_WAITS;
+}
+
 void board_banner(const char *program, const char *more)
 {
     (void)more;

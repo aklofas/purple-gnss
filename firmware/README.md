@@ -289,7 +289,12 @@ What runs where:
   loop between two passes): the blocks into the store, the set's epoch, its fix, and
   every record of the log into the console's queue.
 - **The console**: a text line is queued whole and never dropped; a record is queued
-  whole or, when the queue has no room for it, dropped and counted.
+  whole or, when the queue has no room for it, dropped and counted. Text that finds no
+  room waits for the port where it is written. Under the kernel that is the task that
+  prints. In the bare loop it would be between two dumps, so on the board the chain
+  runs under the kernel: a program built with `OBS=1` and `KERNEL=0` is the form the
+  host simulation runs, and on the board it prints `REFUSED KERNEL 0x00000000` once a
+  second and serves nothing.
 
 At the excerpt's end the chain is set up anew and the excerpt starts over, as the log
 does with a new header. Each second the program prints an `O` line (since the setup: the
@@ -399,7 +404,7 @@ make CMSIS_CORE=<dir> CMSIS_DEVICE=<dir> FREERTOS_KERNEL=<dir>
 | `STANDIN`        | 1          | `service`: 0 leaves out the stand-in for a loop's arithmetic                            |
 | `LOOPS`          | 0          | `service`: 1 runs the core's tracking loops in the stand-in's place                     |
 | `EXCERPT_DUMPS`  | 6900       | `service` with `LOOPS=1`: the dumps of each excerpt the loops run on (1000 with `OBS=1`) |
-| `OBS`            | 0          | `service` with `LOOPS=1 SET_READ=1`: 1 runs the core's observation chain on a recorded session |
+| `OBS`            | 0          | `service` with `LOOPS=1 SET_READ=1`: 1 runs the core's observation chain on a recorded session; on the board with `KERNEL=1` (with `KERNEL=0` the program refuses) |
 | `OBS_HZ`         | 10         | `service` with `OBS=1`: observations a second, 1, 2, 5 or 10                            |
 
 Both clocks come from the microcontroller's own 64 MHz oscillator, and the rates named on
@@ -435,6 +440,10 @@ What the tests cover:
 - **The loops' core.** The table [above](#the-tracking-loops-core).
 - **The observation chain.** The table [above](#the-observation-chain); `test_log2rinex.py`
   for the log's converter.
+- **The console.** `test_console.py` runs the queue of text and records
+  (`targets/nucleo-h723zg/console.c`, which knows no register) on a port that takes bytes
+  at a set pace, with a second context that hands in records and sends wherever the
+  queue's lock is free.
 - **The target builds.** `test_target_builds.py` builds every program with each option
   and the service with one bench row's options in full;
   `test_sources.py` and `test_third_party.py` check what the sources and the build must and

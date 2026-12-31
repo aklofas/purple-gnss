@@ -20,9 +20,9 @@
  * rate of either tree stays inside its limit. A board whose PLLs take a crystal has none
  * of this.
  */
-#include <string.h>
 #include "stm32h7xx.h"
 #include "board.h"
+#include "console.h"
 #include "ospi.h"
 #include "timebase.h"
 
@@ -224,47 +224,6 @@ uint32_t board_event_edges(void)
 
 /* ---- console ---- */
 
-/* Text set aside by console_defer: a second's report of the service program on ten slots
-   with its measurement sets, twice over. A line is put together apart and set aside whole
-   at its end, so that a frame goes between two lines. */
-#define KEPT 16384u
-#define LINE 256u
-static char kept_[KEPT], line_[LINE];
-static uint32_t kept_in_, kept_out_, n_line_;
-static int defer_;
-
-/* Set n bytes aside, all or none: 1, or 0 while there is no room for all of them.
-   Interrupts are off for the copy: a task that interrupts another one here finds what is
-   set aside whole. */
-static int keep(const char *bytes, uint32_t n)
-{
-    const uint32_t primask = __get_PRIMASK();
-    int fits;
-
-    __disable_irq();
-    fits = n <= KEPT - (kept_in_ - kept_out_);
-    if (fits) {
-        const uint32_t at = kept_in_ % KEPT;
-        const uint32_t first = n < KEPT - at ? n : KEPT - at;
-
-        memcpy(kept_ + at, bytes, first);
-        memcpy(kept_, bytes + first, n - first);
-        kept_in_ += n;
-    }
-    __set_PRIMASK(primask);
-    return fits;
-}
-
-/* The line under way is set aside as far as it is: nothing is dropped, and with no room
-   left the port is waited for. */
-static void keep_line(void)
-{
-    while (!keep(line_, n_line_)) {
-        console_drain();
-    }
-    n_line_ = 0;
-}
-
 /* `hz` is the port's clock, pclk1: the tree's, or that of the HSI's buses when the PLL's
    tree did not come about. */
 static void console_init(uint32_t hz)
@@ -283,67 +242,28 @@ static void console_init(uint32_t hz)
     USART3->CR1 |= USART_CR1_UE;
 }
 
-int console_drain(void)
+int console_port_room(void)
 {
-    while (kept_out_ != kept_in_ && (USART3->ISR & USART_ISR_TXE_TXFNF)) {
-        USART3->TDR = (uint8_t)kept_[kept_out_++ % KEPT];
-    }
-    return kept_out_ != kept_in_;
+    return (USART3->ISR & USART_ISR_TXE_TXFNF) != 0;
 }
 
-void console_defer(int on)
+void console_port_send(uint8_t byte)
 {
-    keep_line();
-    while (kept_out_ != kept_in_) {
-        console_drain();
-    }
-    defer_ = on;
+    USART3->TDR = byte;
 }
 
-void console_putc(char c)
+/* Interrupts off: no handler and no task of a kernel comes between the two. */
+uint32_t console_lock(void)
 {
-    if (defer_) {
-        line_[n_line_++] = c;
-        if (c == '\n' || n_line_ == LINE) {
-            keep_line();
-        }
-        return;
-    }
-    while (!(USART3->ISR & USART_ISR_TXE_TXFNF)) {
-    }
-    USART3->TDR = (uint8_t)c;
+    const uint32_t primask = __get_PRIMASK();
+
+    __disable_irq();
+    return primask;
 }
 
-int console_frame(const uint8_t *frame, size_t n)
+void console_unlock(uint32_t was)
 {
-    if (defer_) {
-        return n <= KEPT && keep((const char *)frame, (uint32_t)n);
-    }
-    for (size_t i = 0; i < n; i++) {
-        while (!(USART3->ISR & USART_ISR_TXE_TXFNF)) {
-        }
-        USART3->TDR = frame[i];
-    }
-    return 1;
-}
-
-void console_puts(const char *s)
-{
-    while (*s) {
-        if (*s == '\n') {
-            console_putc('\r');
-        }
-        console_putc(*s++);
-    }
-}
-
-void console_hex(uint32_t v)
-{
-    static const char digits[] = "0123456789ABCDEF";
-    console_puts("0x");
-    for (int i = 28; i >= 0; i -= 4) {
-        console_putc(digits[(v >> i) & 0xFu]);
-    }
+    __set_PRIMASK(was);
 }
 
 void board_options(const char *program, const char *more)
