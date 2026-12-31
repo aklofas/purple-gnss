@@ -2,7 +2,8 @@
    the navigation data decodes and the latch sets of the measurement strobes to
    pseudorange, carrier phase, Doppler and C/N0 with their flags, at the epochs of one
    receiver clock. The model's rules (fpgamodel.obs) in C, with the model's names where C
-   allows; docs/receiver-rules.md says what the rules are and why.
+   allows; docs/receiver-rules.md says what the rules are, and names where their reasons
+   are.
 
    Dumps. A dump is one code period, numbered as the decode numbers them (a result's
    `epoch` less one). A strobe falls into the period of some dump n, the period under way.
@@ -54,7 +55,7 @@
 #endif
 #define OBS_QUEUE 4u                          /* latch sets that can wait for their results */
 #define OBS_TURN_PERIODS (OBS_HISTORY + 3u)   /* periods back whose carrier words are kept */
-#define OBS_EVENTS (2 * OBS_SLOTS + 3)        /* the most events one set can give */
+#define OBS_EVENTS (2 * OBS_SLOTS + 3)        /* no fewer than one set can give */
 
 /* What obs_epoch_ready gives. */
 enum { OBS_NONE, OBS_EVENT, OBS_EPOCH };
@@ -263,8 +264,8 @@ int64_t obs_extend(struct obs_counter *c, unsigned bits, uint64_t word);
    one. 0 for a signal without observations. */
 uint64_t obs_code_units(enum loop_signal signal);
 
-/* Give a clock its rate. 0, or -1 for a rate of zero or one whose milliseconds are more
-   than 32,767 samples' worth apart in lowest terms. */
+/* Give a clock its rate. 0, or -1 for a rate of zero or one of which the fewest
+   milliseconds that hold a whole number of samples are more than 32,767. */
 int obs_clock_rate(struct obs_clock *c, uint32_t fs_num, uint32_t fs_den);
 
 /* Receiver time at a sample count: whole milliseconds, counted on past the end of the
@@ -300,8 +301,8 @@ int obs_turns_at(struct obs_turns *t, int64_t n, double f, uint32_t carr_phase, 
 
 /* Start a receiver without slots. 0, or -1 for a grid of zero or one that does not
    divide a week (the grid is counted on the clock's milliseconds, which run on past the
-   week's end), or a sample rate whose times the 64-bit arithmetic does not hold: more
-   than 52,480 parts in a millisecond. */
+   week's end), a sample rate obs_clock_rate refuses, or one whose times the 64-bit
+   arithmetic does not hold: more than 52,480 parts in a millisecond. */
 int obs_init(struct obs_rx *rx, const struct obs_config *c);
 
 /* Start a slot. 0, or -1 for one it refuses: a slot that does not exist or is started
@@ -311,7 +312,9 @@ int obs_init(struct obs_rx *rx, const struct obs_config *c);
 int obs_slot(struct obs_rx *rx, int slot, const struct obs_slot_config *c);
 
 /* Take a slot's result of a dump and, of an L1 slot, the decode's step at it (NULL for
-   none). A result that is not after the slot's last one is not taken, but for its end: a
+   none). The step word of every result that has a dump goes to the count of turns,
+   after the track's end too. A result without a dump (`epoch` 0), or one that is not
+   after the slot's last one, is not taken, but for its end: a
    loop that ends on lost dumps or on a sum past the limit gives its end under the number
    of its last dump, and the track ends at that dump. */
 void obs_dump(struct obs_rx *rx, int slot, const struct loop_result *r, const struct nav_step *nav);

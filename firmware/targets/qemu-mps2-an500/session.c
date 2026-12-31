@@ -2,13 +2,14 @@
    the comparison with the model's.
 
    The input, `session.in`: a `struct start`; a `struct track` a slot; the data sets the
-   store starts with, each a `struct eph_set`; then the steps in the order a receiver's
-   processor takes them, each a `struct step`: a dump of a slot with what its loop is
+   store starts with, each a `struct eph_set`; then the steps in the order the model's
+   session takes them (before each latch set the results of every slot it holds, through
+   the dump under way), each a `struct step`: a dump of a slot with what its loop is
    told, or a latch set, whose `struct obs_latch_set` follows. The output, `session.out`:
    the log. `session.counts`: for the decode of a dump, the observations' part of a dump,
    a latch set (its queueing and what the receiver then gives), a fix, nothing at all and
    a record of the log (its bytes made, not their way out), the timer's counts spent and
-   how many times, as 64-bit words. Everything is little endian, as the processor has
+   how many times, as 64-bit words; the store's part of a block is in none of them. Everything is little endian, as the processor has
    it. */
 #include <stdbool.h>
 #include <stdint.h>

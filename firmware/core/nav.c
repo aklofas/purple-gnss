@@ -270,7 +270,7 @@ static uint32_t prompt(struct nav *v, uint64_t n, int32_t p, struct nav_step *ou
 static uint32_t window(struct nav *v, uint64_t n, struct nav_step *out)
 {
     unsigned peak = 0, named = 0, sum = 0;
-    double others;
+    double mean;
     bool clear;
 
     for (unsigned k = 0; k < NAV_EPOCHS_PER_BIT; k++) {
@@ -282,8 +282,8 @@ static uint32_t window(struct nav *v, uint64_t n, struct nav_step *out)
         v->counts[k] = 0;
     }
     /* one phase stands out: its count against the mean count of the others */
-    others = (double)(sum - peak) / (double)(NAV_EPOCHS_PER_BIT - 1u);
-    clear = peak >= NAV_MIN_EDGES && (double)peak >= NAV_MIN_EDGE_CONTRAST * others;
+    mean = (double)(sum - peak) / (double)(NAV_EPOCHS_PER_BIT - 1u);
+    clear = peak >= NAV_MIN_EDGES && (double)peak >= NAV_MIN_EDGE_CONTRAST * mean;
     if (v->phase < 0) {
         const uint64_t first = n - (NAV_SYNC_WINDOW - 1u);
         uint32_t events = NAV_EV_PHASE;

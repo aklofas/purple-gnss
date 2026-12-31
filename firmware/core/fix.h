@@ -49,7 +49,8 @@ struct fix_row {
 
 /* What one fix leaves the next: the last fix's position, and the passes the last call
    made (those of the solution from the Earth's center and of the solution proper). The
-   rest is a call's working memory, kept here and not on the stack. */
+   rest is a call's satellites and rows, kept here and not on the stack; the matrices of
+   FIX_UNKNOWNS by FIX_UNKNOWNS are locals. */
 struct fix_state {
     double position[3];
     uint32_t passes;

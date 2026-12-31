@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "fpgamodel"
 version = "0.1.0"
-description = "Bit-true Python model of the FPGA tracking channel, the reference for its cocotb bench"
+description = "Bit-true Python model of the FPGA tracking channel, the reference for its cocotb bench, and the reference of the receiver's processor: loops, decode, data sets, observations, fix and log"
 requires-python = ">=3.12"
 license = "MIT OR Apache-2.0"
 dependencies = ["numpy", "pyrx"]

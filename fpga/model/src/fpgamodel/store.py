@@ -1,8 +1,8 @@
 """The navigation data a running receiver keeps: for each satellite one data set in use and
 one being assembled, the ionosphere parameters, and the week the satellites name.
 
-A data set is the clock and orbit parameters of subframes 1 to 3. The rules ("The
-navigation data" of the rules page, `docs/receiver-rules.md`):
+A data set is the clock and orbit parameters of subframes 1 to 3. The rules, which are
+stated here (the rules page, `docs/receiver-rules.md`, has no section on the data sets):
 
 - The last subframes 1, 2 and 3 of a satellite make a set whenever their issue numbers
   agree, as `pyrx.lnav.assemble_ephemerides_with_tow` makes one from a whole track.
@@ -12,7 +12,11 @@ navigation data" of the rules page, `docs/receiver-rules.md`):
 - A set is used when it says healthy with an accuracy index of 9 or less
   (`pyrx.orbits.usable`) and only inside its fit interval: four hours about its reference
   time with the fit flag clear, longer by IS-GPS-200's table 20-XII with the flag set. A
-  set that may not be used is kept all the same, so the satellite is left out.
+  set that may not be used is kept all the same, so the satellite is left out. Healthy is
+  a health code of zero: any other refuses the satellite, also one that concerns only
+  signals the receiver does not use. The alert flag of a subframe's handover word is not
+  read, and an alerted satellite's data is used, as `pyrx`, RTKLIB and Pocket SDR use it
+  (IS-GPS-200 leaves both to the user).
 - The week is the one the subframes 1 name, the 10-bit number counted on from the first
   one's era, so the weeks go on past number 1023. Satellites that name different weeks are
   settled as channels that name different times are (`pyrx.observables.agreement`).
@@ -37,7 +41,9 @@ WEEKS_10_BIT = 1024
 @dataclass(frozen=True)
 class DataSet:
     """A satellite's data set, `tow1` the time of the week at which the subframe 1 it was
-    last made from began and `week` the week of that time."""
+    last made from began and `week` the week of that time; until the satellite's next
+    subframe 1, a set completed after a set from outside was loaded carries that one's
+    two."""
 
     eph: Ephemeris
     tow1: int
@@ -76,8 +82,9 @@ class Store:
         self.ionosphere: Ionosphere | None = None
 
     def block(self, b: Block) -> int:
-        """Take a decoded block; `EVT_DATA_SET` when it completes a set that replaces the
-        satellite's current one, else 0."""
+        """Take a decoded block; `EVT_DATA_SET` when it completes a set that differs from
+        the satellite's current one, else 0: a repeat takes the current one's place
+        without an event."""
         sf = decode_subframe(b.bits, b.d29, b.d30, b.prn)
         f = sf.fields
         if sf.sf_id == 4 and f.get("page_sv_id") == IONO_PAGE_SV_ID:
