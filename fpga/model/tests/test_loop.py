@@ -1,5 +1,5 @@
 from fractions import Fraction
-from math import cos, pi, sin
+from math import cos, inf, nan, pi, sin
 from types import SimpleNamespace
 
 import numpy as np
@@ -499,6 +499,38 @@ def test_comparison_with_pyrx_needs_a_window_for_every_dump():
             with pytest.raises(ValueError, match="follow"):
                 compare_with_pyrx(broken, ref, FS, t_from)
     assert compare_with_pyrx(missing, ref, FS, t_from=0.012)[0] == 0.0  # after the gap
+
+
+@pytest.mark.filterwarnings("ignore:invalid value:RuntimeWarning")
+def test_comparison_with_pyrx_refuses_a_figure_that_is_no_number():
+    # a code start, a Doppler or a time that is no number, in a window that is compared,
+    # would leave the largest difference the one of the windows before it
+    t = np.arange(50) * CA_PERIOD
+    per_window = round(CA_PERIOD * FS)
+    history = [Epoch(k * per_window, 0.0, 0.0) for k in range(1, 50)]
+
+    def ref(**changes):
+        r = SimpleNamespace(t=t.copy(), code_offset=np.zeros(50), doppler=np.zeros(50))
+        for name, (at, value) in changes.items():
+            getattr(r, name)[at] = value
+        return r
+
+    for bad in (nan, inf):
+        for changes in ({"code_offset": (2, bad)}, {"code_offset": (49, bad)}, {"doppler": (30, bad)},
+                        {"t": (7, nan)}):  # fmt: skip
+            with pytest.raises(ValueError, match="no number"):
+                compare_with_pyrx(history, ref(**changes), FS, 0.0)
+        with pytest.raises(ValueError, match="no number"):
+            compare_with_pyrx([*history[:20], Epoch(21 * per_window, bad, 0.0), *history[21:]], ref(), FS, 0.0)
+        # outside what is compared it is nobody's figure
+        assert compare_with_pyrx(history, ref(code_offset=(2, bad)), FS, 0.005)[1] < 1e-9
+    # the Doppler pyrx set after its last window is no window's
+    dopp_rms, code_max_chips = compare_with_pyrx(history, ref(doppler=(49, nan)), FS, 0.0)
+    assert dopp_rms == 0.0 and code_max_chips < 1e-9
+    # a reference of one window has no window for a dump, and says so
+    one = SimpleNamespace(t=t[1:2], code_offset=np.zeros(1), doppler=np.zeros(1))
+    with pytest.raises(ValueError, match="no pyrx window of its own"):
+        compare_with_pyrx(history[:1], one, FS, 0.0)
 
 
 def test_comparison_with_pyrx_tells_a_shifted_run_and_keeps_small_residuals():

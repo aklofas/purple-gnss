@@ -103,6 +103,50 @@ def test_a_header_that_does_not_fit_is_refused(tmp_path):
         stream.write(tmp_path / "bad.stream", _header(), np.zeros(2, dtype="<u8, <u8"))
 
 
+def test_records_that_are_no_list_of_records_are_refused(tmp_path):
+    # a table of records would be written whole under the count of its rows, a file the
+    # reader refuses; a file already there is left as it is
+    path = tmp_path / "a.stream"
+    stream.write(path, _header(), _records(4))
+    before = path.read_bytes()
+    r = _records(6)
+    for records in (r.reshape(1, 6), r.reshape(6, 1), r.reshape(2, 3), r[0], np.zeros((), dtype=RECORD_V1)):
+        with pytest.raises(ValueError, match="one after the other"):
+            stream.write(path, _header(), records)
+        assert path.read_bytes() == before
+    # every other record of a list is a list
+    stream.write(path, _header(), r[::2])
+    assert stream.read(path)[1].tobytes() == np.ascontiguousarray(r[::2]).tobytes()
+
+
+def test_header_text_that_does_not_read_back_is_refused(tmp_path):
+    # the header's fields are padded with zero bytes, so text that ends in one reads back
+    # without it
+    path = tmp_path / "a.stream"
+    for changes in ({"signal": "\0"}, {"signal": "L5\0"}, {"tools": "tool\0\0"}, {"tools": "\0"}):
+        with pytest.raises(ValueError, match="does not fit the header"):
+            stream.write(path, _header(**changes), _records(1))
+        assert not path.exists()
+    # the fields' whole width in characters of several bytes, and no tools' text at all
+    for changes in ({"signal": "\u00e9" * 4}, {"tools": "\u20ac" * 21 + "x"}, {"tools": ""}, {"tools": "a\0b"}):
+        stream.write(path, _header(**changes), _records(1))
+        assert stream.read(path)[0] == _header(**changes)
+
+
+def test_text_that_is_not_utf_8_is_refused_with_the_file_s_name(tmp_path):
+    path = tmp_path / "a.stream"
+    stream.write(path, _header(), _records(2))
+    whole = path.read_bytes()
+    for field in ("signal", "tools"):
+        at = stream.HEADER.fields[field][1]
+        data = whole[:at] + b"\xff" + whole[at + 1 : -4]
+        bad = tmp_path / "bad.stream"
+        bad.write_bytes(data + stream.crc(data))
+        with pytest.raises(ValueError, match=f"bad.stream: the {field}.* is not UTF-8") as e:
+            stream.read(bad)
+        assert isinstance(e.value.__cause__, UnicodeDecodeError)
+
+
 def test_a_damaged_file_is_refused(tmp_path):
     path = tmp_path / "a.stream"
     stream.write(path, _header(), _records())

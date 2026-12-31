@@ -4,10 +4,11 @@ withheld."""
 
 from dataclasses import replace
 from functools import cache
-from math import log10, pi, sqrt
+from math import inf, log10, nan, pi, sqrt
 
 import baseline
 import freeze_set
+import make_vectors
 import numpy as np
 import pytest
 import record_streams
@@ -390,6 +391,107 @@ def test_a_dump_must_follow_by_the_lost_count(make):
         with pytest.raises(ValueError, match="dump epoch"):
             loop.update(dump, lost)
     assert loop.update(dumps[2], 1).epoch == 3 and loop.update(dumps[3]).epoch == 4
+
+
+TAPS = ("ie", "qe", "ip", "qp", "il", "ql", "ipd", "qpd")
+
+
+@LOOPS
+def test_a_sum_that_is_no_number_ends_the_track(make):
+    # as a sum past the limit does: nothing is taken from the dump, whichever tap it is
+    dumps = scripted.tone(230, size=1_000_000, turn=TURN)
+    for field in TAPS:
+        for value in (nan, inf, -inf):
+            loop = make()
+            r = [loop.update(replace(d, **{field: value}) if d.epoch == 201 else d) for d in dumps]
+            before, at, after = r[199], r[200], r[201:]
+            assert at == replace(before, ended=ENDED_SUM), (field, value)
+            assert not loop.locked and loop.epoch == 200
+            assert all(x == replace(at, events=0) for x in after)
+    # the partial first dump is looked at too, as it is for the limit
+    for loop in (Tracker(FS, F_IF, 100.0, skip_first=True), PilotTracker(L5, 18, FS, 0.0, 100.0, skip_first=True)):
+        assert loop.update(replace(dumps[0], ql=nan)).ended == ENDED_SUM
+
+
+def _as(kind, dump: Dump) -> Dump:
+    """The dump with its sums in a NumPy integer type."""
+    return replace(dump, **{field: kind(getattr(dump, field)) for field in TAPS})
+
+
+@pytest.mark.parametrize("kind", [np.int32, np.int64])
+def test_an_integer_of_any_integer_type_is_taken_as_the_integer(kind):
+    # the vector whose 20 ms sum has a power the doubles get wrong in the last place: its
+    # dumps in a NumPy type give the results of the Python integers, the lock value too
+    v = make_vectors.MAKERS["l5-sum-power"]()
+    own = PilotTracker(SIGNALS[v.signal], v.prn, v.fs, v.f_if, v.doppler, v.cn0, v.skip_first)
+    other = PilotTracker(SIGNALS[v.signal], v.prn, v.fs, v.f_if, v.doppler, v.cn0, v.skip_first)
+    for dump, lost, _ in v.told:
+        assert own.update(dump, lost) == other.update(_as(kind, dump), lost), dump.epoch
+    assert own.locked and own.result.lock_valid
+
+
+@LOOPS
+@pytest.mark.parametrize("kind", [np.int32, np.int64])
+def test_the_limit_holds_at_the_end_of_an_integer_type(make, kind):
+    # where the size of the number is no number of the type
+    dump = scripted.tone(1, size=1_000_000)[0]
+    for value in (kind(-(2**31)), kind(SUM_LIMIT + 1), kind(-SUM_LIMIT - 1)):
+        loop = make()
+        assert loop.update(replace(dump, qe=value)).ended == ENDED_SUM
+    loop = make()
+    assert loop.update(replace(dump, qe=kind(-SUM_LIMIT), il=kind(SUM_LIMIT))).ended == ENDED_NO
+
+
+@LOOPS
+def test_a_lost_count_that_is_no_count_is_refused(make):
+    dumps = scripted.tone(14, turn=TURN)
+    loop, twin = make(), make()
+    for d in dumps[:10]:
+        loop.update(d)
+        twin.update(d)
+    loop.late_commit()
+    twin.late_commit()
+    # a dump again or an earlier one under a negative count, a part of a dump, a real
+    # number even when it is whole, a count the 32 bits of the wire do not hold
+    refused = [(dumps[9], -1), (dumps[8], -2), (dumps[10], 0.5), (dumps[10], 0.0), (dumps[11], 1.0),
+               (dumps[10], nan), (dumps[10], None), (dumps[10], "1"), (dumps[10], 2**32),
+               (Dump(11 + 2**40, 0, 0, 1000, 0, 0, 0, 0), 2**40), (dumps[10], -(2**40))]  # fmt: skip
+    for dump, lost in refused:
+        with pytest.raises(ValueError, match="count of lost dumps"):
+            loop.update(dump, lost)
+    # and nothing has changed: the next result is the one of a loop not asked, the late
+    # commit in it
+    at = loop.update(dumps[10])
+    assert at == twin.update(dumps[10]) and at.events == EV_LATE
+    # a count in another integer type is that count
+    at = loop.update(dumps[12], np.uint32(1))
+    assert at == twin.update(dumps[12], 1) and type(at.gap) is int and type(at.epoch) is int
+    assert loop.update(dumps[13], False) == twin.update(dumps[13])
+    # as the first thing a loop is told
+    loop = make()
+    with pytest.raises(ValueError, match="count of lost dumps"):
+        loop.update(dumps[0], 0.5)
+    assert loop.update(dumps[0]) == make().update(dumps[0])
+    # a loop that has ended looks at nothing it is given
+    ended = make()
+    last = ended.update(dumps[0], GAP_LIMIT + 1)
+    assert ended.update(dumps[1], -1) == replace(last, events=0)
+
+
+@LOOPS
+def test_a_refused_update_keeps_the_late_commit_for_the_next_result(make):
+    dumps = scripted.tone(14, turn=TURN)
+    loop = make()
+    for d in dumps[:10]:
+        loop.update(d)
+    loop.late_commit()
+    with pytest.raises(ValueError, match="dump epoch"):
+        loop.update(dumps[11])
+    with pytest.raises(ValueError, match="count of lost dumps"):
+        loop.update(dumps[11], -1)
+    # told once, with the result that is given
+    assert loop.update(dumps[11], 1).events == EV_LATE | EV_GAP
+    assert loop.update(dumps[12]).events == 0
 
 
 # On the recordings: one parked satellite of each signal through the model channel, from

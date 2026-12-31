@@ -1069,7 +1069,7 @@ nothing and gives the last result again without its events.
 | `epoch` | the loop's count of the dump, from 1; 0 for a partial first dump it skipped |
 | `carr_step`, `code_step` | the words for the channel, 32 and 34 bits |
 | `doppler`, `rate_offset` | what the words were made from: the Doppler in Hz and the chips per second the DLL adds to the Doppler-scaled chip rate |
-| `ended` | 0 while the track goes on; else why it ended: 1 the lock was lost, 2 more dumps were lost than a loop rides through, 3 the code word's high part is no longer the one the channel was started with, 4 a dump held a sum larger than a channel's can be (above 2^24 in size: nothing is taken from that dump) |
+| `ended` | 0 while the track goes on; else why it ended: 1 the lock was lost, 2 more dumps were lost than a loop rides through, 3 the code word's high part is no longer the one the channel was started with, 4 a dump held a sum larger than a channel's can be (above 2^24 in size, or, of the real sums the model also takes, one that is no number: nothing is taken from that dump) |
 | `events` | bits, of this dump alone: 1 a lock window closed, 2 a 20 ms sum was completed, 4 the loop coasted on it, 8 the secondary code was found, 16 its sync was dropped, 32 dumps were lost before this one, 64 the step words of the dump before reached the channel late, 128 a data symbol ended |
 | `sync_origin`, `sync_polarity` | the secondary code's, set with event 8 and kept |
 | `gap` | the dumps lost, with event 32 |
@@ -1196,7 +1196,9 @@ these are requirements, not properties of the core:
   gives the loop their number with the next dump: the loop moves every schedule on by it
   and rides through up to 100 in a row ([above](#what-an-update-returns)).
   `Tracker.update` and `PilotTracker.update` raise on a dump whose count is not the
-  previous one plus one plus the number lost, and the benches end there.
+  previous one plus one plus the number lost, and the benches end there; they raise as
+  well on a number lost that is no count (negative, not an integer, past 32 bits), and a
+  call that raises has changed nothing in the loop.
 - **Feedback within a period.** The step words computed from dump k are committed before
   the code period after it ends, so that they take effect at dump k + 1: every figure above
   was measured with that delay. A commit that lands later waits for the end of the next

@@ -121,6 +121,7 @@ loops can be compared result for result, byte for byte.
 
 from dataclasses import dataclass, replace
 from math import isfinite, isnan, log10, nan, sqrt
+from numbers import Integral
 from typing import Protocol
 
 import numpy as np
@@ -242,6 +243,8 @@ def _check_start(fs: float, f_if: float, doppler: float, cn0: float) -> None:
     """Refuse a start no loop can take."""
     if not (isfinite(doppler) and isfinite(cn0)):
         raise ValueError(f"a loop needs a finite Doppler and C/N0, not {doppler} Hz and {cn0} dB-Hz")
+    if not isfinite(fs):
+        raise ValueError(f"a loop needs a finite sample rate, not {fs} Hz")
     if not abs(f_if + doppler) < 0.5 * fs:
         raise ValueError(
             f"a carrier at {f_if + doppler} Hz is not inside half the sample rate of {fs} Hz"
@@ -249,18 +252,32 @@ def _check_start(fs: float, f_if: float, doppler: float, cn0: float) -> None:
 
 
 def _past_limit(dump: Dump) -> bool:
-    """A sum of the dump is larger than a channel's can be: the bounds of the loops'
-    arithmetic rest on that size."""
+    """A sum of the dump is larger than a channel's can be, or is no number: the bounds of
+    the loops' arithmetic rest on that size. The two comparisons, and no size taken: an
+    integer type's most negative value has no size in the type, and nothing is true of a
+    NaN."""
     for s in (dump.ie, dump.qe, dump.ip, dump.qp, dump.il, dump.ql, dump.ipd, dump.qpd):
-        if abs(s) > SUM_LIMIT:
+        if not -SUM_LIMIT <= s <= SUM_LIMIT:
             return True
     return False
 
 
 def _sum(x):
-    """A correlator sum as the loops take it: the channel's integer as it is, a real sum as
+    """A correlator sum as the loops take it: the channel's integer as a Python integer,
+    whatever integer type it comes in, so that its products are exact; a real sum as
     binary64."""
-    return x if isinstance(x, int) else float(x)
+    if isinstance(x, int):
+        return x
+    return int(x) if isinstance(x, Integral) else float(x)
+
+
+def _lost(lost) -> int:
+    """The count of lost dumps an update is told, as a Python integer. ValueError for what
+    is no count: a negative number, a real one (a whole one too), a count past the 32 bits
+    a channel's counter has."""
+    if not isinstance(lost, Integral) or not 0 <= lost <= 0xFFFFFFFF:
+        raise ValueError(f"the count of lost dumps is a whole number of 32 bits, not {lost!r}")
+    return int(lost)
 
 
 def sum_power(i, q) -> float:
@@ -348,7 +365,9 @@ class Tracker:
 
     def _result(self, epoch: int, events: int, error: float, gap: int = 0) -> StepResult:
         """The result of the update under way: the words of the Doppler and the rate offset
-        as they now stand. A code word off the channel's high part ends the track."""
+        as they now stand. A code word off the channel's high part ends the track. The
+        notice of a late commit goes out with it, in `events`."""
+        self._late = False
         carr, code = self.steps()
         if not self.ended and code >> 32 != self._code_hi:
             self.ended = ENDED_CODE_HIGH
@@ -379,12 +398,17 @@ class Tracker:
 
         The schedules count epochs and the FLL differences consecutive prompts, so the
         caller must say what it lost: a dump whose epoch is not the previous one plus one
-        plus `lost` raises ValueError.
+        plus `lost` raises ValueError, and so does a `lost` that is no count (negative, not
+        an integer of some integer type, or past 32 bits). A call that raises has changed
+        nothing: a late commit told before it is told with the next result.
+
+        A sum is the channel's integer, in any integer type, or a real number as pyrx's
+        prompts are; one that is no number ends the track as one past the limit does.
         """
         if self.ended:
             return replace(self.result, events=0)
-        events = EV_LATE if self._late else 0
-        self._late = False
+        lost = _lost(lost)
+        events = EV_LATE if self._late else 0  # told with the result, when one is given
         if lost > GAP_LIMIT:
             self.ended = ENDED_GAP  # nothing is taken from the dump, no count moves
             return self._result(self.epoch, events | EV_GAP, nan, lost)
@@ -591,6 +615,7 @@ class PilotTracker:
         self, epoch: int, events: int, error: float, gap: int = 0, symbol: float = 0.0
     ) -> StepResult:
         """The result of the update under way, as `Tracker._result` forms it."""
+        self._late = False
         carr, code = self.steps()
         if not self.ended and code >> 32 != self._code_hi:
             self.ended = ENDED_CODE_HIGH
@@ -632,8 +657,9 @@ class PilotTracker:
             size += abs(i)
             whole = whole and i != 0
         coherent = power = 0
-        for j in range(SEC_SYNC_LOCK_EPOCHS):
-            i, q = self._ring_i[(at - 1 - j) % n], self._ring_q[(at - 1 - j) % n]
+        for j in range(SEC_SYNC_LOCK_EPOCHS):  # in the order of the dumps, as every sum
+            i = self._ring_i[(at - SEC_SYNC_LOCK_EPOCHS + j) % n]
+            q = self._ring_q[(at - SEC_SYNC_LOCK_EPOCHS + j) % n]
             coherent += i * i - q * q
             power += i * i + q * q
         return secondary_sync(
@@ -646,8 +672,8 @@ class PilotTracker:
         for `Tracker.update`."""
         if self.ended:
             return replace(self.result, events=0)
-        events = EV_LATE if self._late else 0
-        self._late = False
+        lost = _lost(lost)
+        events = EV_LATE if self._late else 0  # told with the result, when one is given
         if lost > GAP_LIMIT:
             self.ended = ENDED_GAP  # nothing is taken from the dump, no count moves
             return self._result(self.epoch, events | EV_GAP, nan, lost)
@@ -854,7 +880,8 @@ def compare_with_pyrx(
     recording's. Every one of those epochs is compared, each with a pyrx window of its own:
     a reference that ends before the run does, or starts after `t_from`, is an error, and so
     is a history whose compared epochs do not follow each other window by window (a dump
-    missing or out of its place)."""
+    missing or out of its place), and a compared epoch whose time, Doppler or code start
+    is no number on either side."""
     if isinstance(history, np.ndarray):
         columns = (history[name].tolist() for name in ("sample", "doppler", "chip_q", "code_frac"))
         history = [Epoch(s, d, q + frac / 2**32) for s, d, q, frac in zip(*columns)]
@@ -868,9 +895,12 @@ def compare_with_pyrx(
             continue
         j = int(np.argmin(np.abs(ref.t - t_dump)))  # the pyrx window starting at this dump
         if j == 0 or abs(ref.t[j] - t_dump) > 0.5 * CA_PERIOD or j in paired:
+            windows = (
+                f"start at {ref.t[1]:.4f} to {ref.t[-1]:.4f} s" if len(ref.t) > 1 else "are one"
+            )
             raise ValueError(
                 f"the dump at {t_dump:.4f} s has no pyrx window of its own: the reference's "
-                f"windows start at {ref.t[1]:.4f} to {ref.t[-1]:.4f} s"
+                f"windows {windows}"
             )
         if previous is not None and j != previous + 1:
             raise ValueError(
@@ -889,6 +919,11 @@ def compare_with_pyrx(
         dt = (t_model - ref_start[j] + 0.5 * CA_PERIOD) % CA_PERIOD - 0.5 * CA_PERIOD
         dopp.append(e.doppler - ref.doppler[j - 1])
         code.append(abs(dt) * chip_rate)
+        if not (isfinite(dopp[-1]) and isfinite(code[-1])):  # a NaN is no maximum's rival
+            raise ValueError(
+                f"the dump at {t_dump:.4f} s, in pyrx window {j}: a Doppler difference of "
+                f"{dopp[-1]} Hz and a code start {code[-1]} chips apart is no number to compare"
+            )
     if not dopp:
         raise ValueError("no epochs to compare")
     return float(np.sqrt(np.mean(np.square(dopp)))), float(max(code))
