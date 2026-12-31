@@ -113,6 +113,7 @@ def test_the_plls_references_and_oscillators_are_inside_their_ranges():
     # the wide oscillators, and no fractional part
     assert {"RCC_PLLCFGR_PLL1VCOSEL", "RCC_PLLCFGR_PLL2VCOSEL",
             "RCC_PLLCFGR_PLL1FRACEN", "RCC_PLLCFGR_PLL2FRACEN"} <= t["cleared"]  # fmt: skip
+    assert not [name for name in t["set"] if "VCOSEL" in name or "FRACEN" in name]  # and not set again
     codes = {int(n): int(code_) for n, code_ in re.findall(r"RCC_PLLCFGR_PLL(\d)RGE_(\d)", " ".join(t["set"]))}
     assert sorted(codes) == [1, 2] and {"RCC_PLLCFGR_PLL1RGE", "RCC_PLLCFGR_PLL2RGE"} <= t["cleared"]
     for name, hsi in HSI.items():
@@ -169,6 +170,10 @@ def test_a_setup_that_failed_talks_on_the_hsi_s_buses():
     init = body(text, "board_init")
     # the HSI's buses are set before the console is opened for their rate
     assert init.index("hsi_buses();") < init.index("console_init(failed == 6 ? APB_HZ : HSI_APB_HZ);")
+    # after every step but 6, where the clock is not known
+    assert re.search(r"if \(failed != 6\) \{\s+hsi_buses\(\);\s+\}", init)
+    # and the divider is of the rate the console is opened for
+    assert "USART3->BRR = (hz + CONSOLE_BAUD / 2u) / CONSOLE_BAUD;" in body(text, "console_init")
     (hz,) = re.findall(r"#define HSI_APB_HZ (\d+)u", text)
     assert int(hz) / 1e6 == rates(tree(False), HSI["nominal"])["apb"]
     # a switch that did not come is taken back, and the step is 5 only with the HSI as the
