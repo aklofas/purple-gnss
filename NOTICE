@@ -1,0 +1,44 @@
+This repository is licensed under MIT or Apache-2.0, at your option (LICENSE-MIT,
+LICENSE-APACHE). Where one of its files follows the source of another project, that
+project's notice is reproduced here.
+
+--------------------------------------------------------------------------------
+
+RTKLIB
+
+pyrx/src/pyrx/ambiguity.py, the LAMBDA integer least squares (the factorization, the
+decorrelating reduction and the modified search), is a translation into Python of
+src/lambda.c of RTKLIB 2.4.3 b34 (https://github.com/tomojitakasu/RTKLIB) and follows it
+step for step. That file carries the line
+
+    Copyright (C) 2007-2008 by T.TAKASU, All rights reserved.
+
+and RTKLIB is distributed under the BSD 2-clause license of its LICENSE.txt, which reads:
+
+         Copyright (c) 2007-2020, T. Takasu, All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+Redistributions of source code must retain the above copyright notice, this list
+of conditions and the following disclaimer. Redistributions in binary form must
+reproduce the above copyright notice, this list of conditions and the following
+disclaimer in the documentation and/or other materials provided with the
+distribution.
+
+The software package includes some companion executive binaries or shared
+libraries necessary to execute APs on Windows. These licenses succeed to the
+original ones of these software.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+--------------------------------------------------------------------------------

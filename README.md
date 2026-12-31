@@ -67,4 +67,6 @@ at your option.
 Three files are not ours to license: the Galileo E1 code tables in `pyrx/src/pyrx/data/` and
 the pages of the Galileo interface document that govern them, which belong to the European
 Union and are reproduced unmodified under that document's own terms
-([`NOTICE.txt`](pyrx/src/pyrx/data/NOTICE.txt)).
+([`NOTICE.txt`](pyrx/src/pyrx/data/NOTICE.txt)). One module follows another project's
+source: `pyrx/src/pyrx/ambiguity.py` is a translation of RTKLIB's `lambda.c`, and RTKLIB's
+copyright notice and its BSD 2-clause license are in [`NOTICE`](NOTICE).
