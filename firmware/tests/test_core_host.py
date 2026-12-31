@@ -121,7 +121,8 @@ def test_the_state_has_a_fixed_size(core):
 
 
 def test_the_core_includes_only_what_it_may():
-    allowed = {"stdint.h", "stddef.h", "stdbool.h", "string.h", "math.h"}
+    # float.h is the compiler's own, limits alone, for the assertions on a double's format
+    allowed = {"stdint.h", "stddef.h", "stdbool.h", "string.h", "math.h", "float.h"}
     sources = sorted((FIRMWARE / "core").glob("*.[ch]"))
     headers = {"loop.h", "loop_codes.h", "nav.h", "eph.h", "obs.h", "fix.h", "olog.h", "obs_consts.h"}
     assert {p.name for p in sources} == headers | {"loop.c", "nav.c", "eph.c", "obs.c", "fix.c", "olog.c"}

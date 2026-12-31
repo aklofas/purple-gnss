@@ -33,8 +33,10 @@ The arithmetic (the contract a C repeats line for line):
   square or a cube is a product; a sum runs in the order of the satellites.
 - The library gives `sqrt`, which every library rounds correctly, and `sin`, `cos`,
   `atan2`, `exp` and `pow`, which two libraries may round differently in the last place: a
-  fix on the same library is the same doubles, a fix on another is held to the decisions
-  and to tolerances. `pow` is called for the two powers that are not whole (the standard
+  fix on the same library is the same doubles, and a fix on another has values inside
+  tolerances and, in every run compared so far, the same status and satellites (a test
+  that falls within a last place of its limit, an elevation at the mask, may fall the
+  other way there). `pow` is called for the two powers that are not whole (the standard
   atmosphere's pressure, the C/N0 term) and `exp` once (the water vapor's pressure).
   `fmod`, the larger and the smaller of two and the comparisons are exact. No `hypot`,
   no `asin`, no sum in pairs.
@@ -53,6 +55,15 @@ The arithmetic (the contract a C repeats line for line):
 - A fix that cannot be had says why and holds zeros: no value of a fix is ever not a
   number, because every loop is bounded and a step that is not a number never passes the
   test of convergence.
+- What a status stands for. `FIX_FEW`: fewer satellites than unknowns, among those the
+  epoch gives (none without a week; a satellite needs its PRN's bit, a finite
+  pseudorange, a data set of the store's and a position) or, in a pass on the Earth,
+  among those the mask leaves. `FIX_DIVERGED`: the position's passes ran out before a
+  step was under the limit, a pass's normal equations had no solution or its estimate
+  lay on a satellite, or the velocity's iteration did not settle or its equations had no
+  solution. A velocity that is not had costs the position, which the pseudoranges alone
+  had given: a fix is whole or it is none (`pyrx.pvt.solve_epoch` keeps the position
+  there). `FIX_GDOP` and `FIX_RESIDUAL` are the two checks.
 
 Not built: a second system has its clock and its place in the masks, but the receiver has
 no channel for a signal of `FIX_SIGNAL` other than GPS's and no decode of Galileo's data,
@@ -89,10 +100,10 @@ from fpgamodel.obs import Cell, EpochRecord
 from fpgamodel.store import Store
 
 FIX_OK = 0
-FIX_FEW = 1  # fewer satellites than unknowns
+FIX_FEW = 1  # fewer satellites than unknowns, in the epoch or above the mask
 FIX_GDOP = 2  # the satellites' geometry is too weak
 FIX_RESIDUAL = 3  # the pseudoranges contradict each other
-FIX_DIVERGED = 4  # the iteration did not settle
+FIX_DIVERGED = 4  # the position's or the velocity's iteration did not settle
 # a system's signal on 1575.42 MHz; the order is that of the clocks among the unknowns
 FIX_SIGNAL = {"G": "L1CA", "E": "E1"}
 FIX_MASK_DEG = ELEVATION_MASK

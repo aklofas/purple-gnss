@@ -218,7 +218,12 @@ On the Cortex-M7 a pseudorange and a phase are made of integers and of sums and 
 that every binary64 rounds alike, so they are compared by their bits. The Doppler and the
 C/N0 are the loops' doubles and a fix rests on the library's sines, so those are held
 within limits (the loops' other doubles are held by the words they make:
-[the tracking loops' core](#the-tracking-loops-core)). Under QEMU, counted in
+[the tracking loops' core](#the-tracking-loops-core)). That a fix there has the model's
+status and satellites is what these runs showed, and no more: a test that falls within
+a last place of its limit, an elevation at the mask, may fall the other way on another
+library. On the host the library built with `-O2` calls `sincos` for a sine and a
+cosine of one angle, and its fixes are the model's doubles because glibc's `sincos`
+gives what its `sin` and `cos` give, which a test compares. Under QEMU, counted in
 instructions on the sessions of record: the decode of a dump takes about 250 and the
 observations' part of a dump about 280, beside a loop update's 605 to 858; a latch set
 of 19 slots with its epoch about 36,000, a fix about 110,000, and the bytes of a log
@@ -234,7 +239,11 @@ whole, so a reader takes a capture apart by first bytes and CRCs and goes around
 a whole frame anywhere is a frame, and at the start of a line a `0xA5` that begins no
 whole frame is a damaged one, dropped with what follows it up to the next whole frame.
 The lines between the two go with it, so the tools that judge a capture's text give no
-verdict on a run with a dropped frame in it (`console.py` fails such a reading).
+verdict on a run with a dropped frame in it (`console.py` fails such a reading). A
+damaged frame that no whole one follows is dropped up to the end its length names, the
+text behind it kept, and to the capture's end when that length ends past it: the one
+case the reader calls cut short. Each dropped frame is told with its offset, its reason
+and the count of bytes that went with it.
 `fpgamodel.obslog` reads and writes the format.
 
 | Type | Record | Payload, bytes | Fields |
@@ -251,8 +260,11 @@ lost-lock and half-cycle bits of the RINEX indicator, bit 2 a phase is given, bi
 dump under way at the strobe was lost), the causes of the lost-lock bit in 16 bits, and
 the pseudorange (m), the carrier phase (cycles, 0 when none is given), the Doppler (Hz)
 and the C/N0 (dB-Hz) as binary64. A fix's status is 0 for a fix, 1 for fewer satellites
-than unknowns, 2 for a geometry too weak (a GDOP over 30), 3 for pseudoranges that
-contradict each other, 4 for an iteration that did not settle. The events: 1 a track
+than unknowns (among those the epoch gives, which without a week is none, or among those
+above the mask of 15 degrees), 2 for a geometry too weak (a GDOP over 30), 3 for
+pseudoranges that contradict each other, 4 for an iteration that did not settle or a
+set of equations without a solution, the position's or the velocity's: a velocity that
+is not had costs the fix its position too, so a fix is whole or it is none. The events: 1 a track
 ended, 2 a channel's time tag dropped, 3 the clock set, 4 the clock set again, 5 a latch
 set skipped, 6 a latch set that came too late, 7 a sequence number that repeated, 8 a new
 data set became a satellite's current one. `core/obs_consts.h` names the codes and the
@@ -272,7 +284,8 @@ are byte for byte the ones `pyrx`'s writers give for the model's epochs and stor
 log is refused: the service program's console begins one each time its excerpt starts
 over. The two files are written whole or not at all, and never as the files of two
 logs: a log that completes no data set has no navigation file, and a file at the `--nav`
-path is then removed. Frames the capture damaged are left out and named, with status 0.
+path is then removed. Frames the capture damaged are left out and named with the bytes
+dropped, with status 0.
 A log is refused with one line and status 2, nothing written or removed, when its first
 record is not its header, when a record's content is none a receiver logs (a cell of a
 system or signal the format does not have, a block whose words do not decode, a value

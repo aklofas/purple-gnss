@@ -270,14 +270,14 @@ def test_the_tool_refuses_what_it_cannot_date(tmp_path, capsys):
     for nothing in (b"", b"SERVICE 0x1 0x2\r\n"):
         refused(nothing, tmp_path, capsys, "no whole record")
     lines = refused(log[:20], tmp_path, capsys, "no whole record", 1)
-    assert lines[0].endswith("in.log: offset 0: cut short, 20 bytes left")
+    assert lines[0].endswith("in.log: offset 0: cut short, 20 bytes dropped")
     # no header
     refused(log[frames[1][0] :], tmp_path, capsys, "no header")
     # a header that the capture damaged is named before the refusal
     damaged = bytearray(log)
     damaged[6] ^= 1
     assert refused(bytes(damaged), tmp_path, capsys, "no header", 1)[0].endswith(
-        "offset 0: damaged"
+        f"offset 0: damaged, {frames[1][0]} bytes dropped"
     )
     # a record before the header is the end of another log: its blocks and its fixes are
     # not this log's, whatever their order says
@@ -484,7 +484,7 @@ def test_a_damaged_log_is_read_around(tmp_path, capsys):
     cut = start + 100
     status, obs, _ = files_of(log[:cut], tmp_path / "cut")
     assert status == 0
-    assert f"offset {start}: cut short, 100 bytes left" in capsys.readouterr().err
+    assert f"offset {start}: cut short, 100 bytes dropped" in capsys.readouterr().err
     assert files_of(log[:start], tmp_path / "whole")[0] == 0
     for name in ("out.obs", "out.nav"):
         assert (tmp_path / "cut" / name).read_bytes() == (tmp_path / "whole" / name).read_bytes()
@@ -495,7 +495,8 @@ def test_a_damaged_log_is_read_around(tmp_path, capsys):
     damaged = bytearray(log)
     damaged[start + 40] ^= 0x04
     status, obs, _ = files_of(bytes(damaged), tmp_path / "damaged")
-    assert status == 0 and f"offset {start}: damaged" in capsys.readouterr().err
+    told = f"offset {start}: damaged, {frames[k + 1][0] - start} bytes dropped"
+    assert status == 0 and told in capsys.readouterr().err
     status, _, _ = files_of(log[:start] + log[frames[k + 1][0] :], tmp_path / "without")
     assert status == 0
     for name in ("out.obs", "out.nav"):
@@ -516,7 +517,8 @@ def test_a_damaged_log_is_read_around(tmp_path, capsys):
     ):
         capsys.readouterr()
         status, _, _ = files_of(log[:start] + extra + log[start:], tmp_path / "extra")
-        assert status == 0 and capsys.readouterr().err.endswith(f"in.log: offset {start}: {said}\n")
+        told = f"in.log: offset {start}: {said}, {len(extra)} bytes dropped\n"
+        assert status == 0 and capsys.readouterr().err.endswith(told)
         for name in ("out.obs", "out.nav"):
             assert (tmp_path / "extra" / name).read_bytes() == (
                 tmp_path / "all" / name
