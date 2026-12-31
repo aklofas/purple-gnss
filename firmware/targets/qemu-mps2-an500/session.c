@@ -58,6 +58,7 @@ static struct obs_epoch epoch_;
 static struct loop loop_[OBS_SLOTS];
 static struct nav nav_[OBS_SLOTS];
 static bool decodes_[OBS_SLOTS];
+static uint32_t slots_; /* the session's count: a dump names one of them */
 static uint8_t buffer_[BUFFER];
 static uint32_t held_, at_;
 static uint8_t frame_[OLOG_MAX];
@@ -183,9 +184,15 @@ static void start(void)
     uint32_t t0;
 
     take(&s, sizeof s);
-    if (s.slots > OBS_SLOTS)
+    if (s.slots > OBS_SLOTS || s.interval_ms > 0xFFFFu) /* the header's interval is 16 bits */
         host_exit(1);
+    slots_ = s.slots;
     take(tracks, s.slots * sizeof tracks[0]);
+    for (uint32_t slot = 0; slot < s.slots; slot++) {
+        /* as it was read: the enumeration is a byte here, in which 256 would be L1 C/A */
+        if (tracks[slot].signal > (uint32_t)LOOP_E5A)
+            host_exit(1);
+    }
     eph_init(&store_);
     for (uint32_t i = 0; i < s.n_warm; i++) {
         struct eph_set loaded;
@@ -246,6 +253,8 @@ int main(void)
     start();
     for (;;) {
         take(&s, sizeof s);
+        if (s.kind == STEP_DUMP && s.slot >= slots_)
+            host_exit(1); /* a slot the start did not name has no loop */
         if (s.kind == STEP_DUMP)
             dump(&s);
         else if (s.kind == STEP_SET)
