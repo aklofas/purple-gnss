@@ -24,8 +24,9 @@ void timebase_init(void);
 link_ticks timebase_now(void);
 
 /* 1 and the instant of the dump line's newest rising edge when one was captured since the
-   call before; 0 when none was. No filter: the instant is the edge's, to one tick and the
-   input's two-clock synchronizer. */
+   call before; 0 when none was. No filter: the count is latched to the timer's one tick,
+   after a delay from the pin that the part's documents do not give and that is the same
+   for every edge. */
 int timebase_capture(link_ticks *t);
 /* 1 while the dump line is high. */
 int timebase_irq_level(void);

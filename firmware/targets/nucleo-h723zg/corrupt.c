@@ -1,10 +1,11 @@
 /*
  * NUCLEO-H723ZG program that sends the FPGA a selection of the frames a healthy master never
- * sends and prints the link's two counter words before and after each with what a
- * pass must show (register map 0x0500, VERSION 0x001F0500). Lanes and clock come from the
- * make command line; wiring and console as in id.c. Every frame goes through the transfer
- * function itself, under the register layer.
- * At a clock the link cannot carry, ID and VERSION do not read and the program stops there.
+ * sends and prints the link's two counter words after each with what a pass must show,
+ * counted from the words read before it (register map 0x0500, VERSION 0x001F0500). Lanes
+ * and clock come from the make command line; wiring and console as in id.c. Every frame
+ * goes through the transfer function itself, under the register layer.
+ * At a clock the link cannot carry no session opens: the pass says so and ends, and the
+ * next one tries again.
  */
 #include "board.h"
 #include "report.h"

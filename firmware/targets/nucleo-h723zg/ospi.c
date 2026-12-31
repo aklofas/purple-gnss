@@ -191,10 +191,11 @@ static int give_up(void)
 
 #if OSPI_MOVER_DMA
 /* The frame's data by the channel: memory to the data register or back, a byte at each
-   access, four bytes at each request while four are left. The data lies in the processor's
-   own data memory, as all of a program's memory does (h723zg.ld), and the channel reaches
-   it through the TCM bus. The frame is set up; a write begins with the channel's first
-   bytes, a read with its address. */
+   access, four bytes at each request while four are left. The data must lie in the DTCM,
+   as the link's frame buffer does (h723zg.ld): the channel is set to reach it through the
+   TCM bus, and what a program keeps in the AXI SRAM is not to be handed to this mover.
+   The frame is set up; a write begins with the channel's first bytes, a read with its
+   address. */
 static int move_by_dma(uint8_t *data, uint32_t n_bytes, uint32_t addr)
 {
     MDMA_Channel_TypeDef *const ch = MDMA_Channel0;
@@ -213,11 +214,12 @@ static int move_by_dma(uint8_t *data, uint32_t n_bytes, uint32_t addr)
     ch->CTBR = (22u << MDMA_CTBR_TSEL_Pos) | (write_ ? MDMA_CTBR_SBUS : MDMA_CTBR_DBUS);
     ch->CCR = MDMA_CCR_CTCIE | MDMA_CCR_TEIE;
     if (!write_) {
-        /* The channel's request is the FIFO's threshold flag itself, whatever DMAEN says,
-           and in write mode an empty FIFO raises it: a channel enabled then moves at
-           once, which is how a write begins. A read is put in read mode first, where the
-           flag is down until data has come, or the channel would take the read's first
-           bytes from a FIFO that has none. */
+        /* As seen on the board, and not from the manual: the channel's request is the
+           FIFO's threshold flag itself, whatever DMAEN says, and in write mode an empty
+           FIFO raises it. A channel enabled then moves at once, which is how a write
+           begins. A read is put in read mode first, where the flag is down until data has
+           come, or the channel would take the read's first bytes from a FIFO that has
+           none. */
         OCTOSPI1->CR |= OCTOSPI_CR_FMODE_0;     /* indirect read */
         while (OCTOSPI1->SR & OCTOSPI_SR_FTF) {
             if (expired()) {
@@ -229,9 +231,9 @@ static int move_by_dma(uint8_t *data, uint32_t n_bytes, uint32_t addr)
     if (!write_) {
         OCTOSPI1->AR = addr;                    /* rewriting AR starts the transfer */
     }
-    /* A short write is all in the FIFO a few cycles from here, and the channel's handler
-       then sets a bit of this register: the update below must not write an old value over
-       it, or the frame's end never comes. */
+    /* A short write is all in the FIFO a few cycles from here (seen on the board), and
+       the channel's handler then sets a bit of this register: the update below must not
+       write an old value over it, or the frame's end never comes. */
     primask = __get_PRIMASK();
     __disable_irq();
     OCTOSPI1->CR |= OCTOSPI_CR_DMAEN;

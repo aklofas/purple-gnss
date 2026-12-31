@@ -11,9 +11,10 @@
 #include "board.h"
 #include "console.h"
 
-/* Text set aside by console_defer: a second's report of the service program on ten slots
-   with its measurement sets, twice over. A line is put together apart and set aside whole
-   at its end, so that a frame goes between two lines. */
+/* Text set aside by console_defer. A second's report of the service program on ten slots
+   with eight measurement sets is about 9,600 characters: the queue holds one such second
+   and most of another, and the chain's records share it. A line is put together apart and
+   set aside whole at its end, so that a frame goes between two lines. */
 #define KEPT 16384u
 #define LINE 256u
 static char kept_[KEPT], line_[LINE];

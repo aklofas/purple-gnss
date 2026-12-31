@@ -76,7 +76,9 @@ static inline int ospi_frame_fits(uint32_t addr, uint32_t n_bytes)
 }
 
 void ospi_init(int quad);
-/* the transport's start and finish. The finish is LINK_BAD_ARG, with no frame sent, for
+/* the transport's start and finish. With the DMA mover `data` must lie in the DTCM, which
+   is the one memory its channel is set to reach. The finish is LINK_BAD_ARG, with no frame
+   sent, for
    a frame the peripheral would refuse (ospi_frame_fits), and LINK_TIMEOUT for one that
    ended with the peripheral's error flag up: it is given up as one that timed out is. */
 void ospi_start(const uint8_t head[5], uint8_t *data, uint32_t n_bytes, int write);

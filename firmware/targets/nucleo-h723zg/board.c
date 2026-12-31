@@ -72,7 +72,8 @@ static void hsi_buses(void)
 }
 
 #if BOARD_CLOCK_PLL
-#define READINGS 4000000u   /* of a status bit: tens of milliseconds on the HSI and above */
+#define READINGS 4000000u   /* of a status bit, a count and not a time: a fifth of a second
+                               or more on the HSI by the loop's instructions, not measured */
 
 /* 1 once the register's masked bits read `want`, 0 when they never did. */
 static int reached(const volatile uint32_t *reg, uint32_t mask, uint32_t want)

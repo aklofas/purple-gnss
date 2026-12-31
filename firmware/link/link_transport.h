@@ -35,7 +35,8 @@ struct link_transport {
     /* Begin one frame: the five header bytes on lane 0, then `n_bytes` of data on the lanes
        the command's quad bit names: sent from `data` (a write: the words and the CRC-16),
        or, after eight dummy clocks, sampled into `data` (a read: the words, the CRC-16, the
-       closing byte). `head` and `data` stay valid until finish returns. */
+       closing byte). `head` and `data` stay valid until finish returns; a board's
+       transport may ask more of where `data` lies, and its header says so. */
     void (*start)(const uint8_t head[5], uint8_t *data, uint32_t n_bytes, int write);
     /* Wait for the frame begun last: LINK_OK, or LINK_TIMEOUT after the frame was aborted
        and the transport made ready for the next one, or LINK_BAD_ARG for a frame the

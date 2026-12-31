@@ -32,7 +32,8 @@ void kernel_switched_out(void *task);
 #define configASSERT(x) do { if (!(x)) { kernel_assert_failed(); } } while (0)
 
 /* Sixteen interrupt priority levels, 0 the most urgent. An interrupt that calls the kernel
-   runs at level 5 or a higher number; levels 0 to 4 are never masked by it. */
+   runs at level 5 or a higher number; levels 0 to 4 are masked by it only for the three
+   instructions in which the port sets its mask. */
 #define configPRIO_BITS 4
 #define configKERNEL_INTERRUPT_PRIORITY (15 << (8 - configPRIO_BITS))
 #define configMAX_SYSCALL_INTERRUPT_PRIORITY (5 << (8 - configPRIO_BITS))
