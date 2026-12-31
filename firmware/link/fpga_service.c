@@ -41,6 +41,11 @@ static uint32_t have_evidence_;
    was programmed with is both until two have been sent */
 static uint32_t periods_[FPGA_N_SLOTS][2];
 static uint8_t n_periods_[FPGA_N_SLOTS];     /* how many of the two are known */
+/* the smallest code period of the pairs sent to a slot since the newest one that a check
+   of the counters has shown landed, that one among them; and the slots with a pair that
+   a moved counter has left in doubt since */
+static uint32_t unproven_[FPGA_N_SLOTS];
+static uint32_t doubted_;
 static struct verdict verdicts_[FPGA_N_SLOTS][VERDICTS];
 static uint8_t n_verdicts_[FPGA_N_SLOTS];
 static int armed_;                 /* the last read of DUMP_PENDING showed nothing */
@@ -58,6 +63,7 @@ void link_service_reset(const struct link_session *s)
     baseline_ = s->baseline;
     acked_ = repeated_ = unknown_ = 0;
     moved_ = 0;
+    doubted_ = 0;
     cfg_ = 0;
     ratio_ = 0;
     counts_ = (struct link_service_counts){0};
@@ -107,9 +113,10 @@ void link_service_slot_programmed_(int k, uint32_t period_samples)
     /* a pair sent again after the programming would replace the steps just written */
     uncovered_[k] = 0;
     acked_ &= ~(1u << k);
+    doubted_ &= ~(1u << k);
     n_verdicts_[k] = 0;
     /* the programmed steps are the only pair there has been */
-    periods_[k][0] = periods_[k][1] = period_samples;
+    periods_[k][0] = periods_[k][1] = unproven_[k] = period_samples;
     n_periods_[k] = period_samples ? 2 : 0;
 }
 
@@ -442,14 +449,25 @@ static link_ticks allowed_ticks(uint32_t period)
    before the dump before this one was taken. The smaller period of the two is the time
    there is; the pair being committed is not among them. A pair whose frame did not go
    out whole may never land, and then the pair before it stays in effect: the two are kept
-   as one, by the smaller period, until a later pair has gone out. */
+   as one, by the smaller period, until a later pair has gone out. A pair that a moved
+   counter stands for may not have landed until the check sent it again, and the pair in
+   effect meanwhile was an older one still: from such a check on, every pair since the
+   newest that a check has shown landed counts, until a check shows the pairs after it
+   landed. (Before such a check the two are enough: the commits that an older pair would
+   make late wait for the same check, which marks them.) */
 static uint32_t period_of(uint32_t k)
 {
+    const uint32_t two = periods_[k][1] < periods_[k][0] ? periods_[k][1] : periods_[k][0];
+
     if (n_periods_[k] < 2u) {
         return 0;
     }
-    return periods_[k][1] < periods_[k][0] ? periods_[k][1] : periods_[k][0];
+    return (doubted_ & (1u << k)) && unproven_[k] < two ? unproven_[k] : two;
 }
+
+/* Evidence half a turn of the clock old is none: the clock's difference no longer tells
+   it from an instant to come, and a whole turn later it would look new. */
+#define EVIDENCE_OLD 0x80000000u
 
 static void note_evidence(uint32_t k, link_ticks t)
 {
@@ -526,6 +544,12 @@ static int run_check(void)
         const uint32_t bit = 1u << k;
         uint32_t kept = 0;
 
+        if (status == LINK_OK) {
+            unproven_[k] = periods_[k][0];   /* every pair sent has landed */
+            doubted_ &= ~bit;
+        } else if ((repeated | unknown) & bit) {
+            doubted_ |= bit;
+        }
         if (repeated & bit) {
             counts_.repeats++;
         }
@@ -703,7 +727,6 @@ static int serve(uint32_t k)
 
     if (deadline_in(k, start, &left) && left <= 0) {
         marked = 1;            /* too late before it began: served all the same */
-        counts_.overloads++;
     }
     for (;;) {
         status = link_take_dump((int)k, &d, &lost);
@@ -722,6 +745,7 @@ static int serve(uint32_t k)
     if (status != LINK_OK && status != LINK_GAP) {
         return status == LINK_SESSION_OVER ? status : LINK_OK;
     }
+    counts_.overloads += (uint32_t)marked;
     marked = marked || status == LINK_GAP;
     cfg_->handler.dump(cfg_->handler.ctx, (int)k, &d, lost, &carr, &code, &period);
     status = link_commit((int)k, carr, code);
@@ -754,10 +778,18 @@ static int serve(uint32_t k)
     } else if (n_periods_[k] && period < periods_[k][0]) {
         periods_[k][0] = period;   /* a repeat may land it yet; the newest known stays too */
     }
+    if (period < unproven_[k]) {
+        unproven_[k] = period;
+    }
     if (link_transport_->now() - start > longest_service_) {
         longest_service_ = link_transport_->now() - start;
     }
     return LINK_OK;
+}
+
+int link_service_check(void)
+{
+    return cfg_ && run_check() == LINK_OK ? LINK_OK : over();
 }
 
 void link_service_stop(void)
@@ -788,7 +820,12 @@ int link_service_pass(void)
         }
         mask &= cfg_->slots;
         for (uint32_t k = 0; k < n_channels_; k++) {
-            if ((cfg_->slots & ~mask) & (1u << k)) {
+            const uint32_t bit = 1u << k;
+
+            if ((have_evidence_ & bit) && t0 - evidence_[k] >= EVIDENCE_OLD) {
+                have_evidence_ &= ~bit;
+            }
+            if ((cfg_->slots & ~mask) & bit) {
                 note_evidence(k, t0);   /* its dump had not landed when the read began */
             }
         }

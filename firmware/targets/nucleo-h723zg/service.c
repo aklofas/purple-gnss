@@ -131,6 +131,17 @@ struct report {
 enum { MEASURE, PROGRAM_SLOT, READ_START, WRITE_MEAS_PERIOD, RUN, HALT };
 enum { STAMP, STAMP_AGAIN, SLOT, START, MEAS_PERIOD };
 enum { SET, BULK };
+/* The part of the code period's ticks that the in-time rule leaves for the ratio in use
+   being off: no less than the window in which clock_ratio.c takes a measurement for the
+   ratio in use, which is how far the two can be apart without the ratio being replaced.
+   Between two seconds the measurements differ by up to 400 parts per million on this
+   board. */
+#define MARGIN_PPM 2000u
+_Static_assert(MARGIN_PPM >= LINK_RATIO_WINDOW_PPM, "the margin covers the ratio's window");
+/* Seconds after which a ratio in use that no stamp has renewed is given up: the four
+   stamps of the run that clock_ratio.c lets pass without one, and a second for the last
+   of them to be read. */
+#define RATIO_SECONDS 5u
 /* edges of the event input without a second stamp before the measurement is given up */
 #define MEASURE_EDGES 20u
 
@@ -157,7 +168,7 @@ static uint32_t halt_words_[2], halt_n_;
 static struct link_ratio stamp_;
 static uint32_t edge_ticks_, stamp_words_[4];
 static int stamp_half_;
-static link_ticks stamp_due_, measure_end_, setup_end_;
+static link_ticks stamp_due_, measure_end_, setup_end_, ratio_at_;
 static struct link_meas set_[FPGA_N_SLOTS];
 #if SERVICE_OBS
 static uint32_t obs_seq_;     /* the last set the chain was told of */
@@ -475,7 +486,9 @@ static void stamp_done(int status)
     stamp_due_ = board_now() + (phase_ == RUN ? second_ticks_ : edge_ticks_);
     if (status == LINK_OK) {
         /* the ratio taken, the one in use, or none once that is too old */
-        (void)link_ratio_words(&stamp_, stamp_words_, edge_ticks_);
+        if (link_ratio_words(&stamp_, stamp_words_, edge_ticks_)) {
+            ratio_at_ = board_now();
+        }
         service_ratio(stamp_.valid ? stamp_.q32 : 0u);
     }
     if (phase_ != MEASURE) {
@@ -679,9 +692,7 @@ int service_setup(const struct link_session *s, int (*irq_level)(void), int (*ir
     cfg_ = (struct link_service_cfg){
         .slots = N == 32 ? 0xFFFFFFFFu : (1u << (N & 31)) - 1u,
         .handler = {.dump = on_dump, .verdict = on_verdict},
-        /* the ratio in use is a second old, or up to four: between two seconds its
-           measurements differ by up to 400 parts per million on this board */
-        .margin_samples = 12, .margin_ticks = 4, .margin_ppm = 2000,
+        .margin_samples = 12, .margin_ticks = 4, .margin_ppm = MARGIN_PPM,
         .check_period = ticks(SERVICE_CHECK_US),
         .pass_max = ticks(SERVICE_PASS_US),
         .request_words_max = 64,
@@ -715,13 +726,28 @@ void service_ratio(uint64_t ticks_per_sample_q32)
     link_service_set_ratio(ratio_);
 }
 
+/* The ratio in use ages by the clock and not by the stamps answered: a stamp whose read
+   fails, or one that finds no room beside the dumps for seconds, renews nothing and is
+   no stamp that clock_ratio.c could count. */
+static void ratio_age(link_ticks now)
+{
+    if (stamp_.valid && now - ratio_at_ >= RATIO_SECONDS * second_ticks_) {
+        stamp_.valid = 0;
+        stamp_.q32 = 0;
+        service_ratio(0u);
+    }
+}
+
 int service_pass(void)
 {
     const link_ticks start = board_now();
     const uint32_t work = work_;
-    const int status = link_service_pass();
-    const link_ticks took = board_now() - start;
+    int status;
+    link_ticks took;
 
+    ratio_age(start);
+    status = link_service_pass();
+    took = board_now() - start;
     if (took > now_.pass_max) {
         now_.pass_max = took;
     }
@@ -761,6 +787,11 @@ int service_second(void)
     second_due_ += second_ticks_;
     r->sec = ++sec_;
     r->last = sec_ == (uint32_t)SERVICE_SECONDS;
+    if (r->last) {
+        /* the commits since the last check of the link counters have no verdict yet, and
+           no pass comes to tell one: a mark among them belongs in this report */
+        (void)link_service_check();
+    }
     for (int k = 0; k < N; k++) {
         struct slot *s = &slot_[k];
 

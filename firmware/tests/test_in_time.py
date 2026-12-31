@@ -6,8 +6,8 @@ from ctypes import byref
 import pytest
 
 from fpgamodel import regmap as R
-from linklib import OK, Link, Step, slot_cfg, status_words
-from servicelib import Core, Service, allowed
+from linklib import BUSY, OK, SESSION_OVER, Link, Step, slot_cfg, status_words
+from servicelib import Core, Service, allowed, steps_of_period
 
 K = 3
 FT = 100  # the ticks a frame takes
@@ -597,3 +597,206 @@ def test_of_a_repeated_slot_only_the_last_commit_can_be_shown():
     svc.cfg.check_period = 1  # the check that covers the repeat
     assert svc.run() == OK
     assert [v[:3] for v in svc.verdicts] == [(K, 1, 0), (K, 2, 0), (K, 3, 1)]
+
+
+OLD = 2**31  # ticks after which evidence is none: half a turn of the clock
+
+
+def late_every_time() -> tuple[Core, Service, int]:
+    """A slot whose bit is set at every read: its next dump lands while the pair of the one
+    before is written, so every commit is late and the one piece of evidence, the first
+    read's, is never renewed."""
+    core, svc = serving(check_period=1, pass_max=1)
+    e = idle(core, svc)
+    core.land(K)
+
+    def on_start(f):
+        if f.write and f.incr and f.addr == R.ch(K, R.CARR_STEP):
+            core.land(K)
+
+    core.on_start = on_start
+    return core, svc, e
+
+
+def test_evidence_a_turn_of_the_clock_old_shows_nothing_in_time():
+    core, svc, e = late_every_time()
+    # the pass is called as a program calls it, and the evidence grows older than the clock
+    # can tell: a whole turn later it would look a hundred ticks old
+    ages = (3000, OLD - 1000, OLD + 5000, 2**32 - 3000, 2**32 + 100, 2**32 + 1500, 2**32 + 5000)
+    for age in ages:
+        core.clock = e + age
+        assert svc.run() == BUSY
+    # judged by it while it is evidence, and without evidence after: never in time
+    assert svc.verdicts == [(K, 1, 0, 3000 + SERVICE), (K, 2, 0, OLD - 1000 + SERVICE)] + [
+        (K, count, 0, 0) for count in range(3, len(ages) + 1)
+    ]
+    # a slot without evidence has no deadline to begin after
+    assert svc.counts["overloads"] == 2
+
+
+@pytest.mark.parametrize(("age", "kept"), [(OLD - 1, True), (OLD, False)])
+def test_evidence_is_none_from_half_a_turn_on(age, kept):
+    core, svc, e = late_every_time()
+    core.clock = e + age
+    assert svc.run() == BUSY
+    assert svc.verdicts == [(K, 1, 0, age + SERVICE if kept else 0)]
+    assert svc.counts["overloads"] == int(kept)
+
+
+def test_a_clear_read_after_old_evidence_is_evidence():
+    core, svc = serving()
+    idle(core, svc)
+    # by the clock's signed difference the old evidence would be the later one of the two
+    e = idle(core, svc, at=core.clock + OLD + 5000)
+    core.land(K)
+    serve(core, svc, e + 500)
+    assert settle(core, svc) == [(K, 1, 1, 500 + SERVICE)]
+
+
+def doubted(periods: list[int]):
+    """Three pairs that a check shows landed, then pair 4 lost with a count, pair 5, and a
+    check that finds the counter moved and sends pair 5 again: the core, the service and
+    a dump served so that its commit finishes `lat` ticks after its evidence."""
+    core, svc = serving(period0=periods[0], steps=lambda k, count: (1, 2, periods[count - 1]))
+
+    def dump(lat: int = 500) -> None:
+        e = idle(core, svc, at=core.clock + 3000)
+        core.land(K)
+        serve(core, svc, e + lat - SERVICE)
+
+    for _ in range(3):
+        dump()
+    assert [v[:3] for v in settle(core, svc)] == [(K, 1, 1), (K, 2, 1), (K, 3, 1)]
+    dump()
+    core.regs[R.LINK_STATUS], core.regs[R.LINK_STATUS2] = status_words(lost=1)
+    dump()
+    assert [v[:3] for v in settle(core, svc)[3:]] == [(K, 4, 0), (K, 5, 0)] and svc.counts["repeats"] == 1
+    return core, svc, dump
+
+
+@pytest.mark.parametrize(("late", "in_time"), [(-1, 1), (0, 0)])
+def test_a_pair_that_may_not_have_landed_keeps_the_one_before_it_in_effect(late, in_time):
+    # Until the repeat the steps in effect may have been pair 3's, whose period is the
+    # shorter one, and a dump that landed meanwhile has it.
+    core, svc, dump = doubted([900, 900, 900, 1000, 1000, 1000, 1000])
+    dump(allowed(900) + late)
+    # the check that covers the repeat shows every pair landed: the last two are all again
+    assert settle(core, svc)[5:] == [(K, 6, in_time, allowed(900) + late)]
+    dump(allowed(1000) + late)
+    assert settle(core, svc)[6:] == [(K, 7, in_time, allowed(1000) + late)]
+
+
+@pytest.mark.parametrize(("late", "in_time"), [(-1, 1), (0, 0)])
+def test_a_pair_in_doubt_counts_until_a_check_shows_the_pairs_after_it_landed(late, in_time):
+    # pair 4 is the short one, and it may be the one that landed: with pairs 5 and 6 sent
+    # after it, it is no longer one of the last two
+    core, svc, dump = doubted([1000, 1000, 1000, 800, 1000, 1000, 1000])
+    dump()
+    dump(allowed(800) + late)
+    assert settle(core, svc)[5:] == [(K, 6, 1, 500), (K, 7, in_time, allowed(800) + late)]
+
+
+def test_a_check_that_shows_the_pairs_landed_ends_the_doubt():
+    periods = [1000, 1000, 1000, 1000, 1000, 1000, 800, 1000, 1000, 1000, 1000, 1000, 1000]
+    core, svc, dump = doubted(periods)
+    dump()
+    assert settle(core, svc)[5:] == [(K, 6, 1, 500)]
+    # no pair is in doubt: a short pair that two later ones have followed bounds nothing
+    for _ in (7, 8, 9):
+        dump()
+    dump(allowed(1000) - 1)
+    assert [v[2] for v in settle(core, svc)[6:]] == [1, 1, 1, 1]
+    # and a counter that moves later puts in doubt the pairs since that check, no older one
+    dump()
+    core.regs[R.LINK_STATUS], core.regs[R.LINK_STATUS2] = status_words(lost=2)
+    dump()
+    assert [v[:3] for v in settle(core, svc)[10:]] == [(K, 11, 0), (K, 12, 0)]
+    dump(allowed(1000) - 1)
+    assert settle(core, svc)[12:] == [(K, 13, 1, allowed(1000) - 1)]
+
+
+def test_a_dump_that_came_a_second_time_is_no_overload():
+    core, svc = serving()
+    e = idle(core, svc)
+    core.land(K)
+    n = len(core.frames)
+    core.faults = {n + 2: Step("write")}  # the acknowledgment does not arrive
+    core.clock = e + 500
+    assert svc.run() == OK
+    assert svc.counts == {"overloads": 0, "repeats": 0, "torn": 0, "seen": 1}
+    # the dump is still held long after the deadline, and has been handed out: nothing is
+    # served late
+    core.land(K, n=0)
+    core.clock = e + 50_000
+    assert svc.run() == OK
+    assert svc.counts == {"overloads": 0, "repeats": 0, "torn": 0, "seen": 2} and len(svc.dumps) == 1
+
+
+def test_a_dump_after_lost_ones_is_marked_and_no_overload():
+    core, svc = serving()
+    e = idle(core, svc)
+    core.land(K)
+    serve(core, svc, e + 500)
+    e = idle(core, svc, at=core.clock + 3000)
+    core.land(K, n=3)
+    serve(core, svc, e + 500)
+    assert settle(core, svc) == [(K, 1, 1, 500 + SERVICE), (K, 4, 0, 500 + SERVICE)] and svc.dumps[1][3] == 2
+    assert svc.counts["overloads"] == 0
+
+
+@pytest.mark.parametrize(("late", "in_time"), [(-1, 1), (0, 0)])
+def test_the_pair_a_slot_was_programmed_with_is_one_that_may_be_in_effect(late, in_time):
+    # no check has shown a pair landed since the programming when the counter moves
+    periods = {1: 1000, 2: 1000, 3: 1000}
+    core, svc = serving(period0=800, steps=lambda k, count: (1, 2, periods[count]))
+    for _ in (1, 2):
+        e = idle(core, svc, at=core.clock + 3000)
+        core.land(K)
+        serve(core, svc, e + 500)
+    core.regs[R.LINK_STATUS], core.regs[R.LINK_STATUS2] = status_words(lost=1)
+    assert [v[:3] for v in settle(core, svc)] == [(K, 1, 0), (K, 2, 0)]
+    e = idle(core, svc, at=core.clock + 3000)
+    core.land(K)
+    serve(core, svc, e + allowed(800) + late - SERVICE)
+    assert settle(core, svc)[2:] == [(K, 3, in_time, allowed(800) + late)]
+
+
+def test_programming_a_slot_ends_its_doubt():
+    periods = [1000] * 5
+    core, svc, dump = doubted(periods)
+    del core.regs[R.ch(K, R.CH_CTRL)]  # disabled, as a slot is before it is programmed
+    cfg = slot_cfg([0, 0], code_len=64, integ=1, **steps_of_period(800))
+    assert svc.lib.link_slot_program(K, byref(cfg)) == OK
+    core.count[K] = 0
+    periods[:] = [2000] * 3
+    # the programmed steps were read back: two pairs later they bound nothing
+    dump()
+    dump()
+    dump(allowed(2000) - 1)
+    assert [v[:3] for v in settle(core, svc)[5:]] == [(K, 1, 1), (K, 2, 1), (K, 3, 1)]
+
+
+def test_a_check_asked_for_tells_what_the_next_one_would():
+    core, svc = serving()
+    e = idle(core, svc)
+    core.land(K)
+    serve(core, svc, e + allowed(1000) - SERVICE)  # finished on the deadline
+    assert svc.verdicts == []
+    n = len(core.frames)
+    assert svc.lib.link_service_check() == OK
+    assert core.tags(n) == ["S"] and svc.verdicts == [(K, 1, 0, allowed(1000))]
+    # once, and a commit that no check covered before the stop is told to nobody
+    n = len(core.frames)
+    assert svc.lib.link_service_check() == OK and core.tags(n) == ["S"] and len(svc.verdicts) == 1
+    e = idle(core, svc, at=core.clock + 3000)
+    core.land(K)
+    serve(core, svc, e + 500)
+    n = len(core.frames)
+    svc.lib.link_service_stop()
+    assert svc.lib.link_service_check() == SESSION_OVER
+    assert len(core.frames) == n and len(svc.verdicts) == 1
+    # nor is anything checked for a service whose session is over
+    core, svc = serving()
+    assert svc.link.open()[0] == OK
+    n = len(core.frames)
+    assert svc.lib.link_service_check() == SESSION_OVER and len(core.frames) == n

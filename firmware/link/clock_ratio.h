@@ -27,6 +27,12 @@ struct link_ratio {
     uint32_t misses;    /* stamps in a row that gave no ratio while one was in use */
 };
 
+/* The window in which a measurement is taken for a ratio in use, one part in 512, in
+   parts per million rounded up. A ratio in use can be that far from what the clocks do
+   now without being replaced: whoever turns samples into ticks with it allows for no
+   less (the in-time rule's margin_ppm). */
+#define LINK_RATIO_WINDOW_PPM 1954u
+
 /* Take a stamp: the event's number and its sample count, with the timer's ticks between
    two edges. 1 when q32 is new: (edges x ticks_per_edge x 2^32) / samples since the stamp
    before, rounded down. 0 for the first stamp, for the same stamp again (EVT_SEQ 0, no
@@ -36,7 +42,8 @@ struct link_ratio {
    confirmed by the one before; a stamp refused for its ratio is still the one the next is
    measured from. `valid` and q32 stay as they were, until four stamps in a row have given
    no ratio: the one in use is then as old as the clock may have moved, and `valid` and
-   q32 are 0 until a ratio is taken again. */
+   q32 are 0 until a ratio is taken again. Only stamps given here are counted: a caller
+   whose stamps can fail to arrive ages the ratio in use by its own clock as well. */
 int link_ratio_update(struct link_ratio *r, uint32_t evt_seq, uint64_t evt_sample,
                       uint32_t ticks_per_edge);
 

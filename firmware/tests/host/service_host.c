@@ -26,6 +26,8 @@ const char *service_host_capture(uint32_t *n);
 void service_host_frame_room(uint32_t bytes);
 void service_host_dumps(uint32_t slots, uint32_t first, uint32_t n, uint32_t strobe_every);
 const struct link_service_cfg *service_host_cfg(void);
+uint64_t service_host_ratio(void);
+void service_host_waits(int k, uint32_t count);
 
 void service_host_clock(link_ticks step)
 {
@@ -148,9 +150,36 @@ void service_host_dumps(uint32_t slots, uint32_t first, uint32_t n, uint32_t str
     }
 }
 
+static uint64_t ratio_;
+
 void link_service_set_ratio(uint64_t ticks_per_sample_q32)
 {
-    (void)ticks_per_sample_q32;
+    ratio_ = ticks_per_sample_q32;
+}
+
+/* The ratio the program gave the service last. */
+uint64_t service_host_ratio(void)
+{
+    return ratio_;
+}
+
+/* A commit that waits for its check: the next link_service_check tells it, as not shown. */
+static int waits_k_ = -1;
+static uint32_t waits_count_;
+
+void service_host_waits(int k, uint32_t count)
+{
+    waits_k_ = k;
+    waits_count_ = count;
+}
+
+int link_service_check(void)
+{
+    if (waits_k_ >= 0) {
+        cfg_->handler.verdict(cfg_->handler.ctx, waits_k_, waits_count_, 0, 10);
+        waits_k_ = -1;
+    }
+    return LINK_OK;
 }
 
 int link_write(uint16_t addr, const uint32_t *words, uint32_t n, int incr)
