@@ -15,7 +15,8 @@ held to ([Observations and a fix](#observations-and-a-fix)).
 ```
 fpga/
   rtl/        shared Verilog modules
-  model/      fpgamodel, the bit-true Python model (installable package)
+  model/      fpgamodel: the bit-true model of the channel and the reference of the
+              receiver's processor, in Python (installable package)
   tb/         cocotb benches, run as pytest tests
   targets/    one directory per board: top level, pin file, build script
 ```
@@ -30,7 +31,10 @@ the tests of both read.
 
 To run the benches, start at [Running the bench](#running-the-bench); to write firmware
 against the core, at [Register map](#register-map) and [SPI transaction](#spi-transaction);
-to build for a board, at its target's README.
+to write a tracking loop or a receiver in another language, or to check one against the
+model, at [The arithmetic](#the-arithmetic) and
+[Observations and a fix](#observations-and-a-fix); to build for a board, at its target's
+README.
 
 ## Boards
 
@@ -113,10 +117,23 @@ an unrelated package.
 Tests on the two recordings (`L1_20211226_082401_24MHz_I.bin` and
 `L5_20211226_082401_24MHz_IQ.bin`) need `PYRX_CAPTURES` set to the directory holding them, exactly as the
 `pyrx` suite does; without it they skip (the SPI board sequence still runs on synthetic
-samples). With `PYRX_REQUIRE_CAPTURES=1` as well, the tests on a recording fail when it
-is missing, so a gate run, `PYRX_CAPTURES=… PYRX_REQUIRE_CAPTURES=1 .venv/bin/pytest fpga`,
-needs both files and cannot pass by skipping them. That check comes first: with it set and a recording missing, the
-closed-loop runs fail too, whether or not `FPGA_SLOW` asks for them. The same switch fails
+samples). The tests of the loops and of the observations also read files kept under
+`loops/` of that directory, each taken only with the digest listed for it beside the
+tests, and skip without them: `pyrx`'s reference tracks (`loops/frozen/`, written by
+`python pyrx/tests/freeze.py OUT`), the L1 loop's first streams (`loops/frozen/streams/`,
+`python fpga/model/tests/freeze_streams.py OUT`), the streams of record (`loops/record/`,
+`python fpga/model/tests/record_streams.py OUT`) and the sessions and logs of record
+(`loops/record/sessions/` and `loops/record/logs/`,
+`python fpga/model/tests/record_sessions.py OUT`, then the same with `--logs`; it reads
+`pyrx`'s reference observations too, `python pyrx/tests/freeze_obs.py OUT`). The sections
+below say what each is. The `parked` set's files are made from the two recordings. The
+`drive` set's are made from a car-roof capture that is not distributed
+([`pyrx`'s table of recordings](../pyrx/README.md#tests)), so outside the project the
+tests on that set skip.
+With `PYRX_REQUIRE_CAPTURES=1` as well, a test fails when a file it reads is missing, so
+a gate run, `PYRX_CAPTURES=… PYRX_REQUIRE_CAPTURES=1 .venv/bin/pytest fpga`, needs the two
+recordings and the kept files of both sets and cannot pass by skipping them. That check
+comes first: with it set and a recording missing, the closed-loop runs fail too, whether or not `FPGA_SLOW` asks for them. The same switch fails
 the tests that need Yosys or ruff when the tool is missing. A switch (`PYRX_REQUIRE_CAPTURES`,
 `FPGA_SLOW`, `WAVES`) is off when it is unset, empty or 0.
 The closed-loop RTL runs are skipped unless `FPGA_SLOW=1` is set as well; run them with
@@ -144,7 +161,7 @@ and cocotb's versions (a serial run writes it; the files' times decide nothing).
 numbers logs its seed, and `COCOTB_RANDOM_SEED=N` with the same case repeats the run (cocotb
 derives each case's numbers from the seed and the case's name, so another case, or a copy of
 the bench under another module name, draws other numbers).
-The whole `fpga` run takes about twenty-eight minutes; the two channel cases on
+The whole `fpga` run takes about thirty minutes; the two channel cases on
 200 ms of the L1 recording are 90 s each, the two on 100 ms of the L5 band recording 45 s each.
 
 ## Sample encoding and channel arithmetic
@@ -910,7 +927,7 @@ The programs of the [firmware tree](../firmware/README.md) ran the identity, pla
 damaged-frame rows again on the one-channel and the ten-channel build, with the processor's
 own loop moving the bytes and with a DMA channel, and the playback rows at 25 MHz from the
 microcontroller's PLL as well: one lane and four, sampled on time and half a clock late,
-both movers, with the L1 recording and with the two bands, 16 rows of 16. With a Galileo
+both movers, with the L1 recording and with the two bands, and all 16 rows passed. With a Galileo
 E5a pilot of the recording in the GPS L5 pilot's place, the two-band playback returned the
 model's sums on the ten-channel build on one lane and on four: at 4.27, 16 and 21.3 MHz
 and at 32 MHz sampled half a clock late with the processor's own loop moving the bytes,
@@ -928,8 +945,7 @@ twelve-channel build at those rates on four lanes. Their builds with 10,230-chip
 returned the model's eight sums from recorded GPS L5 samples, one bit per part: one channel
 on four lanes at the same rates and on one lane at 4.27 and 21.3 MHz, the first and last
 channel of an eight-channel build on four lanes at 21.3 MHz and at 32 MHz sampled late, and
-those two channels at 21.3 MHz with a Galileo E5a signal as well, the only board run of
-that signal.
+those two channels at 21.3 MHz with a Galileo E5a signal as well.
 
 The pin timing that follows was measured on the slave of map 0x0300. Read data changed 14 to 18 ns after the falling edge of SCK, measured at the master's
 end of the wires, so a master that samples on the next rising edge needs SCK low for that long
@@ -960,7 +976,8 @@ run named above the extra clock edge also depended on the feed: of the 256-word 
 at 16 MHz it reached the slave in 158 of 234 fed as single bytes and in 117 of 234 fed four
 at a time, at 21.3 MHz in 100 of 250 and in none of 258. What ended it at every rate was
 medium speed on the data pins or the second ground wire.
-The STM32H7's CRC unit computes both CRCs: it takes a polynomial of 8 or 16 bits and a
+The STM32H7's CRC unit can compute both CRCs (the repository's firmware computes them in
+software and does not use it): it takes a polynomial of 8 or 16 bits and a
 start value (POLYSIZE, CRC_POL, CRC_INIT), and both are used without input or output
 reversal. A byte goes in by an 8-bit write to its data register; a 32-bit write takes the
 word's high byte first, which is the wire's order for a register's value, so the CRC unit
@@ -969,8 +986,9 @@ above is 0x2C1A; over the swapped word it comes to 0xA3AC).
 
 ## Closed-loop tracking
 
-`fpgamodel.loop.Tracker` closes pyrx's tracking loops around a channel's dumps the way the MCU
-will: FLL pull-in then a third-order Costas PLL on the carrier (its integrator held while the prompt
+`fpgamodel.loop.Tracker` closes pyrx's tracking loops around a channel's dumps the way the
+firmware's core does ([the core in C](../firmware/README.md#the-tracking-loops-core)): FLL
+pull-in then a third-order Costas PLL on the carrier (its integrator held while the prompt
 power is down), a non-coherent early-minus-late DLL every
 10 ms, the constants of `pyrx.tracking`; the Costas loop, its hold and the DLL discriminator
 are pyrx's own functions, called by both. Fed pyrx's own correlator sums, it
@@ -980,14 +998,15 @@ FLL (5 Hz, then 2 Hz) where pyrx pulls in on 2 ms then 5 ms coherent sums. Close
 differs from pyrx in three further deliberate ways: pyrx moves its correlation window in time at each DLL
 update, while a channel can only change its code NCO rate, so the DLL output becomes a
 chip-rate offset spread over the next 10 ms, with carrier aiding folded into the code step;
-step words written after dump k take effect at dump k + 1, one epoch later than pyrx applies
+step words written after dump k take effect at dump k + 1 (at its end: the first code
+period they shape is the one that dump k + 2 ends), one epoch later than pyrx applies
 its update; and C/N0 comes from the second and fourth moments of the prompt magnitude rather
 than from pyrx's noise tap, which the channel does not have (data bits and the residual
 carrier of pull-in leave the moments alone). The loss rule is pyrx's on that C/N0: two
 consecutive 1 s windows bad by C/N0 or, after the pull-in window, by the phase-lock indicator
 (the same sums of the prompt I/Q); it is the firmware's rule. A channel started mid-period, as `fpgamodel.compare.start_phase` places it
 from an acquisition, dumps a partial period first; the tracker's `skip_first` drops that dump,
-and the firmware should do the same. pyrx's fade slip flag on an L1 phase reads the loop's
+as the firmware's core does. pyrx's fade slip flag on an L1 phase reads the loop's
 integrator hold epoch by epoch (`TrackResult.held`); every update's result carries that
 state for its dump (`fading`, [below](#what-an-update-returns)).
 
@@ -1037,7 +1056,8 @@ Costas loop on single prompts while it searches the secondary code with pyrx's t
 counts its 20 ms sums from the sync, not from multiples of 20. Fed pyrx's own sums from the
 first epoch on, it reproduces pyrx's Doppler exactly on every epoch, pyrx's sync, and pyrx's
 decision to take or to coast on every 20 ms sum, on the 23 GPS L5 and Galileo E5a tracks of
-two recordings (`fpga/model/tests/test_pilot_cold.py`).
+the two sets of recordings ([below](#against-pyrx-on-the-recordings);
+`fpga/model/tests/test_pilot_cold.py`).
 
 On `L5_20211226_082401_24MHz_IQ.bin` (24 MHz, zero IF) as 1-bit I/Q samples, the loop closed
 on the channel's dumps from the acquisition, against `pyrx.tracking.track` of the same
@@ -1060,9 +1080,11 @@ model and requires every dump's eight sums and the final Doppler to be equal. Ea
 chip from prompt on the top two bits of the chip fraction: at 0.426 chips per sample the code
 still agrees with pyrx's to 0.002 chips, so no finer spacing was added.
 
-Not in the model: what pyrx's observations make of an outage the loop coasted through (the
-loop itself coasts on a sum without signal, as above, and every result's `coasting` says
-when), and symbol decoding; those are the firmware's.
+Not in the loop: what the observations make of an outage it coasted through (the loop
+itself coasts on a sum without signal, as above, and every result's `coasting` says
+when); that rule is in `fpgamodel.obs` ([Observations and a fix](#observations-and-a-fix)).
+And the data symbols are decoded nowhere: neither the model nor the firmware decodes the
+navigation data of a signal tracked on its pilot.
 
 ### What an update returns
 
@@ -1110,7 +1132,9 @@ nothing and gives the last result again without its events.
   pilot's sync the lock value is of the 20 ms sums: a window in which none of them had
   power has no lock value either, though its prompts move the C/N0. A loop whose
   input goes dead with its C/N0 above the loss limit therefore does not end by itself:
-  `no_power` counts such windows in a row, and the channel's owner reads it.
+  `no_power` counts such windows in a row, and ending such a track is left to the
+  channel's owner: neither the model's receiver nor the firmware's core has a rule for
+  it.
 - **A sync on trial.** A pilot's secondary sync whose first `SYNC_CONFIRM_SUMS` (10)
   completed sums all coast is dropped with the last of them, as in pyrx: such a sync was
   taken on a wrong alignment, where the sums cancel. The loop is then the one before a
@@ -1146,8 +1170,10 @@ Three sets of files hold a loop to that. The first two are what a loop in anothe
 language is compared with, [the core in C](../firmware/README.md#the-tracking-loops-core)
 among them:
 
-- **The streams of record**: the dump stream of the model's loop on every track of two
-  recordings, from the acquisition (`fpga/model/tests/record_streams.py`): 37 streams, what
+- **The streams of record**: the dump stream of the model's loop on every GPS L1 C/A, GPS
+  L5 and Galileo E5a track of the two sets of recordings
+  ([below](#against-pyrx-on-the-recordings)), from the acquisition
+  (`fpga/model/tests/record_streams.py`): 37 streams, what
   the channel gave at each of 1,422,452 dumps and the loop's result after it, field for
   field (`fpgamodel.stream` has the layout). They are kept beside the recordings, under
   `loops/record/` of the captures directory, with their digests in
@@ -1159,7 +1185,7 @@ among them:
   made by hand (`make_vectors.py`), for what a recording does not reach: the schedules'
   boundaries, undefined angles, lost dumps, a sync on a wrong alignment, sums at the limit
   of coherence and of the channel and one past it, a dead input, noise alone. The events each must show
-  were worked out by hand before the vectors were filled (`test_vectors.py`).
+  are a table written by hand in `test_vectors.py`, not the model's output.
 - **The limit cases** (`limit_cases.py`, `test_limit_cases.py`): dump sequences that stand
   on a limit of a decision or one count off it, by integers, each with what the loop must
   make of it: a 10 ms window at half the mean power and one count under, a lock value of
@@ -1173,7 +1199,8 @@ recordings of 2021-12-26, whole, in which nothing fades, and `drive`, a minute o
 car-roof drive that passes an obstruction, where the loops hold, coast and lose. pyrx's
 track of every satellite the acquisition finds is kept as a reference file
 (`pyrx/tests/freeze.py`; 42 tracks under `loops/frozen/` of the captures directory, their
-digests in `pyrx/tests/golden/track_baselines.sha256`), and the model's streams of record
+digests in `pyrx/tests/golden/track_baselines.sha256`; five are the parked set's Galileo
+E1 tracks, which no loop of the model runs on), and the model's 37 streams of record
 are measured against them (`fpga/model/tests/test_against_pyrx.py`, which reads the files
 and tracks nothing).
 
@@ -1223,7 +1250,8 @@ these are requirements, not properties of the core:
   was measured with that delay. A commit that lands later waits for the end of the next
   period, and the loop then runs with a delay that was not measured; told of it, the loop
   reports the late commit in its next result and changes nothing. One round of service,
-  with the loop arithmetic of every channel in it, therefore fits in a dump period, 1 ms.
+  with the loop arithmetic of every channel in it and whatever else the firmware does
+  where a dump is served, therefore fits in a dump period, 1 ms.
 - **The round's length on the link.** For ten channels with a dump each: a read of
   `DUMP_PENDING` before and after, and per channel the ten-word burst, the one-word
   acknowledgment and the two-word step write. That is 2 × 104 + 10 × (392 + 88 + 120) =
@@ -1246,8 +1274,12 @@ these are requirements, not properties of the core:
   With a loop of the firmware's core on each of the ten slots of that service, run on
   recorded sums (four GPS L1 C/A, three GPS L5 and three Galileo E5a loops;
   [with the tracking loops](../firmware/README.md#with-the-tracking-loops)), an update took
-  2.5 us on average and 12 us at longest, the ten loops 2.6 % of the processor at a dump a
-  millisecond each, and the service held as without them, down to the same period.
+  a few microseconds, the ten loops a few percent of the processor at a dump a millisecond
+  each, and the service held as without them, down to the same period. With the
+  firmware's observation chain beside the loops
+  ([with the observation chain](../firmware/README.md#with-the-observation-chain)) the
+  service no longer held at that shortest period: the decode has a long step where the
+  dumps are served. The figures are in those two sections, each with the run it is of.
 - **A commit shown to be in time.** A firmware that must know whether a commit took effect
   at the next dump needs an instant before which the dump had not landed, in its own
   clock: a read of `DUMP_PENDING` that began with the channel's bit clear, or the rise of
@@ -1258,9 +1290,9 @@ these are requirements, not properties of the core:
   the code period less thirteen samples, four timer ticks and 2,000 parts per million after
   that instant, with the two clocks' ratio measured from the event stamps
   ([Event stamp](#event-stamp)). Without the capture the same rule holds from the reads
-  alone and shows a commit only when a read came less than a period before it: with a
-  read every millisecond and a period of 150,000 samples, 3.9 ms, every commit was shown
-  that way before the line was wired.
+  alone and shows a commit only when a read came less than a period before it: in a board
+  run with a read every millisecond and a period of 150,000 samples, 3.9 ms, the reads
+  alone showed every commit.
 - **A pilot's secondary code.** The loop finds the code's origin and polarity in its
   prompts as `pyrx.tracking.track` does, and gives them with the result of the sync. From
   `T_SEC_SYNC` (1.5 s) into the channel, at each end of a code period, the in-phase prompts
@@ -1344,7 +1376,7 @@ channel has given up to a dump, and are what
 | `fpgamodel.obs` | the receiver clock, the pseudorange in integers to its last step, the carrier's whole turns, when a channel gives an observation and a phase, the two flag bits and their causes, the epochs | `test_obs_latch.py` (the arithmetic between a latch and an observation), `test_obs_rules.py` (results, decode steps and strobes made by hand) |
 | `fpgamodel.fix` | a standalone fix of an epoch in plain binary64 arithmetic, its contract with another language in the module's text | `test_fix.py`: `pyrx`'s solver on the recorded sessions, 36 skies made by hand (`fix_cases.py`), the fixes that cannot be had |
 | `fpgamodel.obslog` | the log: framed records that share a console with text, and a reader that goes around damage | `test_obslog.py` |
-| `fpgamodel.session` | a session: the tracks of one recording under one receiver clock and a measurement strobe, its file, and the two drivers of the rules | `test_sessionfile.py`, and the three below |
+| `fpgamodel.session` | a session: the tracks of one set under one receiver clock and a measurement strobe, its file, and the two drivers of the rules | `test_sessionfile.py`, and the three below |
 
 The rules are measured against `pyrx` in two steps, on the two sets of
 [Against pyrx on the recordings](#against-pyrx-on-the-recordings), each at observations
@@ -1353,19 +1385,22 @@ every second and every 100 ms:
 - **Rules against rules** (`test_rules_against_pyrx.py`). The rules are driven by `pyrx`'s
   own reference tracks (`session.from_tracks`) and laid beside the observations `pyrx`'s
   builder makes of the same tracks, cell by cell. Where both give a value it is the same
-  one: phase, Doppler and C/N0 bit for bit, the pseudorange within the rounding of
-  `pyrx`'s time of the week in seconds. Where they differ in what they give, the cell
+  one: phase, Doppler and C/N0 bit for bit, the pseudorange within three roundings of
+  `pyrx`'s time of the week in seconds (2.1 at most on these sessions; a rounding is at
+  most 3.5 cm of range). Where they differ in what they give, the cell
   falls in a named class, each the consequence of a rule that cannot look ahead (the
   rules page's [last section](../docs/receiver-rules.md#where-the-two-forms-differ)),
   the count of every class is pinned, and the class for anything else is empty.
 - **Loops against loops** (`test_loops_under_rules.py`). The recorded sessions, the
   model's loops on the model's channels, against the same rules on `pyrx`'s tracks at the
-  same strobes. Parked, from 5 s into a track, every track is inside a budget: the
+  same strobes. Parked, from 5 s into a track, every track whose slot has its time is
+  inside a budget (18 of the set's 19: the GPS L5 pilot of PRN 8 has no L1 C/A channel
+  beside it and is given no time): the
   pseudoranges within 1 m (L1 C/A) and 0.5 m (the pilots), the phase difference constant
   within 0.05 cycle and within 0.01 cycle of a whole number of cycles, the Dopplers
   within 5 cm/s RMS and the C/N0 within 3 dB, with each track's own limit pinned at one
-  and a half times what it measures. On the drive the two sets of loops do not see the
-  same fades, and what each side gives is pinned track by track.
+  and a half times what it measures where that is inside the budget. On the drive the two
+  sets of loops do not see the same fades, and what each side gives is pinned track by track.
 
 **The sessions of record** (`record_sessions.py`, `test_sessions_of_record.py`) are what a
 receiver in another language is compared with. A session is a set's [streams of
@@ -1384,9 +1419,12 @@ track's end is told only when a set holds the slot at or after its last dump. Se
 logs are kept beside the streams, under `loops/record/sessions/` and `loops/record/logs/`
 of the captures directory, with their digests in `sessions_of_record.sha256` and
 `logs_of_record.sha256` beside the tests. A receiver that is given a session's streams and
-latch sets must write the log of record byte for byte, as the firmware's core does on a
-host; the logs' doubles are those of the C library they were made on, so on another
-library the Doppler, the C/N0 and a fix are held within limits and everything else by its
+latch sets (and, for the session that starts with data sets, those sets) must write the
+log of record byte for byte, as the firmware's core does on a host. The log's format is
+in `fpgamodel.obslog` and in [The log](../firmware/README.md#the-log); its header holds
+the identity word of this core's image (`regmap.VERSION_ALL`), the session's sample rate,
+its grid and its count of tracks. The logs' doubles are those of the C library they were
+made on, so on another library the Doppler, the C/N0 and a fix are held within limits and everything else by its
 bits.
 
 The model's fix makes `pyrx.pvt.solve_epoch`'s decision with the same satellites at every
