@@ -82,7 +82,9 @@ FORMS = {
     "C": (W,) * 5,  # slot, CH_START_SAMPLE low and high, code length, input
     "S": (W,) * 6,  # second, slot, count, CRC, dumps lost, marks
     "K": (W,) * 3,  # slot, count, CRC
-    "T": (W, "lat", W, W, W, W, "pass", W, "link", W, "busy", W, "standin", W, "over", W, "tpms", W),
+    # ... and the measurement sets read in the second past the eight it prints
+    "T": (W, "lat", W, W, W, W, "pass", W, "link", W, "busy", W, "standin", W, "over", W, "tpms", W)
+    + ("unprinted", W),
     "L": (W,) * 10,  # second, LINK_STATUS, LINK_STATUS2, failed reads, repeats, torn, seen, ...
     "M": (W,) * 9,  # second, MEAS_SEQ, slot, the four latch words, MEAS_SAMPLE low and high
     "Q": (W,) * 4,  # second, requests done, failed, ended by a moved counter
@@ -152,6 +154,7 @@ class Verdict:
     no_verdict: bool
     reasons: list[str]
     others: list[str] = dataclasses.field(default_factory=list)  # the capture's other runs
+    figures: list[str] = dataclasses.field(default_factory=list)  # of the run, no part of the verdict
 
     @property
     def status(self) -> int:
@@ -261,8 +264,10 @@ def fields(line: str) -> tuple[str, list[int]]:
     """A line's first field and its words; NoVerdict for a line the program does not print."""
     f = line.split()
     form = FORMS.get(f[0])
-    if f[0] == "SERVICE" and len(f) == len(form) - 1:
-        form = form[:-2]  # a program from before the line named the excerpt's length
+    if f[0] in ("SERVICE", "T") and len(f) == len(form) - 1:
+        # a program from before the line named the excerpt's length, or counted the sets
+        # it did not print
+        form = form[:-2]
     if form is None or len(f) != 1 + len(form):
         raise NoVerdict(f"a line that is not the program's, or a torn one: {line}")
     values = []
@@ -344,13 +349,13 @@ def judge(capture: bytes, period: int, slots: list[schedule.Slot], row: Row,
         if dropped:
             raise NoVerdict(f"{len(dropped)} damaged records in the run, the first at byte "
                             f"{run.start + dropped[0][0]} of the log: lines may be missing")  # fmt: skip
-        mismatches, reasons = _judge(text_lines(text), period, slots, row, cache, jobs)
+        mismatches, reasons, figures = _judge(text_lines(text), period, slots, row, cache, jobs)
     except NoVerdict as e:
         return Verdict(False, False, True, [str(e)])
-    return Verdict(not mismatches and not reasons, bool(mismatches), False, mismatches + reasons, run.others)
+    return Verdict(not mismatches and not reasons, bool(mismatches), False, mismatches + reasons, run.others, figures)
 
 
-def _judge(lines, period, slots, row, cache, jobs) -> tuple[list[str], list[str]]:
+def _judge(lines, period, slots, row, cache, jobs) -> tuple[list[str], list[str], list[str]]:
     options, our_rate = named_baud(lines[0])
     if options != (row.options if isinstance(row.options, str) else options_line(row.options)) or not our_rate:
         raise NoVerdict(f"the OPTIONS line is not the row's: {lines[0]}")
@@ -474,15 +479,23 @@ def _judge(lines, period, slots, row, cache, jobs) -> tuple[list[str], list[str]
         first = next((sec for sec in secs if table[sec][i]), None)
         if first is not None:
             reasons.append(f"second {first}: " + what.format(table[first][i]))
+    figures = []
     if set_read:
         read = {v[0] for v in m_lines}
         first = next((sec for sec in secs if sec not in read), None)
         if first is not None:
             reasons.append(f"second {first}: no measurement set was read")
+        # The sets compared are the ones printed, eight a second at most: how many more
+        # the program read, by its own count (a program from before it counted says none).
+        counted = [t[sec][10] for sec in secs if len(t[sec]) > 10]
+        if counted and len(counted) != seconds:
+            raise NoVerdict("the T lines of the run are of two forms")
+        figures.append(f"measurement sets: {len(m_sets)} printed and compared, " + (
+            f"{sum(counted)} read and not printed" if counted else "those read and not printed are not counted"))  # fmt: skip
     if loops:
         points = [[(s[sec, k][0], s[sec, k][2]) for sec in secs] for k in range(n_slots)]
         reasons += _loops(x, w_lines, secs, points, excerpt)
-    return mismatches, reasons
+    return mismatches, reasons, figures
 
 
 def fewest_compared(points, excerpt: int) -> int:
@@ -560,7 +573,7 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as e:  # noqa: BLE001  a checker that fell over has judged nothing
         traceback.print_exc()
         verdict = Verdict(False, False, True, [f"the checker could not judge: {type(e).__name__}: {e}"])
-    print("\n".join([*verdict.others, *verdict.reasons, verdict.line()]))
+    print("\n".join([*verdict.others, *verdict.figures, *verdict.reasons, verdict.line()]))
     return verdict.status
 
 

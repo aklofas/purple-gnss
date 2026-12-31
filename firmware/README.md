@@ -279,9 +279,13 @@ What runs where:
   the observations' part of a dump. A dump the link lost is given as lost, and a commit
   that was not shown in time is told.
 - **At a strobe**: the measurement period is a hundred code periods, so the core's own
-  strobes come at the session's rate, and each real set is read and checked as without
-  the chain. The program asks for the set every 5 ms, so that a set is in hand within
-  the dumps the chain keeps a slot's state for. A set of the excerpt goes into the chain
+  strobes come at the session's rate, and the real sets are read as without the chain.
+  The program asks for the set every 5 ms, from one asking to the next (under the kernel
+  the traffic's task sleeps to the tick after the due time), so that a set is in hand
+  within the dumps the chain keeps a slot's state for. A second prints the first eight
+  sets it read, and those are the ones the checker compares with the model; the others
+  are counted in the second's `T` line (`unprinted`), and the checker prints both counts.
+  At ten strobes a second about two sets in ten are read and not compared. A set of the excerpt goes into the chain
   at a strobe that finds every slot at the dump that was under way at that set (a slot
   that is there takes no more dumps of its track until then), so no record depends on
   the periods of the board's slots.
@@ -565,7 +569,7 @@ the verdict, and exits 0, 1 or 2:
 
 | Verdict             | Exit | Meaning                                                                                     |
 | ------------------- | ---- | ------------------------------------------------------------------------------------------- |
-| `HOLDS`             | 0    | every slot's dumps are the model's in every second and nothing went wrong: every commit shown in time, no dump lost, no second without a dump of a slot, the link's counters and the failed reads at zero, no failed request, and with `SET_READ=1` a measurement set in every second, each latch the model's |
+| `HOLDS`             | 0    | every slot's dumps are the model's in every second and nothing went wrong: every commit shown in time, no dump lost, no second without a dump of a slot, the link's counters and the failed reads at zero, no failed request, and with `SET_READ=1` a measurement set in every second, each latch the model's in the sets the program printed (eight a second at most; the checker's line before the verdict counts them and those read and not printed) |
 | `DOES NOT HOLD`     | 1    | something of that went wrong, and the reasons follow; a slot that was marked is compared through its mark and left out from there on |
 | `UNMARKED MISMATCH` | 2    | a slot's dumps or latches differ from the model's with no mark before: the service returned wrong data without knowing |
 | `NO VERDICT`        | 2    | the record is not one whole run of the row asked for, a record of the log in the run arrived damaged, the checker could not judge (the error is named), or the row could not be built, flashed or recorded |
@@ -705,10 +709,15 @@ runs from a dump's evidence to the end of the frame that commits its step pair: 
 captured rise of `DUMP_IRQ` under the kernel, where the link task wakes on it, and from a
 read of `DUMP_PENDING` in the bare loop, which reads without a pause and takes no capture.
 The program prints the median and the 99th percentile of each second's latencies, from a
-histogram with bins of 3.9 us (the bin's upper edge), and the second's longest; the table
+histogram with bins of 3.9 us (the bin's upper edge; a bin counts to 65,535 and stays
+there), and the second's longest; the table
 gives the median of the seconds' medians, the largest of their 99th percentiles and the
 longest of the run. The link's share is the part of a second the link's owner was at work,
-the run's mean.
+the run's mean. A second's lines hold what was gathered since the lines before them: when
+the report comes late they hold more than a second, a report less than two seconds late
+is followed by the next at once, and one later than that takes the number of the second
+it ends in, so that the numbers between are missing from the console and the run gets no
+verdict.
 
 After these rows the pass, the guard on the clock ratio and the rule's margin changed (see
 the clock ratio below). Four rows on the code as it stands, under the kernel on four
