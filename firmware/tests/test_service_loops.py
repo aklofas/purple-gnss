@@ -4,6 +4,7 @@ read. Each slot runs a loop of the core on an excerpt of a stream of record, dum
 and compares the loop's step words with the excerpt's; the step words the program commits
 stay its schedule's."""
 
+import ctypes
 import random
 import re
 import sys
@@ -15,9 +16,10 @@ sys.path.insert(0, str(FIRMWARE / "tools"))
 
 import check_service
 import schedule
+from fpgamodel import regmap as R
 from fpgamodel.loop import EV_GAP, EV_LATE
-from linklib import OK, TIMEOUT
-from servicelib import SECOND, SECONDS, Program
+from linklib import OK, TIMEOUT, Session
+from servicelib import REQ_WRITE, SECOND, SECONDS, Program, Request
 
 EXCERPT = 40  # dumps of an excerpt here: each ends inside a test
 STEP = 3
@@ -302,6 +304,33 @@ def test_the_default_build_prints_no_loops_line(program):
     for sec in range(1, SECONDS + 1):
         last = sec == SECONDS
         assert [line.split()[0] for line in p.second()][-3 - last :] == ["L", "Q", "X", *(["END"] * last)]
+
+
+def test_a_setup_s_failure_is_printed_after_the_second_that_is_being_printed(program):
+    # Under a kernel the seconds are printed by another task than the one that prints a
+    # setup's failure, and text has one writer at a time: the failure's line waits for the
+    # second that is being printed. With the sets the run's seconds begin before the setup's
+    # last request, the sets' period, has its answer: here it never gets one.
+    p = program("sets", loops=0, set_read=1)
+    lib, cfg = p.lib, p.cfg
+    session = Session(number=2, n_channels=10, n_sums=8, n_inputs=2, code_len_max=10230, build_id=0x1234)
+    assert lib.service_setup(ctypes.byref(session), None, None, 0) == 0
+    while request := cfg.next_request(cfg.request_ctx):
+        r = ctypes.cast(request, ctypes.POINTER(Request)).contents
+        if r.kind == REQ_WRITE and r.addr == R.MEAS_PERIOD:
+            break
+        cfg.request_done(cfg.request_ctx, request, OK)
+    assert p.console()[0].startswith("SERVICE period ") and not lib.service_reporting()
+    lib.service_host_advance(SECOND)
+    assert lib.service_second() == 1 and lib.service_reporting() == 1
+    lib.service_host_advance(5 * SECOND)
+    assert lib.service_second() == 0 and p.console() == [] and not lib.service_done()
+    lib.service_print()
+    printed = p.console()
+    assert printed and not lib.service_reporting() and not any("FAILED" in line for line in printed)
+    assert lib.service_second() == 0 and lib.service_done()
+    (line,) = p.console()
+    assert line.startswith("SETUP_FAILED 0x00000003 ")  # where the setup was: the sets' period
 
 
 EDGE = 100_000  # ticks of the host's clock between two edges of the event input

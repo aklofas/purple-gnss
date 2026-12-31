@@ -73,7 +73,10 @@ $(call counts,BAUD,the console's rate in baud)
 # observation chain beside them on a session of record, kept in flash too, with OBS_HZ
 # observations a second (1, 2, 5 or 10): it needs LOOPS=1 and SET_READ=1, the strobe then
 # comes every hundred code periods as the session's does, and the loops' excerpts are
-# shorter by default so that both fit.
+# shorter by default so that both fit. On the board the chain runs under the kernel:
+# OBS=1 with KERNEL=0 is the form the host simulation runs, it builds here, and on the
+# board it prints REFUSED KERNEL and serves nothing (the bare loop would wait for the
+# console's port between two dumps).
 KERNEL ?= 0
 ifeq ($(filter 0 1,$(KERNEL)),)
 $(error KERNEL is 0 or 1, not '$(KERNEL)')
@@ -191,8 +194,8 @@ $(call objects,$(1)): $(1) $(BUILD)/options $(BUILD)/flags Makefile | paths
 	@mkdir -p $$(@D)
 	$$(CC) $$(CFLAGS) $(2) -c $$< -o $$@
 endef
-BOARD_SOURCES = $(TARGET)/board.c $(TARGET)/ospi.c $(TARGET)/timebase.c $(TARGET)/report.c \
-                $(wildcard link/*.c)
+BOARD_SOURCES = $(TARGET)/board.c $(TARGET)/console.c $(TARGET)/ospi.c $(TARGET)/timebase.c \
+                $(TARGET)/report.c $(wildcard link/*.c)
 SERVICE_SHELL_0 = $(TARGET)/service_bare.c
 SERVICE_SHELL_1 = $(TARGET)/service_rtos.c $(KERNEL_SOURCES)
 # With the loops: the glue, and the core's objects, which are built further down with flags

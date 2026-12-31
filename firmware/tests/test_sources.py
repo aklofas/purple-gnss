@@ -191,6 +191,21 @@ def test_the_dma_mover_sleeps_through_the_program_s_wait():
     assert "board_link_wait" not in code(TARGET / "service_bare.c")
 
 
+def test_the_kernel_s_shell_starts_no_run_while_a_second_is_being_printed():
+    # Text has one writer at a time. Under the kernel two tasks print: the link's the
+    # lines before a run's first second, the report's the seconds. The turn is the
+    # program's word that a second is being printed, not a pause that the console may
+    # outlast.
+    shell = code(TARGET / "service_rtos.c")
+    link = body(shell, "link_fn")
+    turn = link.index("while (service_reporting()) {\n            vTaskDelay(1);\n        }")
+    assert turn < link.index("board_options(") < link.index("link_open(") < link.index("service_setup(")
+    assert "service_print" not in link and shell.count("service_print()") == 1
+    assert "service_print();" in body(shell, "report_fn")
+    # and only the report task sends from the queue while tasks run
+    assert shell.count("console_drain()") == 1 and "console_drain()" in body(shell, "report_fn")
+
+
 def test_a_dma_read_is_in_read_mode_before_its_channel_is_enabled():
     # The channel's request is the FIFO's threshold flag, and in write mode an empty FIFO
     # raises it: a channel enabled before the switch to read mode takes a read's first

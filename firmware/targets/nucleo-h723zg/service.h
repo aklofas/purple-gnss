@@ -85,6 +85,12 @@ void service_shares(link_ticks link, link_ticks busy);
 /* Print the lines of the second set aside, and END after the run's last. */
 void service_print(void);
 
+/* 1 from a service_second that returned 1 until service_print has printed that second.
+   The text's turn: a shell that prints the seconds in another context than the link's
+   owner starts no run and lets the owner print nothing while this is 1, and the program
+   prints for the owner (the lines of a setup and of its failure) only while it is 0. */
+int service_reporting(void);
+
 /* 1 once the END line is out. */
 int service_done(void);
 

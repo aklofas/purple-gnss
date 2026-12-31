@@ -3,6 +3,12 @@
  * DUMP_PENDING is read as often as the link allows. The console's text is set aside and
  * sent between passes, as much as the port takes at once.
  *
+ * With the observation chain a second's lines and records are more than the port carries
+ * at the default rate, and text that finds no room waits for the port: here that wait
+ * would be inside the loop that serves the dumps. On a board whose console waits, the
+ * chain runs under the kernel, and this shell refuses it; the host simulation, whose
+ * console takes everything at once, runs it.
+ *
  * Built with SERVICE_IRQ=1 the loop sleeps on the dump line instead, as a kernel's link
  * task does, and the line's captured rises are the pass's evidence: the form the host
  * simulation runs beside the polled one.
@@ -32,6 +38,12 @@ int main(void)
 #ifndef SERVICE_RATIO_Q32
     edge_ticks = board_event_edges();
 #endif
+    while (SERVICE_OBS && console_waits()) {
+        board_options(SERVICE_PROGRAM, OPTIONS);
+        console_puts("REFUSED KERNEL 0x00000000\n");
+        led_toggle();
+        board_delay_ms(1000);
+    }
 
     for (;;) {
         struct link_session session;
