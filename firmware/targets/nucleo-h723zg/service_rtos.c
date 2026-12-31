@@ -98,7 +98,9 @@ void vApplicationStackOverflowHook(TaskHandle_t task, char *name)
 }
 
 /* Called by the kernel where a task is switched out. An interrupt's time goes to the task
-   it interrupted. */
+   it interrupted: with the DMA mover the link task sleeps over a frame, and the interrupts
+   that end the frame fall on the task that runs meanwhile, most often the idle task. That
+   time is in neither share. */
 void kernel_switched_out(void *task)
 {
     const link_ticks t = board_now();
@@ -116,6 +118,16 @@ void kernel_switched_out(void *task)
         busy_ran_ += ran;
     }
 #endif
+}
+
+/* From the link task, where the run's seconds begin: what ran before, the session's open
+   and the setup, is no part of the first second. */
+static void shares_begin(void)
+{
+    taskENTER_CRITICAL();
+    since_ = board_now();
+    link_ran_ = busy_ran_ = 0;
+    taskEXIT_CRITICAL();
 }
 
 /* The second's shares, from the link task. */
@@ -178,7 +190,7 @@ static void link_fn(void *arg)
     board_link_wait(moved_wait, moved_from_isr);
     for (;;) {
         struct link_session session;
-        int status;
+        int status, timed;
 
         /* This task prints the lines before a run's first second, the report task the
            seconds': a run begins only once the last one's seconds are printed, however
@@ -195,6 +207,7 @@ static void link_fn(void *arg)
         } else if (chain_rests()
                    && service_setup(&session, board_irq_level, board_irq_capture, edge_ticks_) == 0) {
             (void)xTaskNotifyGiveIndexed(report_task_, WORK);
+            timed = 0;
             while (!service_done() && status != LINK_SESSION_OVER) {
                 /* A line that is high over a pass that found nothing to do is stuck, or
                    a slot's that is not served: the tasks below get their tick all the
@@ -216,6 +229,10 @@ static void link_fn(void *arg)
                     (void)xTaskNotifyGiveIndexed(obs_task_, WORK);
                 }
 #endif
+                if (!timed && service_running()) {
+                    timed = 1;
+                    shares_begin();
+                }
                 if (service_second()) {
                     shares();
                     (void)xTaskNotifyGiveIndexed(report_task_, WORK);

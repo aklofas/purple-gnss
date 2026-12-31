@@ -676,6 +676,7 @@ static int request_frame(void)
         status = LINK_BAD_ARG;
         break;
     }
+    counts_.frames += status != LINK_BAD_ARG;   /* a request refused sends none */
     took = link_transport_->now() - start;
     if (!request_seen_ || took > longest_request_) {
         longest_request_ = took;

@@ -87,6 +87,10 @@ void service_traffic_from(struct link_request *(*take)(void), void (*done)(void)
    SETUP_FAILED line and no END. */
 int service_second(void);
 
+/* 1 from where the run's seconds are counted: the last slot is programmed. A shell that
+   measures the shares begins them there. */
+int service_running(void);
+
 /* After a service_second that returned 1, from a shell that measures them: the ticks of
    that second the link's owner ran, and the ticks the processor did not idle (every task
    of the program: the link's, the traffic's, the chain's, the report's). Without the

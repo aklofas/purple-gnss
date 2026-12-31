@@ -442,6 +442,70 @@ def test_the_sets_read_past_the_eight_a_second_prints_are_counted(program):
     assert _t(p.console())["unprinted"] == 2
 
 
+def _pass(p, take: int = 0, frames: int = 0, ticks: int = 0, dump: int = 0) -> int:
+    """One pass of the program that does as told: 1 when the program calls it idle."""
+    p.lib.service_host_pass(take, frames, ticks, dump)
+    assert p.lib.service_pass() == OK
+    return p.lib.service_idle()
+
+
+def test_a_pass_is_at_work_when_it_takes_a_dump_or_sends_a_request_s_frame(program):
+    # the bare loop's share is the time of those passes, and a shell waits after the others
+    p, _ = _sets(program)
+    p.lib.service_host_taken.restype = ctypes.c_void_p
+    # a request taken whose first frame the pass holds back: nothing went out
+    assert _pass(p, take=1, ticks=5 * MS) == 1
+    request = p.lib.service_host_taken()
+    assert Request.from_address(request).kind == REQ_SET
+    # its frames go out in the passes after it, which take no request
+    assert _pass(p, frames=1, ticks=7 * MS) == 0
+    assert _pass(p, frames=2, ticks=1 * MS) == 0
+    assert _pass(p, ticks=20 * MS) == 1
+    assert _pass(p, dump=1, ticks=2 * MS) == 0
+    assert _pass(p, ticks=30 * MS) == 1
+    p.cfg.request_done(p.cfg.request_ctx, request, OK)
+    assert _t(p.second())["link"] == 7 + 1 + 2  # thousandths of the second
+
+
+def test_the_first_second_s_share_is_without_the_setup_s_work(program):
+    p = program("default", loops=0)
+    lib = p.lib
+    lib.service_host_taken.restype = ctypes.c_void_p
+    lib.service_host_clock(0)
+    assert _setup(p) == 0
+    assert _pass(p, take=1, frames=1, ticks=50 * MS) == 0  # a frame that programs a slot
+    p.cfg.request_done(p.cfg.request_ctx, lib.service_host_taken(), OK)
+    p.stamps()
+    assert _pass(p, dump=1, ticks=4 * MS) == 0
+    lib.service_host_advance(SECOND - 4 * MS)
+    assert lib.service_second() == 1
+    lib.service_print()
+    assert _t(p.console())["link"] == 4
+
+
+@pytest.mark.parametrize(
+    "latencies, figures",
+    [
+        # a bin is 3 ticks here and the last one begins at 765: what is longer is in it,
+        # and the longest of the second is all that is known of it
+        ([900], (900, 900, 900, 900)),
+        ([800, 900, 1000], (800, 1000, 1000, 1000)),
+        ([766], (766, 766, 766, 766)),
+        ([10] * 99 + [2000], (10, 12, 12, 2000)),
+        ([10] * 98 + [2000] * 2, (10, 12, 2000, 2000)),
+        ([10, 20, 30], (10, 21, 30, 30)),
+        ([763, 2000], (763, 765, 2000, 2000)),  # the bin before the last has its edge
+    ],
+)
+def test_a_latency_past_the_last_bin_keeps_the_second_s_figures_in_order(program, latencies, figures):
+    p = program("default", loops=0)
+    _run(p, range(1, 30))
+    for count, latency in enumerate(latencies):
+        p.verdict(0, count + 1, True, latency)
+    t = _t(p.second())
+    assert (t["lat_min"], t["lat_half"], t["lat_99"], t["lat_max"]) == figures
+
+
 def test_a_latency_bin_that_is_full_stays_full(program):
     # 16 bits a bin: one more verdict must not empty it, or the second's median comes out
     # as its longest latency

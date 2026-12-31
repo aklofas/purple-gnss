@@ -260,6 +260,31 @@ def test_a_request_larger_than_the_bound_is_cut_into_frames():
     assert run(core, svc) == ["P", "R4000x16", "P", "R4010x16", "P", "R4020x8", "P"]
 
 
+def test_the_frames_of_requests_are_counted():
+    core, svc = serving()
+    assert svc.counts["frames"] == 0
+    svc.read(0x4000, 150, incr=True)
+    svc.write(0x4000, list(range(70)))
+    assert len([t for t in run(core, svc) if t[0] in "RW"]) == 5 and svc.counts["frames"] == 5
+    assert run(core, svc) == ["P"] and svc.counts["frames"] == 5
+    # a request refused whole sends none
+    core, svc = serving()
+    r = svc.read(0xFFC0, 65, incr=True)
+    run(core, svc)
+    assert svc.finished == [(r, BAD_ARG)] and svc.counts["frames"] == 0
+    # nor does a pass that takes a request and holds its first frame back: the line is
+    # high for a slot that is not served
+    core, svc = serving(irq=True)
+    core.land(6)
+    svc.read(R.BUILD_ID, 100)
+    assert run(core, svc) == ["P"] and svc.counts["frames"] == 0
+    run(core, svc)
+    assert svc.counts["frames"] == 2
+    # a service begun anew counts from nothing
+    core, svc = serving()
+    assert svc.counts["frames"] == 0
+
+
 def test_a_write_request_is_done_when_a_check_has_covered_it():
     core, svc = serving()
     r = svc.write(0x4000, list(range(150)), incr=True)
@@ -442,7 +467,7 @@ def test_a_new_session_begins_with_nothing_kept():
     svc.run()
     core.count, core.pending = {}, set()  # the FPGA was loaded again
     svc = Service(link, 1 << 2, check_period=CHECK)
-    assert svc.counts == {"overloads": 0, "repeats": 0, "torn": 0, "seen": 0}
+    assert svc.counts == {"overloads": 0, "repeats": 0, "torn": 0, "seen": 0, "frames": 0}
     core.land(2)
     assert run(core, svc) == ["P", *service(2), "P"]
     core.clock += CHECK

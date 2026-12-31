@@ -75,7 +75,7 @@ class ServiceCfg(Structure):
 
 
 class Counts(Structure):
-    _fields_ = [(name, c_uint32) for name in ("overloads", "repeats", "torn", "seen")]
+    _fields_ = [(name, c_uint32) for name in ("overloads", "repeats", "torn", "seen", "frames")]
 
 
 BURST = {R.ch(k, R.DUMP_BURST): k for k in range(R.N_SLOTS)}

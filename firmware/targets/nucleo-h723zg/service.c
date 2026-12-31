@@ -493,7 +493,6 @@ static struct link_request *next_request(void *ctx)
     if (!r && phase_ == RUN) {
         r = traffic_take_ ? traffic_take_() : service_traffic_next();
     }
-    work_ += r != 0;
     return r;
 }
 
@@ -598,6 +597,7 @@ static void request_done(void *ctx, struct link_request *r, int status)
         }
         phase_ = SERVICE_SET_READ ? WRITE_MEAS_PERIOD : RUN;
         running_ = 1;
+        now_.work = 0;      /* the setup's passes are no part of the first second's share */
         second_due_ = board_now() + second_ticks_;
         stamp_due_ = second_due_;
         break;
@@ -791,7 +791,7 @@ static void ratio_age(link_ticks now)
 int service_pass(void)
 {
     const link_ticks start = board_now();
-    const uint32_t work = work_;
+    const uint32_t work = work_, frames = link_service_counts()->frames;
     int status;
     link_ticks took;
 
@@ -801,7 +801,7 @@ int service_pass(void)
     if (took > now_.pass_max) {
         now_.pass_max = took;
     }
-    idle_ = work_ == work;
+    idle_ = work_ == work && link_service_counts()->frames == frames;
     if (!idle_) {
         now_.work += took;      /* a pass that took a dump or sent a request's frame */
     }
@@ -811,6 +811,11 @@ int service_pass(void)
 int service_idle(void)
 {
     return idle_;
+}
+
+int service_running(void)
+{
+    return running_;
 }
 
 int service_second(void)
@@ -909,19 +914,20 @@ int service_second(void)
 }
 
 /* The upper edge of the histogram bin that holds the num/den quantile of the second's
-   latencies, in ticks, and no more than the longest. */
+   latencies, in ticks, and no more than the longest. The last bin has no upper edge: for
+   a quantile in it the longest is given. */
 static uint32_t quantile(const struct figures *f, uint32_t num, uint32_t den)
 {
     const uint32_t want = (uint32_t)(((uint64_t)f->n_lat * num + den - 1u) / den);
     uint32_t seen = 0;
 
-    for (uint32_t bin = 0; bin < BINS; bin++) {
+    for (uint32_t bin = 0; bin + 1u < BINS; bin++) {
         seen += f->bins[bin];
         if (seen >= want && (bin + 1u) * bin_ticks_ < f->lat_max) {
             return (bin + 1u) * bin_ticks_;
         }
     }
-    return f->lat_max;      /* the last bin holds everything longer */
+    return f->lat_max;
 }
 
 void service_print(void)
