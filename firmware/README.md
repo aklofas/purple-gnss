@@ -354,8 +354,9 @@ the second and how late, as the sum, the least and the most. A set's lateness is
 in dumps: how many dumps past the one that was under way at the strobe a slot had been
 handed when the set was in hand, in the slot where that is most (below zero while
 every slot's dump of the strobe is still to come). The chain forms a set's epoch from
-each slot's state after that dump and keeps the state for sixteen dumps, so a set that
-is sixteen dumps late or more would give no epoch.
+each slot's state before that dump's result, with the result's Doppler and C/N0, and
+keeps the state before each of a slot's last sixteen results, so a set that is sixteen
+dumps late or more would give no epoch.
 
 `tools/check_obs.py CONSOLE --log build/session_<hz>.olog` holds the records of a console
 capture to the model's log, around again each time the excerpt starts over, by the rule
