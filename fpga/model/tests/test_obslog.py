@@ -294,6 +294,49 @@ def test_a_byte_of_a_frame_begins_no_other_frame():
     assert text == b"" and dropped == [(len(first), "damaged")]
 
 
+def changed(index: int, edit) -> list:
+    """The records of RECORDS read back, the payload of the one at `index` edited: every
+    frame whole and its CRC right."""
+    payloads = [bytearray(payload) for _, _, payload in split(obslog.pack(RECORDS))[0]]
+    edit(payloads[index])
+    kinds = [kind for kind, _ in RECORDS]
+    records, _, dropped = obslog.parse(b"".join(map(frame, kinds, map(bytes, payloads))))
+    assert dropped == [] and len(records) == len(RECORDS)
+    return records
+
+
+def test_content_that_is_none_the_format_writes_is_refused():
+    at = RECORDS.index((REC_EPOCH, EPOCH))
+
+    def cell(field, value):
+        def edit(payload):
+            np.frombuffer(payload, obslog.epoch_dtype(len(EPOCH.cells)))["obs"][0][0][field] = value
+
+        return edit
+
+    assert obslog.epochs(changed(at, lambda _: None)) == [NO_WEEK, EPOCH]
+    system = EPOCH.cells[0].system
+    for field, value, said in (
+        ("signal", len(obslog.SIGNAL_CODES), f"system b'{system}' and signal code 4"),
+        ("signal", 255, f"system b'{system}' and signal code 255"),
+        ("system", b"Q", "system b'Q' and signal code"),
+        ("system", b"g", "system b'g' and signal code"),
+        ("system", b"\x00", "system b'' and signal code"),
+        ("system", b"\xff", r"system b'\\xff' and signal code"),
+    ):
+        with pytest.raises(ValueError, match=f"epoch {EPOCH.seq}: a cell of {said}.* is none this format has"):
+            obslog.epochs(changed(at, cell(field, value)))
+
+    # a block with a bit of its first word turned: the word fails its parity
+    def block(payload):
+        np.frombuffer(payload, obslog.BLOCK)["words"][0][0] ^= 0x0001_0000
+
+    at = [kind for kind, _ in RECORDS].index(REC_BLOCK)
+    with pytest.raises(ValueError, match="block 0, of slot 4 and PRN 11: its words do not decode"):
+        obslog.blocks(changed(at, block))
+    assert len(obslog.blocks(changed(at, lambda _: None))) == 1
+
+
 def test_another_format_version_is_refused(tmp_path):
     other = LogHeader(HEADER.identity, HEADER.fs_num, HEADER.fs_den, 100, 19)
     payload = bytearray(obslog.encode(REC_HEADER, other))
