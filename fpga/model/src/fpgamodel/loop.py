@@ -40,7 +40,8 @@ same words and the same decisions dump for dump. It does when it keeps to this:
   3,603,745,997 and 3,603,746,008; and it loses a pilot's 1 Hz of Doppler and 0.125 chip/s
   of DLL offset in the chip rate, whose code word is 4,576,824,585 with them and
   4,576,824,525 without.
-- A correlator sum is a signed integer of at most 25 bits, so at most B = 2^24 in size.
+- A correlator sum is a signed integer of 25 bits, -B to B - 1 with B = 2^24; the loops
+  take +B as well, so a sum is at most B in size.
   What is formed from the sums, with its bound:
 
       I*I + Q*Q and I*I - Q*Q of a dump; the dot and the      2^49   exact, in binary64 and
@@ -91,7 +92,8 @@ the loop rides through: its epoch count moves on by that number, so that every s
 the secondary chip stay on the signal's time, and the step words stay. What was in progress
 and cannot be completed is dropped and starts again on its own grid: the pull-in's previous
 prompt (the next difference is skipped), the 10 ms window of the hold and of the DLL (the
-window the gap ends in is void: it is not judged and moves nothing at its close), a pilot's
+window the gap ends in is void: it is not judged and moves nothing at its close, so the
+rate offset and the hold's level stay until a whole window closes), a pilot's
 20 ms sum and its data symbol (the next begins at the next boundary of the sync's grid),
 and the ring the secondary code is searched in, which then needs its full length of prompts
 in a row again. A lock window closes at the first dump at or after its scheduled close, that
@@ -174,28 +176,43 @@ EV_SYNC_DROPPED, EV_GAP, EV_LATE, EV_SYMBOL = 16, 32, 64, 128
 class StepResult:
     """What one update of a loop gives.
 
-    `epoch` is the loop's count of the dump, 0 for a partial first dump it skipped.
-    `carr_step` (32 bits) and `code_step` (34 bits) are the words for the channel, made from
-    `doppler` (Hz) and `rate_offset` (chips per second). `ended` is ENDED_NO while the track
-    goes on; otherwise the reason: the lock was lost (ENDED_LOCK), too many dumps were lost
-    (ENDED_GAP), the code word's high part is no longer the one the channel was started
-    with (ENDED_CODE_HIGH; the channel takes only the low part while it runs, and a tracked
-    rate cannot cross a quarter of the sample rate), or a dump held a sum larger than a
-    channel's can be (ENDED_SUM: nothing is taken from that dump). An update of a loop that
-    has ended changes nothing and gives the last result again without its events.
+    `epoch` is the loop's count of the dump, the dumps lost before it counted. A partial
+    first dump the loop skipped adds none: its result has 0, or the count of the dumps lost
+    before it. `carr_step` (32 bits) and `code_step` (34 bits) are the words for the
+    channel, made from `doppler` (Hz) and `rate_offset` (chips per second).
+
+    `ended` is ENDED_NO while the track goes on; otherwise the reason: the lock was lost
+    (ENDED_LOCK), too many dumps were lost (ENDED_GAP), the code word's high part is no
+    longer the one the channel was started with (ENDED_CODE_HIGH), or a dump held a sum
+    larger than a channel's can be (ENDED_SUM: nothing is taken from that dump). The high
+    part ends a track because of how the words reach a running channel: a service writes
+    two with a dump, the carrier's and the code word's low part, and the high part is a
+    write of its own that is not sent then; a tracked rate cannot cross a quarter of the
+    sample rate. That result has the new word. An update looks first at whether the loop
+    has ended, then at the count of lost dumps, then at the sums, and only then at the
+    dump's order, which raises; of two reasons on one dump the first stands. A rate no
+    word says raises too, but on a dump that has ended the track for another reason,
+    whose result keeps the last words. An update of a loop that has ended changes nothing
+    and gives the last result again without its events.
 
     `events` are the EV_ bits of this dump alone. `sync_origin` and `sync_polarity` are the
-    secondary code's, set with EV_SYNC and kept; `gap` is the count of lost dumps, with
+    secondary code's, set with EV_SYNC and kept until EV_SYNC_DROPPED, whose result has
+    both 0 again; the origin is the index, from 0, of the epoch of the code's first chip:
+    the sync's `epoch` less the code's length. `gap` is the count of lost dumps, with
     EV_GAP; `symbol` the data symbol's sum, with EV_SYMBOL.
 
     `phase_error`, in cycles, is the error this dump's update took, and `phase_valid` says
-    that it took one: it does not during the pull-in, on a prompt without an in-phase part,
-    between the coherent sums of a pilot, or on a sum the loop coasted on. `fading` (the
-    integrator is held) and `coasting` (the last coherent sum was not taken) are levels.
+    that it took one: it does not during the pull-in, on a single prompt without an
+    in-phase part (a 20 ms sum without one is taken), between the coherent sums of a pilot,
+    or on a sum the loop coasted on. `fading` (the
+    integrator is held) and `coasting` (the last coherent sum was not taken) are levels; a
+    dropped sync clears `coasting`, on the result that has EV_COAST for its last sum.
 
     `cn0`, `phase_lock` and `lock_valid` are those of the last lock window closed: before
-    the first, the C/N0 the loop was started with and no lock value. A window without power
-    has no lock value either. `no_power` counts the consecutive windows without one.
+    the first, the C/N0 the loop was started with and no lock value. A window whose lock
+    sums had no power has no lock value either: no prompt had any or, after a pilot's sync,
+    no 20 ms sum did. `no_power` counts the consecutive windows without one. The C/N0 is of
+    the single prompts and moves in a window of the second kind.
     """
 
     epoch: int
@@ -278,6 +295,18 @@ def _lost(lost) -> int:
     if not isinstance(lost, Integral) or not 0 <= lost <= 0xFFFFFFFF:
         raise ValueError(f"the count of lost dumps is a whole number of 32 bits, not {lost!r}")
     return int(lost)
+
+
+def _words(loop) -> tuple[int, int]:
+    """The step words for the result of the update under way. Where no word says the rate,
+    `steps` raises, and so does this; but for a track that has ended on this very dump,
+    which keeps its last words as the core's does."""
+    try:
+        return loop.steps()
+    except ValueError:
+        if not loop.ended or loop.result is None:
+            raise
+        return loop.result.carr_step, loop.result.code_step
 
 
 def sum_power(i, q) -> float:
@@ -366,9 +395,11 @@ class Tracker:
     def _result(self, epoch: int, events: int, error: float, gap: int = 0) -> StepResult:
         """The result of the update under way: the words of the Doppler and the rate offset
         as they now stand. A code word off the channel's high part ends the track. The
-        notice of a late commit goes out with it, in `events`."""
+        notice of a late commit goes out with it, in `events`. A track that has ended on
+        this dump keeps its reason, and where no word says its rate its last words: the
+        lock lost on such a dump ends it for the lock, as it does where a word says it."""
         self._late = False
-        carr, code = self.steps()
+        carr, code = _words(self)
         if not self.ended and code >> 32 != self._code_hi:
             self.ended = ENDED_CODE_HIGH
         self.locked = not self.ended
@@ -519,7 +550,8 @@ class PilotTracker:
     first dump as in `Tracker`). Every dump is one code period, so the signal's code period
     must be 1 ms.
 
-    `epoch` is the count of dumps taken, pyrx's count of epochs before the next dump.
+    `epoch` is the count of dumps taken and of those lost before them, pyrx's count of
+    epochs before the next dump.
     """
 
     def __init__(
@@ -616,7 +648,7 @@ class PilotTracker:
     ) -> StepResult:
         """The result of the update under way, as `Tracker._result` forms it."""
         self._late = False
-        carr, code = self.steps()
+        carr, code = _words(self)
         if not self.ended and code >> 32 != self._code_hi:
             self.ended = ENDED_CODE_HIGH
         self.locked = not self.ended
@@ -825,8 +857,9 @@ def track_model(
 
     `strobes` are indexes into `codes` in ascending order: the channel's state before each
     of those samples, as a measurement strobe on it latches it, is appended to `latched`.
-    The run ends at the dump whose result says the track has ended, and `latched` then holds
-    fewer entries than `strobes`."""
+    The run ends at the dump whose result says the track has ended, or with the codes:
+    `latched` holds an entry for each strobe the run came to, which is fewer than
+    `strobes` when it ended before the others."""
     if not ch.enabled:
         raise ValueError("the channel is disabled: it would consume no samples")
     if block <= 0:

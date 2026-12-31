@@ -31,7 +31,7 @@ int core_host_replay(const struct loop_config *c, const int32_t *sums, const uin
 
 struct core_host_codes {
     double carrier, chip_rate, dll_slope, data_axis_re, data_axis_im;
-    uint32_t epoch_chips, prns, n_sec, n_data_sec, symbol_epochs;
+    uint32_t epoch_chips, prns, n_sec, n_data_sec, symbol_epochs, sec_codes;
 };
 
 void core_host_codes(int signal, struct core_host_codes *out)
@@ -48,17 +48,27 @@ void core_host_codes(int signal, struct core_host_codes *out)
     out->n_sec = c->n_sec;
     out->n_data_sec = c->n_data_sec;
     out->symbol_epochs = c->symbol_epochs;
+    out->sec_codes = c->sec_codes;
 }
 
-/* The chips of a code the core would use, copied to `chips`: their number, 0 for a signal
-   without the code, -1 for a PRN the signal does not have. */
+/* the bytes of each signal's table of its tracked component's codes */
+const uint32_t core_host_sec_bytes[LOOP_SIGNALS] = {
+    [LOOP_L5] = sizeof loop_sec_l5, [LOOP_E5A] = sizeof loop_sec_e5a,
+};
+
+/* The chips of a code the core would use, copied to `chips`: their number. Where the core
+   gives none: 0 for a signal without the code, -1 for a PRN the signal does not have. -2
+   for a code the core gives for such a PRN, of which nothing is copied: the refusal is the
+   core's to make, and is seen here to be made. */
 static int copy(const struct loop_codes *c, uint32_t prn, const int8_t *code, uint32_t n,
                 int8_t *chips)
 {
-    if (prn < 1 || prn > c->prns)
-        return -1;
+    const int has = prn >= 1 && prn <= c->prns;
+
     if (code == NULL)
-        return 0;
+        return has && n == 0 ? 0 : -1;
+    if (!has)
+        return -2;
     memcpy(chips, code, n);
     return (int)n;
 }

@@ -4,7 +4,9 @@
 #include "loop.h"
 #include "loop_codes.h"
 
-/* pyrx's tracking constants under its names, and the model's counts of dumps */
+/* pyrx's tracking constants under its names, and the model's counts of dumps. One name
+   is not pyrx's: L1_PULL_IN here is its MODEL_L1_PULL_IN, the schedule on single dumps
+   that the channel's loop runs; pyrx's own table of that name is its tracker's. */
 #define T 1e-3                       /* s, a dump: one code period */
 #define TWO_PI (2.0 * 3.141592653589793)
 #define B_PLL 5.0                    /* Hz, the Costas loop's noise bandwidth */
@@ -49,7 +51,7 @@ static double sum_power(int64_t i, int64_t q)
 
 /* The step words of the Doppler and the rate offset as they stand. False where no word
    says them, which the model refuses: a carrier at or past the sample rate, a chip rate
-   that is negative or reaches it. */
+   that is negative, reaches it or rounds to the whole turn. Nothing is then written. */
 static bool words(const struct loop *l, uint32_t *carr, uint64_t *code)
 {
     const struct loop_codes *c = &LOOP_CODES[l->signal];
@@ -95,8 +97,10 @@ static void copy_result(struct loop_result *to, const struct loop_result *from)
 }
 
 /* The result of the update under way: the words of the Doppler and the rate offset as
-   they now stand. A code word off the channel's high part ends the track, and so does a
-   rate no word says; the words then stay the last ones. Every field is set. */
+   they now stand. A code word off the channel's high part ends the track, and the result
+   has that word; a rate no word says ends it as well, and the result keeps the last
+   words. A track that has ended on this dump keeps its reason: the lock lost on the dump
+   whose rate no word says ends it for the lock. Every field is set. */
 static void give(struct loop *l, uint64_t epoch, uint16_t events, bool valid, double error,
                  uint32_t gap, double symbol, struct loop_result *r) /* error: 0.0 unless valid */
 {
@@ -170,7 +174,8 @@ static double costas_update(struct loop *l, double re, double im, double power, 
    its power and the power of its prompts. A sum whose coherence is below COAST_COHERENCE
    carries no signal the loop can use: the loop coasts on it, the discriminator reading
    zero and the integrated term still steering, and *valid stays false. The first sum
-   taken after a coasted one moves the Doppler by its proportional term alone. */
+   taken after a coasted one moves the Doppler by its proportional term and by the
+   integrated term as it stood: its error is not integrated. */
 static double coherent_update(struct loop *l, double re, double im, double total_power,
                               double power, double *error, bool *valid)
 {

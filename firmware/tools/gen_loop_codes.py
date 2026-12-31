@@ -48,7 +48,7 @@ struct loop_codes {
     uint16_t n_data_sec;    /* chips of the data component's */
     uint16_t symbol_epochs; /* epochs a data symbol */
     uint16_t sec_codes;     /* codes in `sec`: one for every PRN, or one per PRN */
-    const int8_t *sec;      /* sec_codes codes of n_sec chips */
+    const int8_t *sec;      /* sec_codes codes of n_sec chips, one after the other */
     const int8_t *data_sec; /* n_data_sec chips, the same for every PRN */
 };
 """
@@ -86,6 +86,18 @@ def rows(codes: list[list[int]]) -> str:
     return ",\n".join(blocks)
 
 
+def flat(codes: list[list[int]]) -> str:
+    """The initializer of one array that holds the codes one after the other, 25 chips a
+    line; where there are several, each under its PRN. One array, not a table of rows: a
+    pointer to a chip may then be stepped to any other."""
+    blocks = []
+    for prn, code in enumerate(codes, 1):
+        lines = [", ".join(f"{chip:2d}" for chip in code[i : i + 25]) for i in range(0, len(code), 25)]
+        label = f"    /* PRN {prn} */\n" if len(codes) > 1 else ""
+        blocks.append(label + "     " + ",\n     ".join(lines))
+    return ",\n".join(blocks)
+
+
 def tables(name: str, spec: SignalSpec) -> tuple[str, dict]:
     """The code tables of a pilot signal as C, and the names its entry refers to."""
     low = name.lower()
@@ -99,12 +111,12 @@ def tables(name: str, spec: SignalSpec) -> tuple[str, dict]:
         raise SystemExit(f"{name}: a secondary chip that is not +1 or -1")
     n_sec, n_data = len(codes[0]), len(data[0])
     text = (
-        f"\nstatic const int8_t loop_sec_{low}[{len(codes)}][{n_sec}] = {{\n{rows(codes)}\n}};\n"
+        f"\nstatic const int8_t loop_sec_{low}[{len(codes)} * {n_sec}] = {{\n{flat(codes)}\n}};\n"
         f"static const int8_t loop_data_sec_{low}[{n_data}] =\n{rows([data[0]])[3:]};\n"
     )
     return text, {
         "n_sec": n_sec, "n_data_sec": n_data, "sec_codes": len(codes),
-        "sec": f"&loop_sec_{low}[0][0]", "data_sec": f"loop_data_sec_{low}",
+        "sec": f"loop_sec_{low}", "data_sec": f"loop_data_sec_{low}",
     }  # fmt: skip
 
 

@@ -201,8 +201,26 @@ for k in range(1, 1600):
     r = loop.update([0, 0, (big if k > 1500 else 1000) * chip, big if k > 1500 else 0, 0, 0, 0, 0])
     assert (r.ended != 0) == (k > 1500) and r.epoch == min(k, 1500), k
 print("ran through", r.ended)
+# the smallest sum of 32 bits, whose size no such integer holds, in each place of a dump
+small = -2**31
+for tap in range(8):
+    loop = corelib.Loop(core, corelib.config("L5", 18, 24e6, 0.0, 100.0))
+    for k in range(1, 4):
+        loop.update([0, 0, 1000 * int(sec[k - 1]), 0, 0, 0, 0, 0])
+    sums = [0] * 8
+    sums[tap] = small
+    r = loop.update(sums)
+    assert (r.ended, r.epoch) == (4, 3), (tap, r.ended, r.epoch)
+# and with more lost dumps than a loop rides through before it: the lost dumps end the
+# track, and the sums are not looked at
+loop = corelib.Loop(core, corelib.config("L5", 18, 24e6, 0.0, 100.0))
+loop.update([0, 0, 1000, 0, 0, 0, 0, 0])
+r = loop.update([small] * 8, 101)
+print("the smallest", r.ended, r.epoch, r.gap)
 """)
-    assert run.returncode == 0 and run.stdout == "ran through 4\n", run.stderr[-2000:]
+    assert run.returncode == 0, run.stderr[-2000:]
+    # (a track the lost dumps end keeps its last dump's number)
+    assert run.stdout == "ran through 4\nthe smallest 2 1 101\n", run.stdout
     assert "runtime error" not in run.stderr and "AddressSanitizer" not in run.stderr
 
 

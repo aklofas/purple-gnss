@@ -8,8 +8,8 @@
    endian, as the processor has it. The doubles of a result are not written: they are not
    held to another C library's.
 
-   With `empty` set no update is called and each result is zero: the counts are then the
-   timer's own cost. */
+   With `empty` set no update is called and each update's result is zero (the start's is
+   written as it is): the counts are then the timer's own cost. */
 #include <stdint.h>
 #include <string.h>
 

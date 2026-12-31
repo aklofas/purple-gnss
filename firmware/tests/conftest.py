@@ -48,6 +48,15 @@ RECORD_DIGESTS = {
     for line in (REPO / "fpga" / "model" / "tests" / "streams_of_record.sha256").read_text().splitlines()
 }
 RECORD_STREAMS = list(RECORD_DIGESTS)
+VECTOR_NAMES = sorted(p.stem for p in VECTORS.glob("*.stream"))
+
+
+def the_streams_and_the_vectors_are_there() -> None:
+    """The loops' streams and vectors a build is compared over, counted: a comparison over
+    a list that has lost a file passes on what is left."""
+    assert len(RECORD_STREAMS) == 37 and len(VECTOR_NAMES) == 38
+    assert {name.split("-")[1] for name in RECORD_STREAMS} == {"L1CA", "L5", "E5A"}
+    assert {name.split("-")[0] for name in VECTOR_NAMES} == {"l1", "l5", "e5a"}
 
 
 def make(*args: str) -> subprocess.CompletedProcess:

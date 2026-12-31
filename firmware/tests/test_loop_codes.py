@@ -37,7 +37,11 @@ def test_a_signal_s_constants_are_pyrx_s(name, core):
     assert spec.epochs == 1 and CA_PERIOD == 1e-3  # a dump is one code period of 1 ms
     assert (got.carrier, got.chip_rate, got.dll_slope) == (spec.carrier, spec.chip_rate, spec.dll_slope)
     assert got.epoch_chips == spec.code_length
-    assert (got.data_axis_re, got.data_axis_im) == (spec.data_axis.real, spec.data_axis.imag)
+    # by their bits: an axis of -0.0 is not the one of 0.0
+    assert (got.data_axis_re.hex(), got.data_axis_im.hex()) == (
+        spec.data_axis.real.hex(),
+        spec.data_axis.imag.hex(),
+    )
     assert got.prns == len(spec.prns) and spec.prns == range(1, got.prns + 1)
     assert got.symbol_epochs == spec.symbol_epochs
     if spec.pilot:
@@ -61,13 +65,16 @@ def test_each_secondary_code_is_pyrx_s(name, core):
         assert core.secondary(name, prn) is None and core.secondary(name, prn, data=True) is None
 
 
-def test_the_e5a_pilots_differ_and_the_others_share():
+def test_the_e5a_pilots_differ_and_the_others_share(core):
     # the table holds one code per satellite only where the satellites' codes differ
     e5a, l5 = SIGNALS["E5A"], SIGNALS["L5"]
     assert len({e5a.secondary(prn).tobytes() for prn in e5a.prns}) == len(e5a.prns)
     assert len({l5.secondary(prn).tobytes() for prn in l5.prns}) == 1
-    text = HEADER.read_text()
-    assert text.count("loop_sec_e5a[36][100]") == 1 and text.count("loop_sec_l5[1][20]") == 1
+    assert [core.codes(name).sec_codes for name in NAMES] == [0, 1, 36]
+    # and each table is as many bytes as its codes' chips
+    assert [core.sec_bytes(name) for name in NAMES] == [0, 20, 36 * 100]
+    for name in NAMES:
+        assert core.sec_bytes(name) == core.codes(name).sec_codes * core.codes(name).n_sec
 
 
 def test_the_header_names_the_tables_source():

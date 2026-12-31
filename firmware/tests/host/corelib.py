@@ -66,7 +66,7 @@ class Codes(Structure):
         ("carrier", c_double), ("chip_rate", c_double), ("dll_slope", c_double),
         ("data_axis_re", c_double), ("data_axis_im", c_double),
         ("epoch_chips", c_uint32), ("prns", c_uint32), ("n_sec", c_uint32),
-        ("n_data_sec", c_uint32), ("symbol_epochs", c_uint32),
+        ("n_data_sec", c_uint32), ("symbol_epochs", c_uint32), ("sec_codes", c_uint32),
     ]  # fmt: skip
 
 
@@ -156,11 +156,19 @@ class Core:
 
     def secondary(self, signal: str, prn: int, data: bool = False) -> list[int] | None:
         """The secondary code of a signal's tracked component for a PRN, or of its data
-        component; None for a PRN the signal does not have."""
+        component; None where the core has none for the PRN, a PRN the signal does not have
+        or one whose code is missing. ValueError for a code the core gives for a PRN the
+        signal does not have."""
         chips = (c_int8 * 128)()
         function = self.lib.core_host_data_secondary if data else self.lib.core_host_secondary
         n = function(SIGNALS[signal], prn, chips)
+        if n == -2:
+            raise ValueError(f"the core has a code of {signal} for PRN {prn}")
         return None if n < 0 else list(chips[:n])
+
+    def sec_bytes(self, signal: str) -> int:
+        """The bytes of the table of a signal's tracked component's codes."""
+        return (c_uint32 * len(SIGNALS)).in_dll(self.lib, "core_host_sec_bytes")[SIGNALS[signal]]
 
 
 def as_records(results: np.ndarray, records: np.ndarray) -> np.ndarray:

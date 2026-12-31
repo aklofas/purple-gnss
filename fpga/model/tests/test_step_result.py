@@ -11,7 +11,7 @@ import pytest
 import scripted
 from pyrx.codes import CA_CHIP_RATE, gps_ca
 from pyrx.signals import L1_FREQ
-from pyrx.signalspec import L5
+from pyrx.signalspec import L5, SIGNALS
 
 from fpgamodel import stream
 from fpgamodel.channel import Channel, Dump, code_step, nco_step
@@ -235,6 +235,36 @@ def _state(tracker):
         if name in state:
             state[name] = dict(vars(state[name]))
     return state
+
+
+@pytest.mark.parametrize("signal", ["L1CA", "L5", "E5A"])
+def test_the_lock_lost_on_a_dump_whose_rate_no_word_says_ends_the_track_for_the_lock(signal):
+    # prompts of one count at a C/N0 of 4 dB-Hz lose the lock at the second window's close,
+    # and one early count on that dump adds half a chip a second: at a sample rate 0.3 Hz
+    # above the chip rate no word says the new rate. The track has ended for its lock, and
+    # the result keeps the last words beside the rate offset that has none
+    spec = SIGNALS[signal]
+    fs = spec.chip_rate + 0.3
+
+    def loop():
+        return PilotTracker(spec, 1, fs, 0.0, 0.0, 4.0) if spec.pilot else Tracker(fs, 0.0, 0.0, 4.0)
+
+    tracker = loop()
+    results = [tracker.update(Dump(k, int(k == 2000), 0, 1, 0, 0, 0, 0, 0, 0)) for k in range(1, 2003)]
+    before, end = results[1998], results[1999]
+    assert (before.ended, end.ended, end.epoch) == (ENDED_NO, ENDED_LOCK, 2000)
+    assert before.rate_offset == 0.0 and 0.5 <= end.rate_offset < 0.51
+    assert spec.chip_rate + end.rate_offset > fs
+    assert (end.carr_step, end.code_step) == (before.carr_step, before.code_step)
+    assert results[2000:] == [dataclasses.replace(end, events=0)] * 2
+    # while the track goes on such a rate is still refused: the same early count a window
+    # sooner, where the lock is not yet judged lost
+    tracker = loop()
+    for k in range(1, 1000):
+        tracker.update(Dump(k, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+    with pytest.raises(ValueError, match="cannot be stepped"):
+        tracker.update(Dump(1000, 1, 0, 1, 0, 0, 0, 0, 0, 0))
+    assert tracker.ended == ENDED_NO
 
 
 @pytest.mark.parametrize("reason", [ENDED_LOCK, ENDED_CODE_HIGH, ENDED_SUM])

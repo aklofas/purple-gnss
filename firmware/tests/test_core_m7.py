@@ -14,7 +14,17 @@ from functools import cache
 
 import numpy as np
 import pytest
-from conftest import BUILD, RECORD_STREAMS, VECTORS, make, needs_cross, needs_qemu, record_stream
+from conftest import (
+    BUILD,
+    RECORD_STREAMS,
+    VECTOR_NAMES,
+    VECTORS,
+    make,
+    needs_cross,
+    needs_qemu,
+    record_stream,
+    the_streams_and_the_vectors_are_there,
+)
 from pyrx.signalspec import SIGNALS
 
 import corelib
@@ -24,7 +34,6 @@ from fpgamodel.loop import PilotTracker, Tracker
 # every field of a loop's result that is not a double
 WORDS = tuple(name for name in corelib.FIELDS if stream.RECORD_V2[name].kind != "f")
 DOUBLES = ("doppler", "rate_offset", "phase_error", "cn0", "phase_lock", "symbol")
-VECTOR_NAMES = sorted(p.stem for p in VECTORS.glob("*.stream"))
 
 START = np.dtype(
     [("signal", "<u4"), ("prn", "<u4"), ("skip_first", "<u4"), ("empty", "<u4"), ("n", "<u4"),
@@ -125,7 +134,7 @@ def test_the_m7_build_equals_every_vector_in_words_and_decisions(name, tmp_path)
 
 
 def test_there_are_the_streams_and_the_vectors():
-    assert len(RECORD_STREAMS) == 37 and len(VECTOR_NAMES) == 38
+    the_streams_and_the_vectors_are_there()
 
 
 @pytest.mark.parametrize("name", ["l1-ramp-down", "l5-sums", "e5a-symbols-plus"])
