@@ -5,8 +5,9 @@ CRC-32 (zlib's) over type, length and payload; everything little-endian, nothing
 No text line begins with 0xA5, and a record or a line is sent whole while the program runs
 (a restart can cut either), so a reader takes a capture apart by first bytes and CRCs
 (`split`): a whole frame anywhere is a frame; at the start of a line a 0xA5 that begins no
-whole frame is a damaged one, dropped with what follows it up to the next whole frame;
-every other byte is text.
+whole frame is a damaged one, dropped with what follows it up to the next whole frame,
+and where none follows, up to the end its length names (the text behind it is kept) or,
+when that lies past the capture, to the capture's end; every other byte is text.
 
 The records (`pack` and `encode` make them from the model's values, `parse` and `read`
 give them back as numpy records, `epochs`, `blocks`, `fixes` and `events` as the model's
@@ -140,11 +141,16 @@ def _whole(data: bytes, at: int) -> int:
     return end if zlib.crc32(data[at + 1 : end - 4]) == crc else 0
 
 
-def split(data: bytes) -> tuple[list[tuple[int, int, bytes]], bytes, list[tuple[int, str]]]:
+def split(
+    data: bytes,
+) -> tuple[list[tuple[int, int, bytes]], bytes, list[tuple[int, str, int]]]:
     """Take a capture apart: its frames as (offset, type, payload), the bytes that belong
-    to no frame in order, and the frames dropped as (offset, reason)."""
+    to no frame in order, and the frames dropped as (offset, reason, the bytes dropped).
+    A damaged frame is "cut short" when the capture ends before the end its length names
+    and no whole frame follows it, else "damaged"."""
     frames, text, dropped = [], bytearray(), []
     i, line_start = 0, True
+    last = None  # from here on no whole frame begins
     while i < len(data):
         if data[i] != SYNC:
             text.append(data[i])
@@ -156,7 +162,7 @@ def split(data: bytes) -> tuple[list[tuple[int, int, bytes]], bytes, list[tuple[
             if REC_HEADER <= data[i + 1] <= REC_EVENT:
                 frames.append((i, data[i + 1], data[i + 4 : end - 4]))
             else:
-                dropped.append((i, f"unknown type {data[i + 1]}"))
+                dropped.append((i, f"unknown type {data[i + 1]}", end - i))
             i, line_start = end, True
             continue
         if not line_start:
@@ -164,11 +170,21 @@ def split(data: bytes) -> tuple[list[tuple[int, int, bytes]], bytes, list[tuple[
             i += 1
             continue
         # a damaged frame: on to the next whole one
-        j = i + 1
+        j = len(data) if last is not None else i + 1
         while j < len(data) and not _whole(data, j):
             j += 1
-        dropped.append((i, "cut short" if j == len(data) else "damaged"))
-        i = j
+        reason = "damaged"
+        if j == len(data):
+            last = i
+            named = len(data) + 1  # the end the frame's length names
+            if i + 4 <= len(data):
+                named = i + OVERHEAD + int.from_bytes(data[i + 2 : i + 4], "little")
+            if named <= len(data):
+                j = named
+            else:
+                reason = "cut short"
+        dropped.append((i, reason, j - i))
+        i, line_start = j, True
     return frames, bytes(text), dropped
 
 
@@ -189,14 +205,13 @@ def encode(kind: int, content) -> bytes:
             r[name] = _fits(getattr(content, name), HEADER[name], name)
         return r.tobytes()
     if kind == REC_EPOCH:
-        if content.week is not None and not 0 <= content.week < NO_WEEK:
-            raise ValueError(f"the week {content.week} does not fit an epoch's record")
         if len(content.cells) > 0xFF:
             raise ValueError(f"{len(content.cells)} cells do not fit an epoch's record")
         r = np.zeros((), epoch_dtype(len(content.cells)))
-        r["seq"], r["sample"] = content.seq, content.sample
+        r["seq"] = _fits(content.seq, EPOCH["seq"], "seq")
+        r["sample"] = _fits(content.sample, EPOCH["sample"], "sample")
         r["ms"] = _fits(content.ms, EPOCH["ms"], "ms")
-        r["week"] = NO_WEEK if content.week is None else content.week
+        r["week"] = _week(content.week)
         r["count"] = len(content.cells)
         for o, c in zip(r["obs"], content.cells, strict=True):
             _cell(o, c)
@@ -204,24 +219,41 @@ def encode(kind: int, content) -> bytes:
     if kind == REC_BLOCK:
         slot, b = content
         r = np.zeros((), BLOCK)
-        r["slot"], r["prn"] = _fits(slot, BLOCK["slot"], "slot"), b.prn
-        r["first_dump"], r["before"], r["words"] = b.first_dump, b.d29 << 1 | b.d30, _words(b.bits)
+        r["slot"], r["prn"] = _fits(slot, BLOCK["slot"], "slot"), _fits(b.prn, BLOCK["prn"], "prn")
+        r["first_dump"] = _fits(b.first_dump, BLOCK["first_dump"], "first_dump")
+        if b.d29 not in (0, 1) or b.d30 not in (0, 1):
+            raise ValueError(f"the bits {b.d29} and {b.d30} before a block are no bits")
+        r["before"], r["words"] = b.d29 << 1 | b.d30, _words(b.bits)
         return r.tobytes()
     if kind == REC_FIX:
         r = np.zeros((), FIX)
         r["ms"] = _fits(content.ms, FIX["ms"], "ms")
-        r["week"] = NO_WEEK if content.week is None else content.week
-        r["status"] = content.status
-        r["used"] = [content.used.get(s, 0) for s in _SYSTEMS]
-        r["clock"] = [content.clock.get(s, 0.0) for s in _SYSTEMS]
+        r["week"] = _week(content.week)
+        r["status"] = _fits(content.status, FIX["status"], "status")
+        r["used"] = [_fits(content.used.get(s, 0), FIX["used"].base, "used") for s in _SYSTEMS]
+        clock = [content.clock.get(s, 0.0) for s in _SYSTEMS]
+        values = (*content.position, *clock, *content.velocity, content.drift)
+        if len(content.position) != 3 or len(content.velocity) != 3:
+            raise ValueError("a fix's position and velocity are three values each")
+        if not all(isinstance(v, (int, float)) and isfinite(v) for v in values):
+            raise ValueError("a fix with a value that is not a number")
+        r["clock"] = clock
         r["position"], r["velocity"], r["drift"] = content.position, content.velocity, content.drift
         return r.tobytes()
     if kind == REC_EVENT:
         code, slot = content
         if not -1 <= slot < NO_SLOT:
             raise ValueError(f"the slot {slot} does not fit an event's record")
-        return np.array((code, NO_SLOT if slot < 0 else slot), EVENT).tobytes()
+        return np.array((_fits(code, EVENT["code"], "code"), NO_SLOT if slot < 0 else slot), EVENT).tobytes()  # fmt: skip
     raise ValueError(f"no record of type {kind}")
+
+
+def _week(week: int | None) -> int:
+    if week is None:
+        return NO_WEEK
+    if not 0 <= week < NO_WEEK:
+        raise ValueError(f"the week {week} does not fit a record")
+    return week
 
 
 def _fits(value: int, kind: np.dtype, name: str) -> int:
@@ -236,9 +268,14 @@ def _cell(o, c: Cell) -> None:
     values = (c.pseudorange, 0.0 if c.phase is None else c.phase, c.doppler, c.cn0)
     if not all(isfinite(v) for v in values):
         raise ValueError(f"{c.system}{c.prn:02d} {c.signal}: a value that is not a number")
-    o["system"], o["prn"], o["signal"] = c.system.encode(), c.prn, SIGNAL_CODES[c.signal]
+    if len(c.system.encode()) != 1:
+        raise ValueError(f"a system is one letter, not {c.system!r}")
+    o["system"], o["signal"] = c.system.encode(), SIGNAL_CODES[c.signal]
+    o["prn"] = _fits(c.prn, OBSERVATION["prn"], "prn")
+    if not 0 <= c.lli < FLAG_PHASE:
+        raise ValueError(f"the indicator {c.lli} is more than its two bits")
     o["flags"] = c.lli | (c.phase is not None) * FLAG_PHASE | bool(c.lost) * FLAG_LOST
-    o["causes"] = c.causes
+    o["causes"] = _fits(c.causes, OBSERVATION["causes"], "causes")
     o["pseudorange"], o["phase"], o["doppler"], o["cn0"] = values
 
 
@@ -268,14 +305,15 @@ def _record(kind: int, payload: bytes):
 
 def parse(data: bytes):
     """A capture's records as (type, numpy record) in order, its text, and what was
-    dropped as (offset, reason). A header of another format than this reader's is
-    refused."""
+    dropped as (offset, reason, the bytes dropped). A header of another format than this
+    reader's is refused."""
     frames, text, dropped = split(data)
     records = []
     for offset, kind, payload in frames:
         r = _record(kind, payload)
         if r is None:
-            dropped.append((offset, f"a record of type {kind} with {len(payload)} bytes"))
+            reason = f"a record of type {kind} with {len(payload)} bytes"
+            dropped.append((offset, reason, OVERHEAD + len(payload)))
             continue
         if kind == REC_HEADER and int(r["format"]) != FORMAT:
             raise ValueError(f"a log of format {int(r['format'])}, this reader takes {FORMAT}")

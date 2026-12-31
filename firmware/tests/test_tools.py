@@ -644,12 +644,13 @@ def test_an_identity_reading_with_a_damaged_record_fails(capsys):
     lines = id_console(passes=6)
     third = [i for i, line in enumerate(lines) if line.startswith("pass ")][2]
     # a failed read in a later pass, and one stray sync byte at a line's start before it:
-    # the split drops everything from there on, and the passes left are clean
+    # the split drops everything from there on (the length the bytes behind it spell ends
+    # past the capture), and the passes left are clean
     broken = [*lines[: third + 3], "READ_FAILED 0x0000100F 0x00000003", *lines[third + 3 :]]
     head = "".join(line + "\r\n" for line in broken[:third]).encode()
     capture = head + b"\xa5" + "".join(line + "\r\n" for line in broken[third:]).encode()
     text, dropped = console.split(capture)
-    assert dropped == [(len(head), "cut short")] and text == head.decode()
+    assert dropped == [(len(head), "cut short", len(capture) - len(head))] and text == head.decode()
     assert console.judge(text, 3.0, ID_ROW)
     capsys.readouterr()
     assert not console.judge(text, 3.0, ID_ROW, 0, dropped)

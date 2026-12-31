@@ -2313,6 +2313,41 @@ def test_a_record_s_frame_is_the_model_s(obs):
     assert longest == obs.log_max  # the epoch with a cell a slot
 
 
+def test_an_epoch_with_more_cells_than_slots_has_no_frame(obs):
+    cell = rules.Cell("G", 4, "L1CA", 21_234_567.125, -1234.5, 1500.25, 44.5, 1, 0x21, False)
+    whole = rules.EpochRecord(1, 2, 3, 4, (cell,) * obs.slots)
+    room = 1 << 16
+    for count in (obs.slots + 1, 255):
+        e = obslib.epoch_c(obs, whole)
+        e.count = count
+        out = (ctypes.c_uint8 * room)(*([obslib.GUARD] * room))
+        assert obs.lib.olog_epoch(out, room, byref(e)) == 0
+        assert set(out) == {obslib.GUARD}
+    e.count = obs.slots
+    assert obs.lib.olog_epoch(out, room, byref(e)) == obs.log_max
+
+
+def test_the_library_s_sincos_is_its_sin_and_cos():
+    # the -O2 build calls sincos where the model takes a sine and a cosine of one angle
+    libm = ctypes.CDLL("libm.so.6")
+    libm.sin.restype = libm.cos.restype = c_double
+    libm.sin.argtypes = libm.cos.argtypes = [c_double]
+    libm.sincos.argtypes = [c_double, ctypes.POINTER(c_double), ctypes.POINTER(c_double)]
+    libm.sincos.restype = None
+    rng = np.random.default_rng(73)
+    angles = np.concatenate([
+        rng.uniform(-2 * pi, 2 * pi, 60_000),  # an anomaly, a latitude, an inclination
+        rng.uniform(-50.0, 50.0, 20_000),  # twice a latitude's argument, a node's angle
+        rng.uniform(-1e-3, 1e-3, 10_000),
+        rng.uniform(-1e6, 1e6, 10_000),
+        [0.0, -0.0, pi, pi / 2, pi / 4, 1e-320, 1e300],
+    ])  # fmt: skip
+    s, c = c_double(), c_double()
+    for x in angles.tolist():
+        libm.sincos(x, byref(s), byref(c))
+        assert (s.value.hex(), c.value.hex()) == (libm.sin(x).hex(), libm.cos(x).hex()), x
+
+
 def test_the_crc_is_zlib_s(obs):
     rng = np.random.default_rng(21)
     for n in (0, 1, 2, 3, 4, 5, 8, 255, 256, 4000):

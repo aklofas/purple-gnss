@@ -1,6 +1,7 @@
 """The receiver's log: its frames, its records and a reader that goes around damage."""
 
 import zlib
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -169,6 +170,37 @@ def test_what_a_record_cannot_hold_is_refused():
         obslog.pack([(REC_BLOCK, (256, made_block()))])
     with pytest.raises(ValueError):
         obslog.pack([(9, None)])
+    # every other field too, by one error and for numpy's integers as for Python's
+    good = Cell("G", 1, "L1CA", 1.0, None, 0.0, 0.0, 0, 0, False)
+    fix, block = FIXES[0], made_block()
+    for kind, bad in (
+        (REC_EPOCH, EpochRecord(2**64, 0, 0, 1, ())),
+        (REC_EPOCH, EpochRecord(0, -1, 0, 1, ())),
+        (REC_EPOCH, EpochRecord(0, 0, 0, 1, (replace(good, prn=300),))),
+        (REC_EPOCH, EpochRecord(0, 0, 0, 1, (replace(good, prn=np.int64(300)),))),
+        (REC_EPOCH, EpochRecord(0, 0, 0, 1, (replace(good, system="GE"),))),
+        (REC_EPOCH, EpochRecord(0, 0, 0, 1, (replace(good, causes=2**16),))),
+        (REC_EPOCH, EpochRecord(0, 0, 0, 1, (replace(good, lli=4),))),
+        (REC_FIX, replace(fix, week=0xFFFF)),
+        (REC_FIX, replace(fix, week=70_000)),
+        (REC_FIX, replace(fix, week=np.int64(70_000))),
+        (REC_FIX, replace(fix, status=256)),
+        (REC_FIX, replace(fix, used={"G": 2**32})),
+        (REC_FIX, replace(fix, position=(1.0, float("nan"), 0.0))),
+        (REC_FIX, replace(fix, position=(1.0, None, 0.0))),
+        (REC_FIX, replace(fix, velocity=(1.0, 0.0))),
+        (REC_FIX, replace(fix, velocity=(1.0,))),
+        (REC_FIX, replace(fix, position=(1.0,))),
+        (REC_FIX, replace(fix, drift=float("inf"))),
+        (REC_FIX, replace(fix, clock={"G": float("nan")})),
+        (REC_BLOCK, (4, replace(block, prn=300))),
+        (REC_BLOCK, (4, replace(block, first_dump=-1))),
+        (REC_BLOCK, (4, replace(block, d29=2))),
+        (REC_EVENT, (256, 0)),
+        (REC_EVENT, (-1, 0)),
+    ):
+        with pytest.raises(ValueError):
+            obslog.pack([(kind, bad)])
 
 
 def test_a_record_holds_the_ends_of_its_fields_ranges():
@@ -234,7 +266,7 @@ def test_a_damaged_log_is_read_around():
     # a frame cut at the end
     for cut in (1, 3, 5, len(frames[-1]) - 1):
         got, text, dropped = kept(whole[: starts[-1] + cut])
-        assert got == kinds[:-1] and text == b"" and dropped == [(starts[-1], "cut short")]
+        assert got == kinds[:-1] and text == b"" and dropped == [(starts[-1], "cut short", cut)]
     # a byte flipped in a payload, in a length, in a type, in a CRC, in the first byte
     k = 6
     for at in (10, 2, 1, len(frames[k]) - 1):
@@ -242,7 +274,7 @@ def test_a_damaged_log_is_read_around():
         data[starts[k] + at] ^= 0x10
         got, text, dropped = kept(bytes(data))
         assert got == kinds[:k] + kinds[k + 1 :] and text == b""
-        assert dropped == [(starts[k], "damaged")]
+        assert dropped == [(starts[k], "damaged", len(frames[k]))]
     data = bytearray(whole)
     data[starts[k]] ^= 0x10  # no longer a frame's first byte: its bytes are not frames
     got, text, dropped = kept(bytes(data))
@@ -251,28 +283,63 @@ def test_a_damaged_log_is_read_around():
     data = bytearray(whole)
     data[starts[-1] + 3] = 0x7F
     got, text, dropped = kept(bytes(data))
-    assert got == kinds[:-1] and dropped == [(starts[-1], "cut short")]
+    assert got == kinds[:-1] and dropped == [(starts[-1], "cut short", len(frames[-1]))]
     data = bytearray(whole)
     data[starts[2] + 3] = 0x7F
     got, text, dropped = kept(bytes(data))
-    assert got == kinds[:2] + kinds[3:] and dropped == [(starts[2], "damaged")]
+    assert got == kinds[:2] + kinds[3:] and dropped == [(starts[2], "damaged", len(frames[2]))]
     # an unknown type in a sound frame: dropped by name, the frames around it kept
     odd = frame(9, b"abc")
     got, text, dropped = kept(whole[: starts[3]] + odd + whole[starts[3] :])
-    assert got == kinds and text == b"" and dropped == [(starts[3], "unknown type 9")]
+    assert got == kinds and text == b"" and dropped == [(starts[3], "unknown type 9", len(odd))]
     # a record of the wrong size for its type
     short = frame(REC_FIX, b"abc")
     records, text, dropped = obslog.parse(whole[: starts[3]] + short + whole[starts[3] :])
     assert [kind for kind, _ in records] == kinds
-    assert dropped == [(starts[3], "a record of type 4 with 3 bytes")]
+    assert dropped == [(starts[3], "a record of type 4 with 3 bytes", len(short))]
     short = frame(REC_EPOCH, obslog.encode(REC_EPOCH, EPOCH)[:-1])
     records, text, dropped = obslog.parse(short + whole)
     assert [kind for kind, _ in records] == kinds and dropped[0][0] == 0
     # damage and text together
     data = b"BOOT\n" + whole[: starts[4] + 9] + b"\nlate line\n" + whole[starts[5] :]
     got, text, dropped = kept(data)
-    assert got == kinds[:4] + kinds[5:] and dropped == [(5 + starts[4], "damaged")]
+    assert got == kinds[:4] + kinds[5:]
+    assert dropped == [(5 + starts[4], "damaged", 9 + len(b"\nlate line\n"))]
     assert text == b"BOOT\n"
+    # a damaged frame with no whole one behind it is dropped to the end its length names:
+    # the lines after it are kept, however many, and it is not called cut short
+    closing = b"S 1 2 3\r\nEND 5\r\n" * 400
+    for at in (10, 1, len(frames[-1]) - 1):
+        data = bytearray(whole + closing)
+        data[starts[-1] + at] ^= 0x10
+        got, text, dropped = kept(bytes(data))
+        assert got == kinds[:-1] and text == closing
+        assert dropped == [(starts[-1], "damaged", len(frames[-1]))]
+    # the capture's last frame damaged, its end the capture's: not cut short
+    data = bytearray(whole)
+    data[starts[-1] + 10] ^= 0x10
+    got, text, dropped = kept(bytes(data))
+    assert got == kinds[:-1] and text == b""
+    assert dropped == [(starts[-1], "damaged", len(frames[-1]))]
+    # one byte more than its length says is missing: cut short
+    got, text, dropped = kept(bytes(data[:-1]))
+    assert dropped == [(starts[-1], "cut short", len(frames[-1]) - 1)]
+    # two such frames, each to its own end
+    twice = bytearray(whole + b"line\n" + frames[1] + closing)
+    twice[starts[-1] + 5] ^= 1
+    twice[len(whole) + 5 + 6] ^= 1
+    got, text, dropped = kept(bytes(twice))
+    assert got == kinds[:-1] and text == b"line\n" + closing
+    assert dropped == [
+        (starts[-1], "damaged", len(frames[-1])),
+        (len(whole) + 5, "damaged", len(frames[1])),
+    ]
+    # a length that ends past the capture with text behind it: cut short, to the end
+    data = bytearray(whole + b"boot\n")
+    data[starts[-1] + 3] = 0x7F
+    got, text, dropped = kept(bytes(data))
+    assert got == kinds[:-1] and text == b""
+    assert dropped == [(starts[-1], "cut short", len(frames[-1]) + 5)]
     # nothing at all, and text alone
     assert split(b"") == ([], b"", [])
     assert split(b"only text\n") == ([], b"only text\n", [])
@@ -288,10 +355,10 @@ def test_a_byte_of_a_frame_begins_no_other_frame():
     last = frame(REC_EVENT, b"\x01\x02")
     assert obslog.SYNC not in over[2:]
     data = first + over[1:] + last
-    assert split(data[len(first) - 1 :])[2] == [(0, "unknown type 165")]  # sound from that byte
+    assert split(data[len(first) - 1 :])[2] == [(0, "unknown type 165", len(over))]  # sound there
     frames, text, dropped = split(data)
     assert frames == [(0, REC_EVENT, first[4:6]), (len(data) - len(last), REC_EVENT, b"\x01\x02")]
-    assert text == b"" and dropped == [(len(first), "damaged")]
+    assert text == b"" and dropped == [(len(first), "damaged", len(over) - 1)]
 
 
 def changed(index: int, edit) -> list:

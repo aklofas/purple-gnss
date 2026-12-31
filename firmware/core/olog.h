@@ -6,8 +6,12 @@
    reader takes a capture apart by first bytes and CRCs.
 
    Each function writes one frame to `out`, which has `room` bytes, and returns the
-   frame's length; 0, with nothing written, when the frame does not fit. OLOG_MAX bytes
-   hold any frame. */
+   frame's length; 0, with nothing written, when the frame does not fit or an epoch says
+   it has more cells than OBS_SLOTS. OLOG_MAX bytes hold any frame.
+
+   A double goes out as the eight bytes of its binary64, lowest first; the writer takes
+   a double's bytes to be in the order of an integer's, which it asserts where the
+   compiler says. */
 #ifndef OLOG_H
 #define OLOG_H
 

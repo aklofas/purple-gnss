@@ -6,8 +6,14 @@
    operation: binary64 throughout, every expression in the model's order, each sum in the
    order of the satellites. The library gives sqrt and fmod, which are exact to the
    rounding, and sin, cos, atan2, exp and pow, which two libraries may round differently
-   in the last place: a fix on the model's library is the model's doubles, a fix on
-   another is the same decisions with values inside tolerances.
+   in the last place: a fix on the model's library is the model's doubles, and a fix on
+   another has values inside tolerances. Its status and its satellites were the model's
+   in every run compared on the Cortex-M7's library; that is what those runs showed and
+   no property of the arithmetic, since a test that falls within a last place of its
+   limit (an elevation at the mask) may fall the other way on another library. A
+   compiler may call sincos for a sine and a cosine of one angle, as the host's does
+   with -O2: the model's doubles then rest on sincos giving what sin and cos give, which
+   the host's tests compare on the library they run with.
 
    Free of the kernel and of allocation. Every loop is bounded and a step that is not a
    number never passes a test of convergence, so no value of a fix is ever not a number. */
@@ -57,7 +63,13 @@ struct fix_state {
    status, and when it is FIX_OK the satellites used (a word a system, bit PRN - 1), the
    position (ECEF, m), the receiver clock's error against each system's time (m; 0 for a
    system without a satellite in the fix), the velocity (m/s) and the clock's drift
-   (m/s). Any other status holds no satellites and zeros. */
+   (m/s). Any other status holds no satellites and zeros: FIX_FEW for fewer satellites
+   than unknowns, among those the epoch gives (none without a week) or among those a
+   pass's mask leaves; FIX_GDOP and FIX_RESIDUAL for the two checks; FIX_DIVERGED when
+   the position's passes ran out, a pass's equations had no solution or its estimate lay
+   on a satellite, and when the velocity's iteration did not settle or its equations had
+   no solution. A velocity that is not had costs the position too: a fix is whole or it
+   is none. */
 struct fix {
     uint32_t ms;
     uint16_t week;

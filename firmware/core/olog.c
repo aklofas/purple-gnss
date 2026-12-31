@@ -1,6 +1,7 @@
 /* The receiver's log, byte for byte the model's (fpgamodel.obslog). */
 #include "olog.h"
 
+#include <float.h>
 #include <string.h>
 
 #include "obs_consts.h"
@@ -9,6 +10,12 @@ _Static_assert(OLOG_FIX_BYTES == 7u + 4u * FIX_SYSTEMS + 8u * (7u + FIX_SYSTEMS)
                "a fix's record holds a word of satellites and a clock for each system");
 _Static_assert(OLOG_BLOCK_BYTES == 11u + 4u * NAV_WORDS, "a block's record holds its words");
 _Static_assert(OBS_SLOTS <= 0xFFu, "an epoch's count of cells is a byte");
+_Static_assert(sizeof(double) == 8 && DBL_MANT_DIG == 53 && DBL_MAX_EXP == 1024,
+               "a double is a binary64");
+#ifdef __FLOAT_WORD_ORDER__
+_Static_assert(__FLOAT_WORD_ORDER__ == __BYTE_ORDER__,
+               "a double's bytes are in the order of an integer's");
+#endif
 _Static_assert(OLOG_FIX_BYTES >= OLOG_BLOCK_BYTES && OLOG_FIX_BYTES >= OLOG_HEADER_BYTES
                && OLOG_FIX_BYTES >= OLOG_EVENT_BYTES, "OLOG_MAX holds every kind of frame");
 
@@ -90,8 +97,11 @@ size_t olog_header(uint8_t *out, size_t room, const struct olog_header *h)
 
 size_t olog_epoch(uint8_t *out, size_t room, const struct obs_epoch *e)
 {
-    uint8_t *p = begin(out, room, OLOG_REC_EPOCH, OLOG_EPOCH_BYTES + e->count * OLOG_CELL_BYTES);
+    uint8_t *p;
 
+    if (e->count > OBS_SLOTS) /* more cells than an epoch holds */
+        return 0;
+    p = begin(out, room, OLOG_REC_EPOCH, OLOG_EPOCH_BYTES + e->count * OLOG_CELL_BYTES);
     if (p == NULL)
         return 0;
     p = put64(p, e->seq);

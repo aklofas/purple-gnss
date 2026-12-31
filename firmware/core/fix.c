@@ -1,3 +1,4 @@
+#include <float.h>
 #include <math.h>
 #include <string.h>
 
@@ -9,6 +10,10 @@
 #define WEEK ((double)NAV_WEEK_S)
 #define HALF_WEEK (WEEK / 2.0)
 
+/* the model's arithmetic is binary64 with every expression rounded as it is written */
+_Static_assert(sizeof(double) == 8 && DBL_MANT_DIG == 53 && DBL_MAX_EXP == 1024,
+               "a double is a binary64");
+_Static_assert(FLT_EVAL_METHOD == 0, "an expression is evaluated in its own type");
 _Static_assert(OBS_SLOTS <= 255, "a row names its satellite in a byte");
 _Static_assert(FIX_MAX_PRN == 32, "the satellites used of a system are a word of 32 bits");
 _Static_assert(sizeof FIX_IONO_DEFAULT == 8 * sizeof(double), "four of the amplitude, four of the period");

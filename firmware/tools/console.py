@@ -24,12 +24,13 @@ SESSION = ("SESSION", "N_CHANNELS", "N_SUMS", "N_INPUTS", "CODE_LEN_MAX", "BUILD
 REPORTS = ("ID      ", "VERSION ", "ID again", "PB_ADDR ", "LINK_STATUS", "LINK_STATUS2", "READ_FAILURES")
 
 
-def split(capture: bytes) -> tuple[str, list[tuple[int, str]]]:
-    """The text of a console capture, and the records dropped from it as (offset, reason).
-    The receiver's log shares the console with the programs' lines, so its records are
-    taken out before a byte is read as text. A damaged record is dropped through the next
-    whole one, and the lines between them with it: text that has a dropped record in it
-    may lack lines."""
+def split(capture: bytes) -> tuple[str, list[tuple[int, str, int]]]:
+    """The text of a console capture, and the records dropped from it as (offset, reason,
+    bytes dropped). The receiver's log shares the console with the programs' lines, so its
+    records are taken out before a byte is read as text. A damaged record is dropped
+    through the next whole one, and the lines between them with it; the last one of a
+    capture through the end its length names. Text that has a dropped record in it may
+    lack lines."""
     _, text, dropped = obslog.split(capture)
     return text.decode(errors="replace"), dropped
 

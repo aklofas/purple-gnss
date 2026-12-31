@@ -17,7 +17,8 @@ Both files are written whole or not at all: each under its name with `.part` beh
 renamed when both are written.
 
 Frames the capture has damaged or cut short are left out and named on the error output
-with their offsets; the status stays 0 (a capture's ends are always cut). Exit status 2,
+with their offsets and the bytes that went with them; the status stays 0 (a capture's
+ends are always cut). Exit status 2,
 with one line that says why behind those, and nothing written or removed, for:
 
 - a capture without a whole record, a log of another format, a log that names no week;
@@ -166,9 +167,8 @@ def main(argv: list[str] | None = None) -> int:
         with open(args.log, "rb") as f:
             data = f.read()
         records, _, dropped = obslog.parse(data)
-        for offset, reason in dropped:
-            left = f", {len(data) - offset} bytes left" if reason == "cut short" else ""
-            print(f"{args.log}: offset {offset}: {reason}{left}", file=sys.stderr)
+        for offset, reason, count in dropped:
+            print(f"{args.log}: offset {offset}: {reason}, {count} bytes dropped", file=sys.stderr)
         if not records:
             raise ValueError("no whole record")
         if obslog.header(records) is None:
