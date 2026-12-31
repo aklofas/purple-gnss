@@ -165,8 +165,9 @@ static uint32_t decode(struct nav *v, uint64_t p, uint32_t count, struct nav_ste
         flat = flat && words[w] == words[2];
     if (id <= 3 && flat)
         return 0;
-    /* parity is a weak code: a block can pass it with a changed count */
-    if (nav_tow_s(how_count(data[1])) != nav_tow_s(count))
+    /* parity is a weak code: a block can pass it with a changed count. The count itself
+       is compared, not its time: a HOW can hold a count past the week's last */
+    if (how_count(data[1]) != count)
         return 0;
 
     turned = !(words[0] >> (NAV_WORD_BITS - 1u)); /* against the polarity of the frame */
@@ -222,7 +223,7 @@ static uint32_t bit(struct nav *v, unsigned value, uint64_t n, struct nav_step *
             continue;
         if (!how_at(v, p, inv, &how) || !how_at(v, p + NAV_SUBFRAME_BITS, inv, &next))
             continue;
-        if (how_id(how) < 1 || how_id(how) > 5
+        if (how_id(how) < 1 || how_id(how) > 5 || how_count(how) >= NAV_TOW_COUNTS
             || how_count(next) != (how_count(how) + 1u) % NAV_TOW_COUNTS)
             continue;
         if (!v->framed) {

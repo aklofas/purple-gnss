@@ -149,6 +149,18 @@ def _origin_week(ln: LnavResult, tt: np.ndarray) -> int | None:
     return None
 
 
+def _around_the_week(at0: np.ndarray) -> np.ndarray:
+    """Times that channels count each in a week of its own, moved by whole weeks into the
+    week that begins at the one which follows the widest gap between them around the week:
+    times that agree are then never on both sides of the place where the count starts
+    over, whichever channel comes first. Times in one week already stay as they are."""
+    m = at0 % WEEK_S
+    order = np.argsort(m, kind="stable")
+    first = order[np.argmax((m[order] - np.roll(m[order], 1)) % WEEK_S)]
+    after = (m - m[first]) % WEEK_S  # how far each lies after it, around the week
+    return at0 + WEEK_S * np.round((at0[first] + after - at0) / WEEK_S)
+
+
 def _agreeing(tracks, lnavs) -> list[tuple[TrackResult, LnavResult, np.ndarray, np.ndarray]]:
     """`_usable` without the channels that contradict an agreeing majority (`agreement`)
     on the transmit time at sample 0, within `AGREE_TIME`, or on the week of the time
@@ -158,16 +170,20 @@ def _agreeing(tracks, lnavs) -> list[tuple[TrackResult, LnavResult, np.ndarray, 
     chans = _tagged(tracks, lnavs)
     if not chans:
         return chans
-    at0 = np.array([tt[0] - tc[0] for _, _, tc, tt in chans])
-    at0 += WEEK_S * np.round((at0[0] - at0) / WEEK_S)  # whichever week each one counts in
+    at0 = _around_the_week(np.array([tt[0] - tc[0] for _, _, tc, tt in chans]))
     keep = _majority(chans, at0, AGREE_TIME, "the time at sample 0", "at {:.3f} s")
-    chans = _one_week([c for c, k in zip(chans, keep, strict=True) if k])
+    timed = [c for c, k in zip(chans, keep, strict=True) if k]
+    chans = _one_week(timed)
     weeks = [_origin_week(ln, tt) for _, ln, _, tt in chans]
     voters = [i for i, week in enumerate(weeks) if week is not None]
     named = [chans[i] for i in voters], [weeks[i] for i in voters]
     keep = _majority(*named, 0, "the week", "week {}")
     out = {i for i, k in zip(voters, keep, strict=True) if not k}
-    return [c for i, c in enumerate(chans) if i not in out]
+    if not out:
+        return chans
+    # the week in which the count starts is that of the channels kept: one left out here
+    # has no say in it
+    return _one_week([c for i, c in enumerate(timed) if i not in out])
 
 
 def receiver_time0(tracks: list[TrackResult], lnavs: list[LnavResult]) -> float:

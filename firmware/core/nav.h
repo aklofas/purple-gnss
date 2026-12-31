@@ -46,8 +46,8 @@ struct nav_block {
     uint32_t prn;
     uint64_t first_dump;   /* the dump of its first bit's first prompt */
     uint8_t sf_id, d29, d30;
-    uint32_t tow_count;    /* the count its place in the frame gives it; its HOW says
-                              the same time */
+    uint32_t tow_count;    /* the count its place in the frame gives it, which is its
+                              HOW's */
     uint32_t words[NAV_WORDS];
 };
 

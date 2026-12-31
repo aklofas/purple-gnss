@@ -469,7 +469,7 @@ globals().update(DECODE_CASES | STORE_CASES | RULES_CASES | LATCH_CASES | FIX_CA
 
 def test_the_model_s_cases_are_run():
     # by number, so that a case renamed or marked in the model's files is noticed here
-    assert len(DECODE_CASES) == 42 and len(STORE_CASES) == 28
+    assert len(DECODE_CASES) == 43 and len(STORE_CASES) == 28
     assert not set(DECODE_CASES) & set(STORE_CASES)
     # and a case run from here goes through the core: its dumps and its blocks are counted
     dumps, sets = Decoder.taken, Store.compared

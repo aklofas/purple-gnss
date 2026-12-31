@@ -21,6 +21,7 @@ from pyrx.observables import (
     NEAR_WRAP,
     PILOT_AGREEMENT,
     SECONDARY_TIME,
+    _around_the_week,
     _near_wrap,
     agreement,
     code_starts,
@@ -1466,7 +1467,8 @@ def test_the_helpers_are_importable_from_observables():
 
     time_names = [
         "AGREE_MIN", "AGREE_TIME", "ANCHOR_TOLERANCE", "SECONDARY_TIME", "TRAVEL_TIME_MIN",
-        "TRAVEL_TIME_NOMINAL", "_agreeing", "_majority", "_one_week", "_origin_week",
+        "TRAVEL_TIME_NOMINAL", "_agreeing", "_around_the_week", "_majority", "_one_week",
+        "_origin_week",
         "_pilot_time0", "_polarities", "_secondary_time0", "_tagged", "_time0", "_usable",
         "_weeks_on", "agreement", "code_starts", "pilot_transmit_times", "receiver_time0",
         "transmit_times",
@@ -1495,6 +1497,15 @@ def test_every_signal_declares_its_time_source():
         for prn in spec.prns if spec.pilot else ():
             long_enough = len(spec.secondary(prn)) * CA_PERIOD >= SECONDARY_TIME
             assert long_enough == (spec.time_source == "secondary"), (spec.name, prn)
+
+
+def test_a_pilot_whose_secondary_code_is_too_short_for_its_time_is_refused(monkeypatch):
+    # the declaration alone does not give a pilot its time: an L5 pilot's 20 ms would
+    # place a satellite 68 ms away at 28 ms, 12,000 km short
+    track, ln = _still_channel(SFS)
+    monkeypatch.setitem(SIGNALS, "L5", dataclasses.replace(SIGNALS["L5"], time_source="secondary"))
+    with pytest.raises(ValueError, match="L5: a secondary code of 20 ms is too short"):
+        make_joint_observables([track], [ln], [_still_pilot()])
 
 
 @pytest.mark.parametrize("source", ["data", "almanac"])
@@ -1715,6 +1726,85 @@ def test_a_channel_thirty_seconds_late_is_dropped(late):
         assert run.rx0 == receiver_time0(t, ln) == pytest.approx(5042.5 + 0.012 + 0.068, abs=1e-9)
         assert l1_observables(run) == l1_observables(four) and len(l1_observables(run)) > 20
     assert C_LIGHT * 30 == 8_993_773_740
+
+
+HALF_WEEK_MS = 302_400_000
+
+
+@pytest.mark.parametrize("first", range(7))
+def test_tags_half_a_week_off_do_not_split_the_channels_that_agree(first):
+    # four channels within 12 ms and three, within 6 ms of each other, half a week away:
+    # the four are kept whichever channel comes first. Counted in the week of the first
+    # one's time, a first channel 6 ms past the half week put two of the four a week on
+    late = [HALF_WEEK_MS + 6, 0, 4, 8, 12, HALF_WEEK_MS + 3, HALF_WEEK_MS + 9]
+    tracks, lnavs = _contradicting(late)
+    order = [*range(first, 7), *range(first)]
+    run = prepare([tracks[i] for i in order], [lnavs[i] for i in order])
+    assert _prns(run) == [i + 1 for i in order if i in (1, 2, 3, 4)]
+    assert run.rx0 == pytest.approx(5042.5 + 0.012 + 0.068, abs=1e-9)
+    # and one such tag among three that agree is left out, first or last
+    tracks, lnavs = _contradicting(late[:4])
+    for order in ([0, 1, 2, 3], [1, 2, 3, 0], [2, 0, 3, 1]):
+        run = prepare([tracks[i] for i in order], [lnavs[i] for i in order])
+        assert _prns(run) == [i + 1 for i in order if i]
+
+
+def test_times_around_the_week_are_counted_from_the_widest_gap():
+    def spread(at0):
+        moved = _around_the_week(np.array(at0))
+        assert np.all(np.round((moved - at0) / WEEK_S) * WEEK_S == moved - at0)  # whole weeks
+        return np.ptp(moved)
+
+    # times in one week stay as they are, to the bit
+    at0 = np.array([5042.5, 5042.503, 5042.507, 5042.512, 5072.5, 302_400.0])
+    for order in ([0, 1, 2, 3, 4, 5], [5, 4, 3, 2, 1, 0], [4, 0, 5, 3, 1, 2]):
+        assert _around_the_week(at0[order]).tobytes() == at0[order].tobytes()
+    at0 = np.array([0.3, 0.1, 0.7])  # the sum of 0.1 and the difference is not 0.3
+    assert _around_the_week(at0).tobytes() == at0.tobytes()
+    # times that agree across the week's end come together, whichever is first and
+    # whichever week each one is counted in
+    for at0 in (
+        [604_799.998, 0.002, 0.006, 604_799.994],
+        [0.002, 604_799.998, 0.006, 604_799.994],
+        [0.002, 604_799.998 - WEEK_S, 0.006 + 3 * WEEK_S, 604_799.994],
+        [5042.5, WEEK_S + 5042.503, 5042.507 - WEEK_S],
+    ):
+        assert spread(at0) == pytest.approx(0.012 if len(at0) == 4 else 0.007, abs=1e-9)
+    # one that stands half a week from three others is on one side of them, first or not
+    for at0 in ([302_400.006, 0.0, 0.004, 0.008], [0.004, 302_400.006, 0.0, 0.008]):
+        moved = np.sort(_around_the_week(np.array(at0)))
+        assert min(np.ptp(moved[:3]), np.ptp(moved[1:])) == pytest.approx(0.008, abs=1e-9)
+    assert _around_the_week(np.array([7.0])).tolist() == [7.0]
+
+
+def _dated(prn, epoch, wn):
+    """A 40 s channel with one subframe 1 of 30 s of the week whose first bit is the epoch
+    `epoch`: at sample 0 it names 30 s less `epoch` ms."""
+    track, ln = _still_channel([(epoch, 30, False)], n=40_000)
+    subframes = [dataclasses.replace(sf, prn=prn, fields={"wn": wn}) for sf in ln.subframes]
+    return dataclasses.replace(track, prn=prn), dataclasses.replace(ln, prn=prn, subframes=subframes)
+
+
+@pytest.mark.parametrize("interval", [1.0, 11.0])
+def test_a_channel_outvoted_on_the_week_does_not_move_the_others_by_a_week(interval):
+    # four channels whose times at sample 0 are 3 ms before the week's start and 1, 3 and
+    # 5 ms after it; the first names another week and is left out. The run is that of the
+    # other three alone: with the first one's time in the count, theirs began a week on
+    chans = [_dated(1, 30_003, 586), _dated(2, 29_999, 142), _dated(3, 29_997, 142)]
+    chans.append(_dated(4, 29_995, 142))
+    tracks, lnavs = [c[0] for c in chans], [c[1] for c in chans]
+    for order in ([0, 1, 2, 3], [1, 2, 0, 3], [3, 2, 1, 0]):
+        t, ln = [tracks[i] for i in order], [lnavs[i] for i in order]
+        three = prepare([x for x in t if x.prn != 1], [x for x in ln if x.prn != 1], interval)
+        run = prepare(t, ln, interval)
+        assert _prns(run) == [i + 1 for i in order if i]
+        _same_run(run, three)
+        assert (run.rx0, run.origin_week, run.weeks_on) == (0.073, 2190, 0)
+        assert receiver_time0(t, ln) == 0.073
+        assert l1_observables(run) == l1_observables(three) and len(l1_observables(run)) >= 3
+        # and with the clock given
+        given = prepare(t, ln, interval, rx0=0.073)
+        assert l1_observables(given) == l1_observables(three)
 
 
 def test_a_wrong_week_is_outvoted():
