@@ -5,7 +5,7 @@ import random
 import subprocess
 
 import pytest
-from conftest import FIRMWARE
+from conftest import FIRMWARE, script_errors_end_a_test
 
 import linklib
 from fpgamodel import frame
@@ -195,6 +195,18 @@ def test_the_wire_reports_a_frame_the_script_did_not_expect():
     link.diag_read_frame(R.ID, 1)
     with pytest.raises(AssertionError, match="beyond the script"):
         link.script.done()
+    link.script.errors.clear()  # seen: every test's script is asked for its errors at the end
+
+
+def test_a_script_left_with_errors_fails_its_test_unasked():
+    # what every test of this folder runs inside, here around a script of its own
+    end = script_errors_end_a_test()
+    next(end)
+    link = Link(Script())
+    link.diag_read_frame(R.ID, 1)
+    with pytest.raises(AssertionError, match="beyond the script"):
+        next(end)
+    assert not link.script.errors  # told once
 
 
 def test_the_default_limits():
