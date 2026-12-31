@@ -118,8 +118,10 @@ from `tools/gen_loop_codes.py`; `test_loop_codes.py` generates it again and comp
 Two things differ from the model, both at an edge: for a pilot the core has the secondary
 codes of GPS PRNs 1 to 32 and Galileo PRNs 1 to 36 and refuses a start on another; and
 where the model raises an error for a frequency no step word says (a carrier at or past
-the sample rate, a chip rate that is negative or reaches it), the core ends the track,
-with the reason it gives for a code word the running channel cannot take.
+the sample rate, a chip rate that is negative, reaches it or rounds to the whole turn of
+the code word), the core ends the track on the words it last gave, with the reason it
+gives for a code word whose high part has changed. A track whose lock is lost on that
+very dump ends for its lock in both, with its last words.
 
 What holds the core to the model:
 

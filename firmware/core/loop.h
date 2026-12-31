@@ -27,11 +27,20 @@
 enum loop_signal { LOOP_L1CA, LOOP_L5, LOOP_E5A };
 
 /* Why a track has ended: the lock was lost; more dumps were lost than a loop rides
-   through; a step word the running channel cannot take, either a code word whose high
-   part is not the one the channel was started with (the channel takes only the low part
-   while it runs), or a carrier or a chip rate that no word says, which the model refuses:
-   a carrier at or past the sample rate, a chip rate that is negative or reaches it; a
-   dump held a sum larger than a channel's can be. */
+   through; a step word a running channel is not given; a dump held a sum larger than a
+   channel's can be.
+
+   The step word is one of two. A code word whose high part is not the one the channel
+   was started with: the two words written with a dump are the carrier's and the code
+   word's low part, and the high part, a write of its own, is not sent while a channel
+   runs. The result then has the new word, high part and all. Or a carrier or a chip rate
+   that no word says, which the model refuses: a carrier at or past the sample rate, a
+   chip rate that is negative, reaches the sample rate or rounds to the whole turn of
+   2^34. The result then keeps the last words, beside the Doppler and the rate offset
+   that have none.
+
+   The first reason of a dump stands: a track whose lock is lost on the dump whose rate
+   no word says has ended for its lock, with its last words. */
 enum { LOOP_ENDED_NO, LOOP_ENDED_LOCK, LOOP_ENDED_GAP, LOOP_ENDED_CODE_HIGH, LOOP_ENDED_SUM };
 
 /* What happened at one dump: a lock window closed; a coherent sum was completed, and the
@@ -62,10 +71,12 @@ struct loop_config {
 /* What one update gives, the model's StepResult field for field. No double is ever nan: a
    value that is not valid is 0.0 and its flag says so. */
 struct loop_result {
-    uint64_t epoch;        /* the loop's count of this dump; 0 for a skipped first dump */
+    uint64_t epoch;        /* the loop's count of this dump, the lost ones before it counted;
+                              a skipped first dump adds none: 0, or the count of those lost */
     uint64_t code_step;    /* 34 bits */
-    uint64_t sync_origin;  /* the secondary code's, set with LOOP_EV_SYNC and kept */
-    double doppler;        /* Hz, what the words were made from */
+    uint64_t sync_origin;  /* the secondary code's, set with LOOP_EV_SYNC and kept until
+                              LOOP_EV_SYNC_DROPPED, whose result has it 0 again */
+    double doppler;        /* Hz, the loop's estimate: what the words are made from */
     double rate_offset;    /* chips/s, added to the chip rate the Doppler gives */
     double phase_error;    /* cycles, the error this update took */
     double cn0;            /* dB-Hz, of the last lock window; the start's before the first */
@@ -76,10 +87,11 @@ struct loop_result {
     uint32_t no_power;     /* the lock windows in a row without a lock value */
     uint16_t events;       /* LOOP_EV_ bits of this dump alone */
     uint8_t ended;         /* LOOP_ENDED_NO while the track goes on, else why it ended */
-    int8_t sync_polarity;  /* +1 or -1 with a sync, else 0 */
+    int8_t sync_polarity;  /* +1 or -1 with a sync, else 0: before one and from its drop */
     bool phase_valid;      /* the update took a phase error */
     bool fading;           /* level: the carrier loop's integrator is held */
-    bool coasting;         /* level: the last coherent sum was not taken */
+    bool coasting;         /* level: the last coherent sum was not taken; a dropped sync
+                              clears it, on the result that has that sum's LOOP_EV_COAST */
     bool lock_valid;       /* the last lock window has a lock value */
 };
 
@@ -128,11 +140,15 @@ int loop_init(struct loop *l, const struct loop_config *c);
    the next period. A dump with a larger sum ends the track, and nothing is taken from
    it. A loop that has ended changes nothing and gives its last result again
    without its events: every other field is the ending dump's still, `gap`, `symbol` and
-   `phase_valid` among them, so `ended` is the field to read first. */
+   `phase_valid` among them, so `ended` is the field to read first.
+
+   `r` is the caller's own result, not `&l->result`: the loop keeps the ending dump's
+   events there, and an ended loop asked to write over it would clear them. */
 void loop_update(struct loop *l, const int32_t sums[8], uint32_t lost, struct loop_result *r);
 
 /* The step words of the last result reached the channel after its next period had begun:
-   the next result says so, once. Nothing else changes. */
+   the next result says so, once. Nothing else changes. A loop that has ended gives no
+   events, this one neither. */
 void loop_late_commit(struct loop *l);
 
 #endif

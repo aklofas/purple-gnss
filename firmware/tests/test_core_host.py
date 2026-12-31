@@ -15,7 +15,14 @@ from math import cos, inf, nan, pi, sin
 import limit_cases
 import numpy as np
 import pytest
-from conftest import FIRMWARE, RECORD_STREAMS, VECTORS, record_stream
+from conftest import (
+    FIRMWARE,
+    RECORD_STREAMS,
+    VECTOR_NAMES,
+    VECTORS,
+    record_stream,
+    the_streams_and_the_vectors_are_there,
+)
 from pyrx.signalspec import SIGNALS
 
 import corelib
@@ -41,7 +48,6 @@ from fpgamodel.loop import (
 FS, F_IF = 24e6, 6.0e6
 CA_CHIP_RATE = 1.023e6
 L1_CARRIER = 1575.42e6
-VECTOR_NAMES = sorted(p.stem for p in VECTORS.glob("*.stream"))
 BUILDS = ("libcore.so", "libcore_o2.so")
 STATE_BYTES = 1152  # sizeof(struct loop)
 _cores: dict[str, corelib.Core] = {}
@@ -95,6 +101,9 @@ def _differs(got, want) -> str | None:
     return f"record {k}, field {name}: {got[name][k]!r} here, {want[name][k]!r} in the stream"
 
 
+WORDS = ("carr_step", "code_lo", "code_hi")
+
+
 def _prompts(n, ip=1000, qp=0, ie=0, il=0):
     return np.tile(np.array([ie, 0, ip, qp, il, 0, 0, 0], dtype=np.int32), (n, 1))
 
@@ -136,9 +145,7 @@ def test_the_host_build_equals_every_vector(build, name):
 
 
 def test_there_are_the_streams_and_the_vectors():
-    assert len(RECORD_STREAMS) == 37 and len(VECTOR_NAMES) == 38
-    assert {name.split("-")[1] for name in RECORD_STREAMS} == {"L1CA", "L5", "E5A"}
-    assert {name.split("-")[0] for name in VECTOR_NAMES} == {"l1", "l5", "e5a"}
+    the_streams_and_the_vectors_are_there()
 
 
 def test_one_changed_field_is_found(core):
@@ -550,6 +557,35 @@ def test_where_the_model_refuses_a_code_word_the_core_ends_the_track(core):
     )
     for name in corelib.FIELDS:  # and stays ended, without its events
         assert (got[name][10:] == (0 if name == "events" else end[name])).all(), name
+
+
+@pytest.mark.parametrize("fs, words", [(1023000.3, "last"), (4092001.0, "new")])
+def test_the_lock_lost_on_a_dump_whose_code_word_cannot_go_out_ends_the_track_for_the_lock(core, fs, words):
+    # two lock windows of prompts of one count at a C/N0 of 4 dB-Hz: the second ends the
+    # track for its lock, and on that dump the DLL adds half a chip a second. At the first
+    # sample rate the chip rate is then past it and no word says it: the track ends for the
+    # lock all the same, in the model too, and keeps its last words. At the second, where a
+    # quarter of the rate is 0.25 chip/s above the chip rate, the word has another high
+    # part: the lock still is the reason, and the result has the new word.
+    header = _header(fs=fs, f_if=0.0, cn0=4.0)
+    sums = _prompts(2002, ip=1)
+    sums[1999, 0] = 1
+    records = _told(sums)
+    model = _model(header)
+    want = stream.replay(model, records)
+    got = core.replay(header, records)
+    assert _differs(got, want) is None
+    before, end = got[1998], got[1999]
+    assert (end["epoch"], end["ended"], before["ended"]) == (2000, ENDED_LOCK, 0)
+    assert 0.5 <= end["rate_offset"] < 0.51 and before["rate_offset"] == 0.0
+    if words == "last":
+        assert CA_CHIP_RATE + end["rate_offset"] >= fs
+        assert [end[name] for name in WORDS] == [before[name] for name in WORDS]
+    else:
+        assert (before["code_hi"], end["code_hi"]) == (0, 1)
+        assert int(end["code_lo"]) + 2**32 == round((CA_CHIP_RATE + float(end["rate_offset"])) / fs * 2**34)
+    for name in corelib.FIELDS:  # and stays ended, without its events
+        assert (got[name][2000:] == (0 if name == "events" else end[name])).all(), name
 
 
 def test_where_the_model_refuses_a_carrier_the_core_ends_the_track(core):

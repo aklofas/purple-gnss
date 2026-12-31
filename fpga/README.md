@@ -1066,16 +1066,16 @@ nothing and gives the last result again without its events.
 
 | Field | What it holds |
 |---|---|
-| `epoch` | the loop's count of the dump, from 1; 0 for a partial first dump it skipped |
+| `epoch` | the loop's count of the dump, from 1, the dumps lost before it counted; a partial first dump it skipped adds none: 0, or the count of the dumps lost before it |
 | `carr_step`, `code_step` | the words for the channel, 32 and 34 bits |
 | `doppler`, `rate_offset` | what the words were made from: the Doppler in Hz and the chips per second the DLL adds to the Doppler-scaled chip rate |
-| `ended` | 0 while the track goes on; else why it ended: 1 the lock was lost, 2 more dumps were lost than a loop rides through, 3 the code word's high part is no longer the one the channel was started with, 4 a dump held a sum larger than a channel's can be (above 2^24 in size, or, of the real sums the model also takes, one that is no number: nothing is taken from that dump) |
+| `ended` | 0 while the track goes on; else why it ended: 1 the lock was lost, 2 more dumps were lost than a loop rides through, 3 the code word's high part is no longer the one the channel was started with (the result has the new word), 4 a dump held a sum larger than a channel's can be (above 2^24 in size, or, of the real sums the model also takes, one that is no number: nothing is taken from that dump) |
 | `events` | bits, of this dump alone: 1 a lock window closed, 2 a 20 ms sum was completed, 4 the loop coasted on it, 8 the secondary code was found, 16 its sync was dropped, 32 dumps were lost before this one, 64 the step words of the dump before reached the channel late, 128 a data symbol ended |
-| `sync_origin`, `sync_polarity` | the secondary code's, set with event 8 and kept |
+| `sync_origin`, `sync_polarity` | the secondary code's, set with event 8 and kept until event 16, whose result has both 0 again; the origin is the sync's `epoch` less the code's length |
 | `gap` | the dumps lost, with event 32 |
 | `symbol` | the data symbol's sum, with event 128 |
-| `phase_error`, `phase_valid` | the phase error this update took, in cycles, and whether it took one: it does not during the pull-in, on a prompt without an in-phase part, between a pilot's 20 ms sums, or on a sum the loop coasted on |
-| `fading`, `coasting` | levels: the integrator is held; the last 20 ms sum was not taken |
+| `phase_error`, `phase_valid` | the phase error this update took, in cycles, and whether it took one: it does not during the pull-in, on a single prompt without an in-phase part (a 20 ms sum without one is taken), between a pilot's 20 ms sums, or on a sum the loop coasted on |
+| `fading`, `coasting` | levels: the integrator is held; the last 20 ms sum was not taken (a dropped sync clears it, on the result that has event 4 for its last sum) |
 | `cn0`, `phase_lock`, `lock_valid`, `no_power` | of the last lock window closed (before the first, the C/N0 the loop was started with and no lock value); `no_power` counts the windows in a row without a lock value |
 
 - **Dumps that never came.** Up to `GAP_LIMIT`, 100 in a row, a loop rides through: its
@@ -1097,7 +1097,9 @@ nothing and gives the last result again without its events.
   change nothing in a loop's arithmetic. Told of it (`late_commit`), the loop says so in
   its next result, once.
 - **A window without power.** A lock window in which no prompt had power has no lock
-  value and is not bad on phase, and the C/N0 estimate stays where it stood. A loop whose
+  value and is not bad on phase, and the C/N0 estimate stays where it stood. After a
+  pilot's sync the lock value is of the 20 ms sums: a window in which none of them had
+  power has no lock value either, though its prompts move the C/N0. A loop whose
   input goes dead with its C/N0 above the loss limit therefore does not end by itself:
   `no_power` counts such windows in a row, and the channel's owner reads it.
 - **A sync on trial.** A pilot's secondary sync whose first `SYNC_CONFIRM_SUMS` (10)
@@ -1110,9 +1112,12 @@ nothing and gives the last result again without its events.
   phase-locked pilot in noise ([pyrx's pilot tracker](../pyrx/README.md#pilot-signals)
   has the counts): at 28 dB-Hz on GPS L5 the rule drops 431 of 452 wrong syncs, and none
   was taken from 32 dB-Hz up or on Galileo E5a.
-- **The code word's high part.** The channel takes only the low 32 bits of the code word
-  while it runs, and a tracked chip rate does not cross a multiple of a quarter of the
-  sample rate: a loop whose word would need another high part ends its track.
+- **The code word's high part.** A running channel is written two words a dump, the
+  carrier's and the low 32 bits of the code word; the high part is a frame of its own
+  ([Writes](#writes)) that is not sent then. A tracked chip rate does not cross a multiple
+  of a quarter of the sample rate: a loop whose word would need another high part ends
+  its track, and its last result has that word. Of two reasons on one dump the first
+  stands: a track whose lock is lost on such a dump has ended for its lock.
 
 ### The arithmetic
 
@@ -1246,9 +1251,11 @@ these are requirements, not properties of the core:
   prompts as `pyrx.tracking.track` does, and gives them with the result of the sync. From
   `T_SEC_SYNC` (1.5 s) into the channel, at each end of a code period, the in-phase prompts
   of the last periods, one per chip of the secondary code, are correlated with the code.
-  The sync is the first epoch k at which the correlation is `SEC_SYNC_RATIO` (0.8) of the
-  prompts' mean size or more while the Costas loop is phase-locked (cos 2φ of the last 100
-  prompts at least `SEC_SYNC_LOCK`, 0.5). The origin is k less the code's length plus 1,
+  The sync is the first epoch k at which none of those prompts is zero and the
+  correlation is `SEC_SYNC_RATIO` (0.8) of the prompts' mean size or more while the Costas
+  loop is phase-locked (cos 2φ of the last 100 prompts at least `SEC_SYNC_LOCK`, 0.5).
+  Epochs count from 0 here, so the result of the sync has `epoch` k + 1. The origin is k
+  less the code's length plus 1 (that result's `epoch` less the length),
   the epoch that carried chip 0, and the polarity is the correlation's sign: −1 when the
   loop has locked half a cycle from the pilot. From the next epoch on, the prompt of epoch
   n is multiplied by chip (n − origin) modulo the length and by the polarity, and the
