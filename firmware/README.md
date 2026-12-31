@@ -1,19 +1,22 @@
 # Firmware
 
-The receiver's microcontroller side, in C11. What exists is its first three layers: the
+The receiver's microcontroller side, in C11, described for whoever builds, tests or
+changes it: what each part does, what holds it to the model, and how to build it, test it
+on a host and run it on the two boards. It has three layers: the
 driver for the link to the FPGA core with the dump service on top of it, for a
 NUCLEO-H723ZG wired to the core's [LIFCL-40-EVN build](../fpga/targets/evn/README.md);
 the tracking loops of a channel, which make the step words of the next code period from
 each dump's sums; and the observation chain, which makes of the loops' results and the
 core's measurement latches the navigation data, the observations of every channel at the
 epochs of one receiver clock, a standalone fix of each epoch and a log of all of it.
-There is no acquisition here yet, and the loops do not steer a channel yet: the service
+There is no acquisition here, and the loops do not steer a channel: the service
 program commits steps from a fixed schedule where a loop would commit its own, so every
 dump the core must return is known from the model, and a run is judged dump for dump.
 Built with `LOOPS=1` it runs the loops beside that schedule, on recorded dumps kept in
 flash, and with `OBS=1` the observation chain as well, on a recorded session.
 
-Everything here runs on a host and against the simulated core, and the five programs have
+The link code, the core and the programs run on a host and against the simulated core
+(what touches the microcontroller's registers runs only on the boards), and the five programs have
 run on the two boards: the identity, playback and damaged-frame programs on the rows that
 [`fpga/README.md`](../fpga/README.md#master-timing-and-settings) records, with either
 mover, and the service program on the rows of [Measured times](#measured-times), where ten
@@ -35,7 +38,8 @@ firmware/
   targets/nucleo-h723zg/   the board (clocks, OCTOSPI, timer, console) and the programs
   targets/qemu-mps2-an500/ the replay programs of the loops and of the chain for an
                            emulated Cortex-M7
-  tests/                   the host tests; host/ drives the link code, cosim/ the simulated core
+  tests/                   the host tests; host/ drives the link code, the core and the
+                           chain, cosim/ the simulated core
   tools/                   generators, console checkers and row scripts for the board test,
                            and the log's converter
   third_party/             CMSIS core, STM32H7 device files, FreeRTOS kernel (submodules)
@@ -130,7 +134,7 @@ What holds the core to the model:
 | the host's, without optimization and with `-O2` (`make core-lib`) | every field of every result, the doubles bit for bit: the 37 [streams of record](../fpga/README.md#the-arithmetic) (1,422,452 dumps of two recordings), the 38 edge vectors, the limit cases, and dumps made by hand beside the model | `test_core_host.py` |
 | the host's under the address and undefined-behavior sanitizers (`make core-lib-sanitize`) | the edge vectors and a stream of record of each signal, run clean; sums far past the channel's width end the track and overflow nothing; an update given fewer sums than it reads stops the run | `test_sanitized.py` |
 | the Cortex-M7's objects, the ones a board's program links (`make core-objects`), in a replay program on QEMU's `mps2-an500` (`make replay-m7`) | every word, decision and event of every result of all 37 streams and 38 vectors, 1,460,754 dumps; the objects hold no fused multiply-add | `test_core_m7.py`, `test_core_objects.py` |
-| the service program with `LOOPS=1`, on the host and in the co-simulation | the loops' words equal to the excerpts', dump for dump; the restarts; a lost dump and a late commit told to the loop | `test_service_loops.py`, a case of `test_cosim.py` |
+| the service program with `LOOPS=1`, on the host and in the co-simulation | the loops' words equal to the excerpts', dump for dump, and the restarts, in both; a lost dump and a late commit told to the loop, on the host | `test_service_loops.py`, a case of `test_cosim.py` |
 
 On the Cortex-M7 the doubles are not compared: the processor's C library is another one
 than the host's, and its `atan` differs from the host's in the last place on some
@@ -211,8 +215,8 @@ What holds the chain to the model:
 | --- | --- | --- |
 | the host's, without optimization and with `-O2` (`make core-lib`) | the model's own cases, made by hand, with the core beside the model: every dump, block, set, epoch and fix goes to both, and each answer of the core's is the model's in every field, a double by its bits. Then whole sessions: the streams and latch sets of each [session of record](../fpga/README.md#observations-and-a-fix) through the loops, the decode, the store, the observations, the fix and the log give the session's log of record byte for byte, five logs | `test_obs_host.py`, `test_obs_consts.py` |
 | the host's under the address and undefined-behavior sanitizers (`make core-lib-sanitize`) | the same file once more, two of the sessions among its cases, run clean | `test_sanitized.py` |
-| the Cortex-M7's objects in a session program on QEMU's `mps2-an500` (`make session-m7`) | four sessions of record and one made by hand with lost dumps, late commits and a clock set again: the same records in the same order, every integer, flag and cause, and every pseudorange and phase bit for bit; the Doppler and the C/N0 within a millionth of a hertz and of a decibel, a fix within a millimeter | `test_obs_m7.py` |
-| the service program with `OBS=1`, on the host and in the co-simulation | the chain behind the service's own handlers writes the model's log of the session excerpt byte for byte at each rate, and so does a session made by hand that holds what the parked one does not (fades, a sum near the wrap, a window without lock, a dropped sync); a lost dump, dumps lost past the excerpt's end and a late commit reach it; a record that finds the console full is dropped whole and counted | `test_service_obs.py`, a case of `test_cosim.py` |
+| the Cortex-M7's objects in a session program on QEMU's `mps2-an500` (`make session-m7`) | four of the five sessions of record (the drive at ten epochs a second is left out: it adds minutes of emulation and no rule) and one made by hand with lost dumps, late commits and a clock set again: the same records in the same order, every integer, flag and cause, and every pseudorange and phase bit for bit; the Doppler and the C/N0 within a millionth of a hertz and of a decibel, a fix within a millimeter (3 mm for a clock, 1 mm/s for the velocity and the drift) | `test_obs_m7.py` |
+| the service program with `OBS=1`, on the host and in the co-simulation | on the host, the chain behind the service's own handlers writes the model's log of the session excerpt byte for byte at each rate, and so does a session made by hand that holds what the parked one does not (fades, a sum near the wrap, a window without lock, a dropped sync); a lost dump, dumps lost past the excerpt's end and a late commit reach it; a record that finds the console full is dropped whole and counted. Beside the simulated core the run ends before its first epoch, and its records are the log's header, once for each start of the excerpt | `test_service_obs.py`, a case of `test_cosim.py` |
 
 On the Cortex-M7 a pseudorange and a phase are made of integers and of sums and products
 that every binary64 rounds alike, so they are compared by their bits. The Doppler and the
@@ -391,9 +395,12 @@ model's is nothing to compare with either.
 
 ## Building and testing on a host
 
-The tests need a C compiler, `arm-none-eabi-gcc`, `qemu-system-arm`, the three submodules,
-Icarus Verilog and the Python environment of the [FPGA bench](../fpga/README.md#running-the-bench)
-(`pyrx`, `fpgamodel`, cocotb). From the repository root:
+The tests need `make`, a C compiler with the runtime of its address and
+undefined-behavior sanitizers, `arm-none-eabi-gcc` with its binutils, `qemu-system-arm`,
+the three submodules, Icarus Verilog and the Python environment of the
+[FPGA bench](../fpga/README.md#running-the-bench) (`pyrx` and `fpgamodel` with their
+`dev` extras, which bring cocotb and `ruff`). `.venv` in the commands of this page is
+that virtual environment, at the repository root. From the repository root:
 
 ```
 git submodule update --init
@@ -404,11 +411,14 @@ PYRX_CAPTURES=… PYRX_REQUIRE_CAPTURES=1 .venv/bin/pytest firmware/tests
 tests: the playback programs are built with their samples. The loops' tests read the
 streams of record from its `loops/record/`, and the service program with the loops is
 built with excerpts of them; both take a stream only when its bytes have the digest the
-repository lists for it, and so are the sessions, their logs and `pyrx`'s reference
-tracks read. Without the recordings, the streams, the cross compiler, the
-emulator, the submodules or a sanitizer runtime the tests that need them skip, and with
+repository lists for it. The chain's tests read the sessions of record and their logs
+from `loops/record/sessions/` and `loops/record/logs/` and `pyrx`'s reference tracks from
+`loops/frozen/`, by their digests as well, and the service program with the chain is
+built with an excerpt of one session. Without the recordings, the streams, the sessions,
+the cross compiler, the emulator, the submodules, `ruff` or a sanitizer runtime the tests
+that need them skip, and with
 `PYRX_REQUIRE_CAPTURES=1` they fail instead, so a gate run cannot pass by skipping. The run
-takes about twenty minutes, most of them the co-simulation (`tests/test_cosim.py`) and
+takes about twenty-seven minutes, most of them the co-simulation (`tests/test_cosim.py`) and
 the builds for the board (`tests/test_target_builds.py`).
 
 [`environment.txt`](environment.txt) is the record of the tools the tests' counts and the
@@ -419,11 +429,18 @@ emulator, the simulators, the FPGA tools and the Python packages, a version each
 with status 1 when one does: run it before a figure is measured again or held against one
 of this page. The record is written again, by the tool, when the rows are.
 
-The programs are built by `make` in `firmware/`, into `firmware/build/`:
+The programs are built by `make` in `firmware/`, into `firmware/build/`. The build runs
+the generators of `tools/`: `PYTHON` names an interpreter that has `pyrx` and `fpgamodel`
+(`python3` when it is not given), and `PYRX_CAPTURES` the recordings' directory, as for
+the tests. The service program serves its slots only with the settings of its rows
+([Service rows](#service-rows)), and the one flashed here is row B4; built for the boot
+clock it ends with `SETUP_FAILED`:
 
 ```
-make                                   # every program, with the default options
-make flash-service KERNEL=1 QUAD=1     # build one with options and flash it over the ST-LINK
+export PYRX_CAPTURES=…
+make PYTHON=../.venv/bin/python        # every program, with the default options
+# one program with options, built and flashed over the ST-LINK
+make PYTHON=../.venv/bin/python flash-service KERNEL=1 QUAD=1 CLOCK=pll PRESCALER=7 SSHIFT=1 IOSPEED=0
 ```
 
 Sources are compiled as `-std=c11 -Wall -Wextra -Werror -ffp-contract=off` (no fused
@@ -454,7 +471,7 @@ make CMSIS_CORE=<dir> CMSIS_DEVICE=<dir> FREERTOS_KERNEL=<dir>
 | `BULK`           | 0          | `service`: 1 writes a playback memory beside the service                                |
 | `STANDIN`        | 1          | `service`: 0 leaves out the stand-in for a loop's arithmetic                            |
 | `LOOPS`          | 0          | `service`: 1 runs the core's tracking loops in the stand-in's place                     |
-| `EXCERPT_DUMPS`  | 6900       | `service` with `LOOPS=1`: the dumps of each excerpt the loops run on (1000 with `OBS=1`) |
+| `EXCERPT_DUMPS`  | 6900       | `service` with `LOOPS=1`: the dumps of each excerpt the loops run on (1000 with `OBS=1`, when it is not given) |
 | `OBS`            | 0          | `service` with `LOOPS=1 SET_READ=1`: 1 runs the core's observation chain on a recorded session; on the board with `KERNEL=1` (with `KERNEL=0` the program refuses) |
 | `OBS_HZ`         | 10         | `service` with `OBS=1`: observations a second, 1, 2, 5 or 10                            |
 
@@ -495,14 +512,31 @@ What the tests cover:
   (`targets/nucleo-h723zg/console.c`, which knows no register) on a port that takes bytes
   at a set pace, with a second context that hands in records and sends wherever the
   queue's lock is free.
-- **The target builds.** `test_target_builds.py` builds every program with each option
-  and the service with one bench row's options in full;
+- **The target builds.** `test_target_builds.py` builds every program on one lane and on
+  four, with the PLL's clock and with the DMA mover; one program with each other option
+  of the lanes and of the run (`HEADER_ALT`, `SSHIFT`, `IOSPEED`, `PILOT`, `SECONDS`,
+  `STANDIN`, `BAUD`); the service program bare and under the kernel, there with and
+  without the sets and the bulk writes, with the loops in each shell and with the chain
+  at each rate; and the service with one bench row's options in full. It does not build
+  every combination.
   `test_sources.py` and `test_third_party.py` check what the sources and the build must and
   must not carry: which layer a file may include, that a program names no device, and
   that each submodule's checkout is its pinned commit with no file changed.
+- **The board's files.** Nothing runs them off the board, so they are held by what can be
+  counted or run without a register: `test_clock_tree.py` counts the two clock trees from
+  the numbers `board.c` writes, `test_ospi.py` runs the OCTOSPI mover's arithmetic and
+  holds the mover's uses of it by their text, and `test_capture.py` runs the read of the
+  dump line's captured rise on a model of the interrupt's latch, with a rise at every
+  place in it.
 - **The tools.** `test_tools.py` runs the console checkers on consoles written there, one
   that passes and the ways a console must not pass, and the row scripts against stand-ins
-  for the board.
+  for the board. `test_bench_programs.py` builds the board-test programs for the host
+  with the link's calls stood in for (`tests/host/bench_host.c`) and reads what each
+  prints of a call that failed.
+- **This page and the sources' form.** `test_readme.py` holds this page to the tree: the
+  files it names, the variable table, the examples of `make` (each passes the Makefile's
+  checks, and the one that is flashed is a row that held), the pins, the wires and the
+  links; every test file is named on it. `test_package.py` runs `ruff` over `firmware/`.
 - **The co-simulation.** `test_cosim.py` builds the programs for the host under the
   sanitizers, with
   `tests/cosim/board_cosim.c` in place of the board, and runs them against the RTL of the
@@ -663,9 +697,7 @@ slot's comparison rests until its excerpt starts over (but for a loop whose star
 refused, which has no words to compare and differs at every dump), so the checker computes from each
 slot's lost dumps, second by second, the fewest updates that can have been compared (all
 but those from the first update of a second with a lost dump to the end of the excerpt
-that second ends in), and a record that counts fewer gets no verdict. A record from before
-the `SERVICE` line named the excerpt's length is judged without that bound, and the
-verdict says so when a dump was lost.
+that second ends in), and a record that counts fewer gets no verdict.
 
 A row with `OBS=1` (and `OBS_HZ`) runs the observation chain as well
 ([In the service program](#in-the-service-program)). After the service's verdict the row
@@ -815,9 +847,8 @@ lanes, row D with each mover:
   25.1 % of the processor where the blocking mover takes 32.2 %, and on one lane 23.7 %
   against 48.3 %, with the same record of commits; its latency is a little longer (a
   median of 31 us against 27 us). The service rows from D on use it, and row D holds
-  with the blocking mover too. `MOVER` still defaults to `blocking`, the mover without an
-  interrupt in its path, which the link rows were first passed with; they pass with
-  either.
+  with the blocking mover too. `MOVER` defaults to `blocking`, the mover without an
+  interrupt in its path; the link rows pass with either.
 - **What the DMA mover showed** on the way (probe builds, the peripheral's registers read
   over the debug port): a channel enabled while the OCTOSPI is still in write mode moves
   bytes out of an empty FIFO before the read begins, so the read mode is set first; the
@@ -838,19 +869,20 @@ lanes, row D with each mover:
 - **The clock ratio.** The FPGA's oscillator wanders: the ratio measured over one second
   differed from the next second's by up to 423 parts per million, and over ten minutes it
   ranged over 995. The rule's margin for the ratio's error is 2,000 parts per million of
-  the time allowed, 2 us at the default period. The table's rows ran with 50, and with a
-  guard that took a measurement only when the one before agreed to one part in 8192,
+  the time allowed, 2 us at the default period. The rows of the first table ran with a
+  margin of 50 and a guard of one part in 8192 between a measurement and the one before,
   which a third of the seconds missed, so that the ratio in use was up to 7 s old; in
   those rows no commit at the default period finished later than 0.44 ms after its
   evidence, of the 0.98 ms allowed.
 - **The dump line.** With the wire off the capture input, row D's build took no capture in
   ten seconds and marked its commits (the kernel then wakes on its tick alone, a
   millisecond, which is longer than the period), and lost dumps, each counted; nothing was
-  wrong without a mark. The input is pulled down since. A slot left unserved, whose dump
+  wrong without a mark. The input has a pull-down, so a line that is not wired reads low
+  and has no edges. A slot left unserved, whose dump
   holds the line high for good, leaves the served slots without captures: under the
   kernel they are served on the tick and their commits marked, and the run goes to its
   end.
-- **The link's limits** are the values `LINK_CONFIG_DEFAULT` had before the run; nothing
+- **The link's limits** are `LINK_CONFIG_DEFAULT`'s, unchanged by the runs: nothing
   measured asks for another. A read frame is sent at most 4 times: in the rows above no
   read failed its check, among more than 17 million dump bursts. A frame may take 1 ms and
   20 us a word: the longest frame the programs send, 256 words on one lane at 4.27 MHz,
@@ -865,7 +897,8 @@ lanes, row D with each mover:
 
 ### With the tracking loops
 
-The service rows again with the loops' core in the tree: first with the stand-in, then
+The service rows again on the program that can be built with the loops' core: first with
+the stand-in, then
 built with `LOOPS=1`, a loop of the core on every slot in the stand-in's place, on its
 excerpt of a stream of record (four slots GPS L1 C/A, three GPS L5, three Galileo E5a).
 Both tables have the configuration of the rows above: the ten-channel image with its
@@ -1010,8 +1043,8 @@ served meanwhile.
   with their excerpts' words in these rows. Row D with the loops alone, built from the
   same sources, holds as before with each mover: 613,258 and 613,398 updates
   compared, the loops at 2.74 % of the processor and 2.68 us an update (2.59 % and
-  2.53 us in the table above, measured before the loop gained its check of a sum past
-  the channel's limit, its one change since). With the chain the loops' excerpts are
+  2.53 us in the table above, whose loop had no check of a sum past the channel's limit,
+  the one difference between the two). With the chain the loops' excerpts are
   1,000 dumps and the loops take 2.73 to 2.83 %.
 - **The chain's time.** At a dump a millisecond the chain takes 1.15 to 1.34 % of the
   processor at every rate, nearly all of it where the dumps are served: the decode's
@@ -1071,5 +1104,6 @@ Three submodules under `third_party/`, each at a release tag and none of them ch
 | `cmsis-device-h7` | [STMicroelectronics/cmsis_device_h7](https://github.com/STMicroelectronics/cmsis_device_h7)   | `277b283` (`v1.10.8`)          | Apache-2.0 | the STM32H723 register header, startup and system files |
 | `freertos-kernel` | [FreeRTOS/FreeRTOS-Kernel](https://github.com/FreeRTOS/FreeRTOS-Kernel)                       | `8959280` (`V11.3.3`)          | MIT        | the kernel and its `ARM_CM7/r0p1` port               |
 
-The linker script, the C start-up code and the kernel's configuration are this tree's own
-(`targets/nucleo-h723zg/h723zg.ld`, `crt.c`, `FreeRTOSConfig.h`).
+The linker script, the empty `_init` that the device's startup file calls and the kernel's
+configuration are this tree's own (`targets/nucleo-h723zg/h723zg.ld`, `crt.c`,
+`FreeRTOSConfig.h`).
