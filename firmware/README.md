@@ -718,10 +718,17 @@ captured rise of `DUMP_IRQ` under the kernel, where the link task wakes on it, a
 read of `DUMP_PENDING` in the bare loop, which reads without a pause and takes no capture.
 The program prints the median and the 99th percentile of each second's latencies, from a
 histogram with bins of 3.9 us (the bin's upper edge; a bin counts to 65,535 and stays
-there), and the second's longest; the table
+there; the last bin holds every latency from 0.996 ms on, and a median or percentile
+that falls in it is given as the second's longest), and the second's longest; the table
 gives the median of the seconds' medians, the largest of their 99th percentiles and the
 longest of the run. The link's share is the part of a second the link's owner was at work,
-the run's mean. A second's lines hold what was gathered since the lines before them: when
+the run's mean, counted from where the run's seconds begin (the setup is no part of the
+first). In the bare loop it is the time of the passes that took a dump or sent a frame of
+a request. Under the kernel it is the link task's time, and an interrupt's time goes to
+the task it interrupted: with the DMA mover the link task sleeps over a frame, the
+interrupts that end the frame fall on the task that runs meanwhile, most often the idle
+task, and their time is in no share. It has not been measured, so the two movers' shares
+differ by more than the movers do. A second's lines hold what was gathered since the lines before them: when
 the report comes late they hold more than a second, a report less than two seconds late
 is followed by the next at once, and one later than that takes the number of the second
 it ends in, so that the numbers between are missing from the console and the run gets no

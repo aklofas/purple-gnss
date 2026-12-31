@@ -723,13 +723,13 @@ def test_a_dump_that_came_a_second_time_is_no_overload():
     core.faults = {n + 2: Step("write")}  # the acknowledgment does not arrive
     core.clock = e + 500
     assert svc.run() == OK
-    assert svc.counts == {"overloads": 0, "repeats": 0, "torn": 0, "seen": 1}
+    assert svc.counts == {"overloads": 0, "repeats": 0, "torn": 0, "seen": 1, "frames": 0}
     # the dump is still held long after the deadline, and has been handed out: nothing is
     # served late
     core.land(K, n=0)
     core.clock = e + 50_000
     assert svc.run() == OK
-    assert svc.counts == {"overloads": 0, "repeats": 0, "torn": 0, "seen": 2} and len(svc.dumps) == 1
+    assert svc.counts == {"overloads": 0, "repeats": 0, "torn": 0, "seen": 2, "frames": 0} and len(svc.dumps) == 1
 
 
 def test_a_dump_after_lost_ones_is_marked_and_no_overload():

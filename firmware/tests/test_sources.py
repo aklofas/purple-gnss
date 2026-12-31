@@ -222,6 +222,20 @@ def test_the_kernel_s_shell_sets_no_run_up_over_the_chain_s_work():
     assert shell.count("service_setup(") == 1
 
 
+def test_the_kernel_s_shares_begin_where_the_run_s_seconds_do():
+    # what ran before (the open, the setup, the run before) is no part of the first second
+    text = (TARGET / "service_rtos.c").read_text()
+    clear = re.search(r"static void shares_begin\(void\)\n\{(.*?)\n\}", text, re.DOTALL).group(1)
+    assert "taskENTER_CRITICAL();" in clear and "link_ran_ = busy_ran_ = 0;" in clear
+    assert "since_ = board_now();" in clear
+    loop = text[text.index("while (!service_done()") : text.index("link_service_stop();")]
+    begin = re.search(r"if \(!timed && service_running\(\)\) \{\s+timed = 1;\s+shares_begin\(\);", loop)
+    assert begin and loop.index("status = service_pass();") < begin.start() < loop.index("if (service_second())")
+    # and each run begins its own
+    setup = text.index("&& service_setup(")
+    assert text.index("timed = 0;", setup) < text.index("while (!service_done()", setup)
+
+
 def test_the_kernel_s_link_task_gives_up_a_tick_when_a_pass_gave_up():
     # A pass that returns with dumps pending is called again at once, and the line never
     # falls: without the tick the tasks below never run, and a run that asks too much

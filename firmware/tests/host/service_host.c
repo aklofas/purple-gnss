@@ -30,6 +30,8 @@ uint64_t service_host_ratio(void);
 void service_host_waits(int k, uint32_t count);
 void service_host_level(uint16_t addr, int write_status, int read_status, int taken);
 void service_host_read_failures(uint32_t n);
+void service_host_pass(int take, uint32_t frames, link_ticks ticks, uint32_t dump);
+struct link_request *service_host_taken(void);
 
 void service_host_clock(link_ticks step)
 {
@@ -237,8 +239,41 @@ void link_set_begin(struct link_set_job *j, uint32_t mask, struct link_meas *out
     j->out = out;
 }
 
+/* What the next pass does, as a pass of the link's can: take a request, which is kept for
+   the test to answer; send frames of a request; take slot 0's dump `dump` (0: none). And
+   the ticks it takes. */
+static int pass_take_;
+static uint32_t pass_frames_, pass_dump_;
+static link_ticks pass_ticks_;
+static struct link_request *taken_;
+
+void service_host_pass(int take, uint32_t frames, link_ticks ticks, uint32_t dump)
+{
+    pass_take_ = take;
+    pass_frames_ = frames;
+    pass_ticks_ = ticks;
+    pass_dump_ = dump;
+}
+
+/* The request the last pass that took one was given. */
+struct link_request *service_host_taken(void)
+{
+    return taken_;
+}
+
 int link_service_pass(void)
 {
+    if (pass_take_) {
+        taken_ = cfg_->next_request(cfg_->request_ctx);
+    }
+    counts_.frames += pass_frames_;
+    if (pass_dump_) {
+        service_host_dumps(1u, pass_dump_, 1, 0);
+    }
+    now_ += pass_ticks_;
+    pass_take_ = 0;
+    pass_frames_ = pass_dump_ = 0;
+    pass_ticks_ = 0;
     return LINK_OK;
 }
 

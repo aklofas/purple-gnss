@@ -287,6 +287,7 @@ struct link_service_counts {
     uint32_t overloads;   /* dumps taken in a service begun after the slot's deadline */
     uint32_t repeats;     /* pairs a check sent again: one a slot and a check */
     uint32_t torn, seen;  /* dump reads that were torn; dumps that came a second time */
+    uint32_t frames;      /* frames of requests the passes sent, or tried to */
 };
 const struct link_service_counts *link_service_counts(void);
 
