@@ -364,6 +364,35 @@ def test_a_block_with_another_count_is_dropped():
     assert decode_block(week_end, 0, 0, 0, 4, 1) is None
 
 
+def _chained(frames):
+    """The bits of (ID, TOW count, fields) subframes, each one's parity chained from the last."""
+    out, d29, d30 = [], 0, 0
+    for sf_id, count, fields in frames:
+        out.append(encode_subframe(sf_id, count, fields, d29, d30))
+        d29, d30 = int(out[-1][298]), int(out[-1][299])
+    return np.concatenate(out)
+
+
+def test_a_count_past_the_week_s_last_is_no_count():
+    # a HOW has room for counts to 131,071 and a week has 100,800 of them: one past the
+    # week's last names the time of the count a week of counts lower, and is none
+    counts = WEEK_S // 6
+    assert counts == 100_800
+    b = _chained([(1, 5044, SF1), (2, 5045, SF2), (3, 5046 + counts, SF3), (1, 5047, SF1)])
+    assert decode_block(b, 600, int(b[598]), int(b[599]), 4, 5046) is None
+    assert decode_block(b, 300, int(b[298]), int(b[299]), 4, 5045).sf_id == 2
+    stream = bit_sync(_prompts(b, phase=0, tail=40), 0)
+    assert [(s.sf_id, s.tow_s) for s in frame_sync(stream, prn=4)] == [
+        (1, 30258), (2, 30264), (1, 30276)
+    ]  # fmt: skip
+    # nor does it begin a frame: 100,800 and 1 are no week's end, 100,799 and 0 are one
+    for count, verified in ((counts, False), (counts - 1, True)):
+        b = _chained([(3, count, SF3), (1, (count + 1) % counts, SF1)])
+        assert (header_pair(b, 0) is not None) == verified, count
+    b = _chained([(2, 5045 + counts, SF2), (3, 5046 + counts, SF3)])
+    assert header_pair(b, 0) is None
+
+
 def test_a_header_pair_needs_one_of_the_five_subframe_ids():
     # the ID is three bits of the HOW; a header that passes parity with 0, 6 or 7 there is
     # not a subframe's

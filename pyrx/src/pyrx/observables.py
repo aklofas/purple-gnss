@@ -107,6 +107,7 @@ from pyrx._obstime import (  # noqa: F401
     TRAVEL_TIME_MIN,
     TRAVEL_TIME_NOMINAL,
     _agreeing,
+    _around_the_week,
     _majority,
     _one_week,
     _origin_week,
@@ -374,6 +375,11 @@ def _prepared(tr: TrackResult, run: Run) -> _Pilot | None:
     own_time = spec.time_source == "secondary"
     if own_time:
         period = len(spec.secondary(tr.prn)) * CA_PERIOD
+        if period < SECONDARY_TIME:
+            raise ValueError(
+                f"{tr.signal}: a secondary code of {1e3 * period:.0f} ms is too short "
+                f"to give a pilot its time ({1e3 * SECONDARY_TIME:.0f} ms at least)"
+            )
         time0 = _secondary_time0(tr, starts, run.rx0, period)
     else:
         l1 = [(tc, tt) for l1_tr, _, tc, tt in run.chans if l1_tr.prn == tr.prn]

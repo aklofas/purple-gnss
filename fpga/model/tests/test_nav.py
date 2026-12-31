@@ -125,6 +125,29 @@ def test_a_prompt_of_zero_has_no_sign():
     assert steps[-1].events == NAV_EV_PHASE and steps[-1].phase == BIT_START % 20
 
 
+def test_a_count_past_the_week_s_last_is_no_count():
+    # the third subframe's HOW says 105,846 where 5,046 is due: the time of 5,046, and no
+    # count of a week. Its block is dropped on its own, and the pair of headers it makes
+    # with the next subframe names nothing, so the frame and the tag stay
+    frames = handmade.subframes(5044, 6)
+    frames[2] = (frames[2][0], 5046 + TOW_COUNTS, frames[2][2])
+    _, steps = run(handmade.lnav_prompts(frames, PHASE, START))
+    blocks = [s.block for s in steps if s.block is not None]
+    assert [b.tow_count for b in blocks] == [5044, 5045, 5047, 5048, 5049]
+    assert at(steps, NAV_EV_TAG_DROPPED) == [] and len(at(steps, NAV_EV_TAG)) == 1
+    assert steps[-1].tagged
+    # and such a count names no frame: the pair after it does, a subframe later. The
+    # first count past the week's last, where a week's last count is followed by 0,
+    # is one of them
+    for count in (5044, 0):
+        frames = handmade.subframes(count, 5)
+        frames[0] = (frames[0][0], count + TOW_COUNTS, frames[0][2])
+        _, steps = run(handmade.lnav_prompts(frames, PHASE, START))
+        blocks = [s.block for s in steps if s.block is not None]
+        assert [b.tow_count for b in blocks] == [count + i for i in (1, 2, 3, 4)]
+        assert at(steps, NAV_EV_TAG) == [handmade.first_dump(START, 1) + PAIR - 1]
+
+
 def test_prompts_of_one_count_carry_the_data():
     frames = handmade.subframes(5044, 3)
     _, steps = run(handmade.lnav_prompts(frames, PHASE, START, amplitude=1))

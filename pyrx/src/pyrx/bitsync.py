@@ -114,8 +114,9 @@ def header_pair(b: np.ndarray, p: int) -> tuple[int, int, int, int] | None:
     TOW count, subframe ID): the two bits before it, which the parity of its first word
     chains from (zeros where `b` does not hold them), and what its HOW says. None unless
     the preamble stands there and one subframe later, the TLM and HOW words of both pass
-    parity, the ID is valid and the second TOW count is the first plus one, and where `b`
-    does not hold the second TLM and HOW in full."""
+    parity, the ID is valid, the TOW count is one of a week's (a HOW has room for more)
+    and the second is the first plus one, and where `b` does not hold the second TLM and
+    HOW in full."""
     q = p + SUBFRAME_BITS
     if p < 0 or q + 2 * WORD_BITS > len(b):
         return None
@@ -126,7 +127,9 @@ def header_pair(b: np.ndarray, p: int) -> tuple[int, int, int, int] | None:
     how_next = decode_how(b[q : q + 30], b[q + 30 : q + 60], int(b[q - 2]), int(b[q - 1]))
     if how is None or how_next is None:
         return None
-    if not 1 <= how[1] <= 5 or how_next[0] != (how[0] + 1) % TOW_COUNTS:
+    if not 1 <= how[1] <= 5 or how[0] >= TOW_COUNTS:
+        return None
+    if how_next[0] != (how[0] + 1) % TOW_COUNTS:
         return None
     return d29, d30, how[0], how[1]
 
@@ -139,10 +142,13 @@ def decode_block(b, p: int, d29: int, d30: int, prn: int, count: int) -> Subfram
     if p < 0 or p + SUBFRAME_BITS > len(b):
         return None
     sf = decode_subframe(b[p : p + SUBFRAME_BITS], d29, d30, prn)
-    # parity is a weak code: a block can pass it with a changed count
-    if sf is None or sf.tow_s != (count * SUBFRAME_S - SUBFRAME_S) % WEEK_S:
+    if sf is None:
         return None
-    return sf
+    # parity is a weak code: a block can pass it with a changed count. The count itself is
+    # compared, not its time: a HOW can hold a count past the week's last, which names
+    # the time of a count a week of counts lower
+    how = decode_how(b[p : p + WORD_BITS], b[p + WORD_BITS : p + 2 * WORD_BITS], d29, d30)
+    return sf if how[0] == count else None
 
 
 def frame_sync(stream: BitStream, prn: int = 0) -> list[Subframe]:
