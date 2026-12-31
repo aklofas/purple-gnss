@@ -482,7 +482,8 @@ def near_the_wrap(before: int | None) -> SimpleNamespace:
 # own one, 4 ticks, and 2,000 parts per million of a period of 40,000 ticks
 SERVICE_MARGIN_NS = 13 * 10 + 4 + 80
 # nanoseconds from the last SCK edge of the held pair's frame to the strobe of its dump
-AROUND_THE_WRAP = (30_000, 500, 400, 160, 70, 58, 56, 54, 52, 50, 0, -20)
+# (the points from 340 to 220 lie where a margin taken with the wrong sign moves the rule's turn)
+AROUND_THE_WRAP = (30_000, 500, 400, 340, 300, 260, 220, 160, 70, 58, 56, 54, 52, 50, 0, -20)
 
 
 def test_a_pair_the_core_took_late_is_never_shown_in_time():
