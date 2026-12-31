@@ -2,7 +2,8 @@
 
 Follows RTKLIB's `lambda.c` step for step (LDLᵀ factorization from the last row,
 integer Gauss transformations with permutations, depth-first search keeping the
-`m` best candidates), so the ratio test sees the same candidates as RTKLIB.
+`m` best candidates), so the ratio test sees the same candidates as RTKLIB. RTKLIB's
+copyright notice and license are in `NOTICE` at the repository's root.
 """
 
 from math import floor, sqrt
