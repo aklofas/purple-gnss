@@ -163,12 +163,17 @@ static int phase_, asked_, request_out_, traffic_asked_, traffic_out_, bulk_data
 static struct link_request *(*traffic_take_)(void);
 static void (*traffic_done_)(void);
 static uint32_t slot_next_, words_[2], requests_[3], set_seq_;
+/* The link's count of failed read frames runs on from run to run: where it stood at the
+   last second printed, and at that of the run before, from which this run's are counted
+   (the reads of this run's open among them). */
+static uint32_t failures_seen_, failures_before_;
 static const char *halt_name_;
 static uint32_t halt_words_[2], halt_n_;
 /* the clocks' ratio from the event input's stamps: the ticks between two edges, or 0 when
    the shell gives the ratio; the four words of a stamp, the first three read */
 static struct link_ratio stamp_;
 static uint32_t edge_ticks_, stamp_words_[4];
+static uint32_t stamp_seq_;     /* the event number read last in this run; 0: none */
 static int stamp_half_;
 static link_ticks stamp_due_, measure_end_, setup_end_, ratio_at_;
 static struct link_meas set_[FPGA_N_SLOTS];
@@ -509,6 +514,7 @@ static void stamp_done(int status)
        agree */
     stamp_due_ = board_now() + (phase_ == RUN ? second_ticks_ : edge_ticks_);
     if (status == LINK_OK) {
+        stamp_seq_ = stamp_words_[0];
         /* the ratio taken, the one in use, or none once that is too old */
         if (link_ratio_words(&stamp_, stamp_words_, edge_ticks_)) {
             ratio_at_ = board_now();
@@ -523,7 +529,7 @@ static void stamp_done(int status)
     } else if (due(measure_end_)) {
         /* no two stamps: the event input has no edges, or the two clocks' ratio is not
            one this program can use. No slot is programmed. */
-        halt("RATIO_FAILED", stamp_words_[0], 0, 1);
+        halt("RATIO_FAILED", stamp_seq_, 0, 1);
     }
 }
 
@@ -596,6 +602,9 @@ static void request_done(void *ctx, struct link_request *r, int status)
         stamp_due_ = second_due_;
         break;
     case MEAS_PERIOD:
+        if (status != LINK_OK) {
+            break;      /* asked again: without the period no strobe comes */
+        }
         phase_ = RUN;
         set_due_ = board_now();
         break;
@@ -660,6 +669,7 @@ int service_setup(const struct link_session *s, int (*irq_level)(void), int (*ir
 {
     /* input 1 is complex; the event input stamps rising edges */
     static const uint32_t input_fmt = 2u, enable = FPGA_CTRL_ENABLE, evt = FPGA_EVT_ENABLE;
+    uint32_t back = 0;
     int status;
 
     if (!fits(s)) {
@@ -673,6 +683,8 @@ int service_setup(const struct link_session *s, int (*irq_level)(void), int (*ir
     running_ = pending_report_ = done_ = idle_ = request_out_ = traffic_out_ = bulk_data_ = stamp_half_ = 0;
     have_stacks_ = 0;
     memset(&stamp_, 0, sizeof stamp_);
+    stamp_seq_ = 0;
+    failures_before_ = failures_seen_;
     stamp_.rated = (((uint64_t)board_transport.ticks_per_ms * 1000u) << 32) / SERVICE_SAMPLE_HZ;
     edge_ticks_ = ticks_per_edge;
     ratio_ = 0;
@@ -733,6 +745,15 @@ int service_setup(const struct link_session *s, int (*irq_level)(void), int (*ir
     /* The samples run before the first slot does, so each slot starts where its own
        enable lands and the slots' periods lie apart. */
     status = link_write(FPGA_INPUT_FMT, &input_fmt, 1, 0);
+    if (status == LINK_OK) {
+        /* Read back: with a format the core did not take, the slots of input 1 would run
+           on samples read as real, every frame in order and no slot marked. */
+        status = link_read(FPGA_INPUT_FMT, &back, 1, 0);
+        if (status == LINK_OK && back != input_fmt) {
+            refused("INPUT_FMT", back);
+            return -1;
+        }
+    }
     if (status == LINK_OK) {
         status = link_write(FPGA_CTRL, &enable, 1, 0);
     }
@@ -877,7 +898,8 @@ int service_second(void)
     } else {
         r->status = r->status2 = 0xFFFFFFFFu;
     }
-    r->read_failures = link_read_failures();
+    failures_seen_ = link_read_failures();
+    r->read_failures = failures_seen_ - failures_before_;
     r->counts = *link_service_counts();
     r->captures = captures_;
     r->ratio = ratio_;

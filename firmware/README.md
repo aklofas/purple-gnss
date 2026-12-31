@@ -578,7 +578,13 @@ The run judged is the first one after the last banner in the record, which is th
 the row's restart began: what an earlier program sent comes before that banner. A record
 without the banner, or whose first run after it ended in a failure (`SETUP_FAILED`,
 `RATIO_FAILED`, `OPEN_FAILED` and the like) or without its `END` line, gets no verdict,
-with the line the run ended on. A run that the session's end cut (the core was reset or
+with the line the run ended on. A setup the core does not take is refused before a slot
+is programmed: `REFUSED WRITE` with the status of the level write that failed, or
+`REFUSED INPUT_FMT` with the format the core holds in place of the one written, which
+the setup reads back (with another format the pilot slots would run on samples read as
+real, and no mark would say so). The failed reads a run prints are its own, the reads of
+its open among them: the link's count runs on from run to run. A run that the session's
+end cut (the core was reset or
 loaded anew under it) ends with `SESSION_OVER` and the session's number; such a run
 anywhere after the judged one makes the row not hold. A fault of the processor is such a
 line, in every program: `FAULT` and six words (the address of the instruction that faulted, the return

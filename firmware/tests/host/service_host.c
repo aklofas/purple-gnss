@@ -28,6 +28,8 @@ void service_host_dumps(uint32_t slots, uint32_t first, uint32_t n, uint32_t str
 const struct link_service_cfg *service_host_cfg(void);
 uint64_t service_host_ratio(void);
 void service_host_waits(int k, uint32_t count);
+void service_host_level(uint16_t addr, int write_status, int read_status, int taken);
+void service_host_read_failures(uint32_t n);
 
 void service_host_clock(link_ticks step)
 {
@@ -183,12 +185,41 @@ int link_service_check(void)
     return LINK_OK;
 }
 
+/* The setup's level writes: one address can be made to answer its write or its read with
+   a status, or to take no write (the frame goes out, and the core holds its reset value). */
+static uint16_t odd_addr_;
+static int odd_write_, odd_read_, odd_taken_ = 1;
+static uint32_t input_fmt_;
+
+void service_host_level(uint16_t addr, int write_status, int read_status, int taken)
+{
+    odd_addr_ = addr;
+    odd_write_ = write_status;
+    odd_read_ = read_status;
+    odd_taken_ = taken;
+}
+
 int link_write(uint16_t addr, const uint32_t *words, uint32_t n, int incr)
 {
-    (void)addr;
-    (void)words;
     (void)n;
     (void)incr;
+    if (addr == odd_addr_ && odd_write_ != LINK_OK) {
+        return odd_write_;
+    }
+    if (addr == FPGA_INPUT_FMT) {
+        input_fmt_ = addr == odd_addr_ && !odd_taken_ ? 0u : words[0];
+    }
+    return LINK_OK;
+}
+
+int link_read(uint16_t addr, uint32_t *words, uint32_t n, int incr)
+{
+    (void)n;
+    (void)incr;
+    if (addr == odd_addr_ && odd_read_ != LINK_OK) {
+        return odd_read_;
+    }
+    words[0] = addr == FPGA_INPUT_FMT ? input_fmt_ : 0u;
     return LINK_OK;
 }
 
@@ -217,9 +248,17 @@ int link_counters(struct link_counters *out)
     return LINK_OK;
 }
 
+static uint32_t read_failures_;
+
+/* What the link's count of failed read frames stands at. */
+void service_host_read_failures(uint32_t n)
+{
+    read_failures_ = n;
+}
+
 uint32_t link_read_failures(void)
 {
-    return 0;
+    return read_failures_;
 }
 
 const struct link_service_counts *link_service_counts(void)
