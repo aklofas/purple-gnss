@@ -53,7 +53,7 @@ def console_port() -> str:
         return port
     found = sorted(glob.glob("/dev/serial/by-id/*STLINK*-if02"))
     if len(found) != 1:
-        raise SystemExit(f"{len(found)} ST-LINK consoles under /dev/serial/by-id: name one with PORT")
+        refuse(f"{len(found)} ST-LINK consoles under /dev/serial/by-id: name one with PORT")
     return found[0]
 
 

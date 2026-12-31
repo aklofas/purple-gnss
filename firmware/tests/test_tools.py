@@ -4,6 +4,7 @@ passes, and the ways a console must not pass."""
 import ast
 import dataclasses
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -308,15 +309,58 @@ def test_a_pass_cut_short_by_the_next_is_judged_as_it_stands(monkeypatch, capsys
     assert check.log_passes(text) == [cut, good]
     assert [judge_playback(lines) for lines in check.log_passes(text)] == [False, True]
     capsys.readouterr()
-    # the console: the first pass that starts after the port opens, cut or whole
-    read = []
-    for lines in ([*good[5:], *cut, *good], [*good[5:], *good, *cut]):
-        monkeypatch.setitem(sys.modules, "serial", types.SimpleNamespace(Serial=lambda *_, lines=lines, **__: FakePort(lines)))
-        read.append(check.read_pass("port", timeout=1.0))
-    assert read == [cut, good]
-    monkeypatch.setitem(sys.modules, "serial", types.SimpleNamespace(Serial=lambda *_, **__: FakePort(good[:9])))
-    with pytest.raises(SystemExit, match="no whole pass on port in 0 s"):
+    # the console: the first pass that starts after the port opens, when it comes whole
+    def port(lines):
+        monkeypatch.setitem(sys.modules, "serial", types.SimpleNamespace(Serial=lambda *_, **__: FakePort(lines)))
+
+    port([*good[5:], *good, *cut])
+    assert check.read_pass("port", timeout=1.0) == good
+    # one that another pass line cuts short is no pass read: the board started again, or
+    # lines were lost, and neither says how the link did
+    port([*good[5:], *cut, *good])
+    with pytest.raises(check.NoPass, match="the pass on port was cut short by another after 2 lines: pass 0x00000001; WRITE_FAILED"):
+        check.read_pass("port", timeout=1.0)
+    port(good[:9])
+    with pytest.raises(check.NoPass, match="no whole pass on port in 0 s"):
         check.read_pass("port", timeout=0.3)
+
+    def gone(*_, **__):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setitem(sys.modules, "serial", types.SimpleNamespace(Serial=gone))
+    with pytest.raises(check.NoPass, match="port could not be read: .*Input/output error"):
+        check.read_pass("port")
+
+
+@pytest.mark.parametrize(("tool", "expected", "console_of"), [
+    (check, ("expected.json", EXPECTED), playback_console),
+    (check_l5, ("expected_l5.json", None), None),
+])  # fmt: skip
+def test_a_checker_s_status_tells_a_pass_that_fails_from_none_read(tmp_path, monkeypatch, capsys, tool, expected, console_of):
+    name, content = expected
+    good = console_of() if console_of else two_band_console()
+    (tmp_path / name).write_text(json.dumps(content or EXPECTED_L5))
+    monkeypatch.setattr(tool, "BUILD", tmp_path)
+    args = ["--channels", "2", "--build-id", f"{BUILD_ID:X}", "--options", *map(str, ROW), "--port", "port"]
+
+    def status(lines):
+        monkeypatch.setitem(sys.modules, "serial", types.SimpleNamespace(Serial=lambda *_, **__: FakePort(lines)))
+        # the checker's clock: a hundredth of a second a line read, and no waiting
+        monkeypatch.setattr(check, "time", types.SimpleNamespace(time=itertools.count(0, 0.01).__next__))
+        return tool.main(args), capsys.readouterr().out.splitlines()[-1]
+
+    assert status(good) == (0, "PASS")
+    assert status(replaced(good, f"PASS_READ_FAILURES {word(0)}", f"PASS_READ_FAILURES {word(1)}")) == (1, "FAIL")
+    assert status([]) == (2, "NO PASS READ (no whole pass on port in 20 s)")
+    assert status([*good[:6], *good])[0] == 2
+    # and so does a host without the one console to read
+    monkeypatch.delenv("PORT", raising=False)
+    for found in ([], ["a-STLINK-if02", "b-STLINK-if02"]):
+        monkeypatch.setattr(paths.glob, "glob", lambda _, found=found: found)
+        with pytest.raises(SystemExit) as e:
+            tool.main(args[:-2])
+        assert e.value.code == 2
+        assert capsys.readouterr().err == f"{len(found)} ST-LINK consoles under /dev/serial/by-id: name one with PORT\n"
 
 
 @pytest.mark.parametrize(("tool", "expected", "console_of"), [
@@ -1583,7 +1627,8 @@ def test_a_checker_that_cannot_judge_says_so_with_status_2(tmp_path, monkeypatch
 def loader_tree(tmp_path):
     """A copy of the loader and the playback row scripts in a tree of its own, whose build
     directory they write, with stand-ins for the loader, make and the interpreter that
-    write down how they were called; and a function that makes an image's directory."""
+    write down how they were called (the checkers' stand-in exits with CHECK_EXIT of the
+    environment); and a function that makes an image's directory."""
     tools = tmp_path / "firmware" / "tools"
     tools.mkdir(parents=True)
     for script in ("load.sh", "bench.sh", "bench_l5.sh"):
@@ -1591,7 +1636,8 @@ def loader_tree(tmp_path):
     calls, bin_ = tmp_path / "calls", tmp_path / "bin"
     bin_.mkdir()
     for name, body in (("openFPGALoader", f'echo "loader $*" >> {calls}\nexit ${{LOADER_EXIT:-0}}\n'), ("lsusb", ""), ("sleep", ""),
-                       ("make", "echo verified successfully\n"), ("python-stub", f'echo "python $*" >> {calls}\n')):  # fmt: skip
+                       ("make", "echo verified successfully\n"),
+                       ("python-stub", f'echo "python $*" >> {calls}\ncase $1 in tools/check*) exit ${{CHECK_EXIT:-0}} ;; esac\n')):  # fmt: skip
         (bin_ / name).write_text("#!/bin/sh\n" + body)
         (bin_ / name).chmod(0o755)
     images = tmp_path / "images"
@@ -1676,6 +1722,33 @@ def test_a_playback_row_holds_its_passes_to_the_image_on_record(tmp_path, script
     # an image named by hand is not held to the record's kind, unless its kind is named too
     assert checked(CHANNELS="10", BUILD_ID="1b859a70") == f"python tools/{checker} --channels 10 --build-id 1b859a70" + asked
     assert checked(CHANNELS="10", BUILD_ID="1b859a70", KIND="full").endswith(" --build-id 1b859a70 --kind full" + asked)
+
+
+@pytest.mark.parametrize(("script", "name"), [("bench.sh", "bench"), ("bench_l5.sh", "bench-l5")])
+def test_a_playback_row_tells_a_pass_that_fails_from_a_run_that_does_not_count(tmp_path, script, name):
+    tools, calls, env, image = loader_tree(tmp_path)
+    image("n10")
+    subprocess.run(["bash", str(tools / "load.sh"), "n10"], capture_output=True, env=env, timeout=60, check=True)
+    logs = tools.parent / "build"
+
+    def row(*args, **more):
+        calls.unlink()
+        run = subprocess.run(["bash", str(tools / script), "0", "14", "0", *args], capture_output=True, text=True,
+                             env=env | more, timeout=60, check=False)  # fmt: skip
+        return run.returncode, run.stdout, sum("tools/check" in x for x in calls.read_text().splitlines())
+
+    status, out, checks = row("3")
+    assert (status, checks) == (0, 3) and ": 3 of 3 passes equal the model" in out
+    status, out, checks = row("3", CHECK_EXIT="1")
+    assert (status, checks) == (1, 3) and ": 0 of 3 passes equal the model" in out
+    # no whole pass read: the run ends there, and its status is not the one of a failed pass
+    status, out, checks = row("3", CHECK_EXIT="2")
+    assert (status, checks) == (2, 1)
+    assert out == f"no whole pass read for pass 1, see build/{name}-q0-p14-s0-io1.log: this run does not count\n"
+    # a row with the alternate header keeps a log of its own
+    assert row("1", HEADER_ALT="1")[0] == 0 and row("1", HEADER_ALT="1", CLOCK="pll", MOVER="dma")[0] == 0
+    assert sorted(x.name for x in logs.glob("bench*.log")) == [
+        f"{name}-q0-p14-s0-io1-alt-pll-dma.log", f"{name}-q0-p14-s0-io1-alt.log", f"{name}-q0-p14-s0-io1.log"]  # fmt: skip
 
 
 ROW_SCRIPTS = ("bench.sh", "bench_l5.sh", "service_row.sh", "matrix.sh", "load.sh")
@@ -1997,6 +2070,25 @@ def test_the_matrix_takes_service_rows(tmp_path):
     assert "the kernel's rows" not in out
 
 
+@pytest.mark.parametrize(("rows", "passed", "status"), [
+    ("A1 KERNEL=0\nB1 KERNEL=1", "1 of 2", 1),  # the last row has no newline behind it, and runs
+    ("A1 KERNEL=0\nA2 KERNEL=1", "2 of 2", 0),
+    ("B1", "0 of 1", 1),
+    ("A1\n# a remark", "1 of 1", 0),
+    ("", "0 of 0", 1),
+])  # fmt: skip
+def test_the_matrix_runs_a_last_row_without_a_newline(tmp_path, rows, passed, status):
+    bench = tmp_path / "row.sh"
+    bench.write_text('#!/bin/sh\necho "row $*"\ncase $1 in B*) exit 1 ;; esac\nexit 0\n')
+    bench.chmod(bench.stat().st_mode | stat.S_IEXEC)
+    label = f"label-of-a-test-{hashlib.sha256(rows.encode()).hexdigest()[:8]}"  # the cases run side by side
+    try:
+        run = subprocess.run(["bash", str(FIRMWARE / "tools" / "matrix.sh"), label], input=rows,
+                             capture_output=True, text=True, env=dict(os.environ, BENCH=str(bench)), timeout=60, check=False)  # fmt: skip
+    finally:
+        (FIRMWARE / "build" / label).rmdir()
+    assert run.returncode == status and f"{label}: {passed} rows passed" in run.stdout
+    assert run.stdout.count("row ") == int(passed.split()[-1])
 # ---- the service program with the loops ----
 
 

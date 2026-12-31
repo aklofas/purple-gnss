@@ -477,8 +477,14 @@ clock, and the two give the ratio of the timer to the sample clock.
 The first five rows qualify an image and the link under it. `bench.sh` and `bench_l5.sh`
 take `QUAD PRESCALER SSHIFT [N [IOSPEED]]`, run N passes (default 5) and exit 0 only when
 every pass equals the model; `HEADER_ALT`, `CLOCK`, `MOVER` and `PILOT` come from the
-environment. `matrix.sh LABEL` runs a row for each line on its standard input, with
-`BENCH` naming the row script, and keeps the logs under `build/LABEL/`.
+environment, and each of them that is not the default is in the name of the row's log.
+They exit 1 when a pass differs and 2 for a run that does not count: the console could
+not be read, or no whole pass came in twenty seconds, or a pass was cut short by the
+next one's first line (the board started again, or lines were lost), none of which
+says how the link did. `matrix.sh LABEL` runs a row for each line on its standard
+input, the last one also when no newline ends it, with `BENCH` naming the row script,
+and keeps the logs under `build/LABEL/`; a row that does not count is not a row that
+passed.
 
 Every pass is held to the row and the image asked for. The programs print their make
 options in each pass, and the session's lines name the image they met: a pass of a
@@ -490,10 +496,10 @@ without the data code: six sums a dump where a full image has eight) and its `BU
 the row's make options from the environment as make does, each with make's default.
 The checkers read a pass strictly: a word is `0x` and eight digits, a value is named
 once where it belongs, and a line that is none of the program's forms fails the pass it
-is in, a cut line and a counter that lost a digit among them. A pass that the next
-pass line cuts short is judged as it stands and fails. The identity program counts the
-read frames that failed their check from before it opens its session, so a failed read
-of the open fails the pass.
+is in, a cut line and a counter that lost a digit among them. In a saved log, a pass
+that the next pass line cuts short is judged as it stands and fails. The identity
+program counts the read frames that failed their check from before it opens its
+session, so a failed read of the open fails the pass.
 
 | Row | Command                                                                                   | A pass shows                                    |
 | --- | ----------------------------------------------------------------------------------------- | ----------------------------------------------- |
