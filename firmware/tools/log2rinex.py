@@ -5,7 +5,9 @@ LOG is a log file or a console capture with the program's text lines between the
 (fpgamodel.obslog has the format). The observation file holds every epoch of the log,
 written by pyrx's writer: a satellite's pseudorange, phase, Doppler and C/N0 on each of its
 signals, the phase left blank where the receiver gave none, the receiver's two indicator
-bits after it. An epoch logged before the week was known is written in the week the next
+bits after a phase that is there (the writer leaves the indicator blank beside a blank
+phase, so the half-cycle bit, which the receiver carries only where it gives no phase,
+reaches no file). An epoch logged before the week was known is written in the week the next
 record names (the clock is not moved between them), and in the week of the last one
 before it where none follows. The navigation file holds the GPS data sets the log's
 decoded blocks complete, satellites ascending, and the ionosphere parameters the log has

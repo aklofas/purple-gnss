@@ -37,7 +37,8 @@ The rules, in the order they act ("A bit" and "A frame and a time tag" of the ru
   that passes. A turn of the loop by half a cycle fails the parity of the first word in
   which a bit reads turned, wherever in the word that bit lies (the two bits before a
   word are part of its check), so while the chain stands the polarity it read still
-  holds. At the naming of a frame the chain is formed from the words received since the
+  holds. A turn and a turn back inside one word are the exception: over bits 8 to 27 or
+  bits 12 to 25 of a word they pass its parity whatever the data, and the chain goes on. At the naming of a frame the chain is formed from the words received since the
   first of the two headers.
 
 More than `GAP_LIMIT` dumps lost in a row end a loop's track, so a decoder that meets such
