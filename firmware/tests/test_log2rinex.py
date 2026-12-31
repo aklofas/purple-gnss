@@ -111,6 +111,11 @@ def log_of_record(name: str) -> bytes:
 
 @pytest.mark.parametrize("name", record_sessions.OF_RECORD)
 def test_the_files_are_the_writers_of_the_model_s(name, tmp_path, capsys):
+    """What this holds: the tool's reading of the log (every epoch, cell and block of the
+    model's session is in the files) and its rule for an epoch without a week. The
+    conversion of an epoch for the writer is written here a second time, as the tool has
+    it: what a field of the file is, and which values go where, is held by
+    test_a_cell_s_fields_as_the_file_has_them and by the files' readers below."""
     records = model(name)
     status, obs, nav = files_of(log_of_record(name), tmp_path, "--marker", "PGNS")
     assert status == 0
@@ -498,6 +503,24 @@ def test_a_damaged_log_is_read_around(tmp_path, capsys):
             tmp_path / "without" / name
         ).read_bytes()
     assert len(dates(obs)) == len(epochs) - 1
+    # whole frames that are no record of the format are left out and named: a type the
+    # format does not have, a record of another size than its type's
+    _, _, payload = frames[k]
+    assert files_of(log, tmp_path / "all")[0] == 0
+    for extra, said in (
+        (obslog.frame(9, b"abc"), "unknown type 9"),
+        (
+            obslog.frame(obslog.REC_EPOCH, payload[:-1]),
+            f"a record of type 2 with {len(payload) - 1} bytes",
+        ),
+    ):
+        capsys.readouterr()
+        status, _, _ = files_of(log[:start] + extra + log[start:], tmp_path / "extra")
+        assert status == 0 and capsys.readouterr().err.endswith(f"in.log: offset {start}: {said}\n")
+        for name in ("out.obs", "out.nav"):
+            assert (tmp_path / "extra" / name).read_bytes() == (
+                tmp_path / "all" / name
+            ).read_bytes()
     # the console's lines between the records change nothing
     mixed = b"SERVICE 0x1\r\n".join(log[a:b] for a, b in zip([0, 25, start], [25, start, len(log)]))
     assert log[25:26] == bytes([obslog.SYNC])
