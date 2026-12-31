@@ -333,6 +333,28 @@ def test_a_setup_s_failure_is_printed_after_the_second_that_is_being_printed(pro
     assert line.startswith("SETUP_FAILED 0x00000003 ")  # where the setup was: the sets' period
 
 
+def test_the_stacks_a_shell_names_are_printed_once_before_the_end(program):
+    p = program("default", loops=0)
+    _run(p, range(1, 30))
+    marks = (ctypes.c_uint32 * 4)(700, 180, 0, 333)
+    for sec in range(1, SECONDS + 1):
+        if sec >= SECONDS - 1:
+            p.lib.service_stacks(marks)  # a shell with tasks names them before each print
+        lines = p.second()
+        kinds = [line.split()[0] for line in lines]
+        assert kinds.count("H") == (sec == SECONDS)
+    assert lines[-2:] == ["H 0x000002BC 0x000000B4 0x00000000 0x0000014D", f"END 0x{SECONDS:08X}"]
+    assert check_service.fields(lines[-2]) == ("H", [700, 180, 0, 333])
+
+
+def test_a_shell_without_tasks_prints_no_stack_line(program):
+    # nor does a run whose shell named them in the run before and not in this one
+    p = program("default", loops=0)
+    _run(p, range(1, 30))
+    printed = [line.split()[0] for _ in range(SECONDS) for line in p.second()]
+    assert printed[-1] == "END" and "H" not in printed
+
+
 EDGE = 100_000  # ticks of the host's clock between two edges of the event input
 FOUR = 4 << 32  # the ratio the stamps give: 250,000 samples a second of a million ticks
 

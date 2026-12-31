@@ -177,6 +177,53 @@ def test_the_pass_is_the_one_function_in_both_shells():
             assert name not in text, f"{shell}: {name}"
 
 
+PROBE = """extern unsigned _sdata, _edata;
+%s volatile int odd = 0x1234;
+volatile int plain = 7;
+__attribute__((section(".isr_vector"), used)) const unsigned vectors[2] = {0, 0};
+void Reset_Handler(void) { for (;;) { plain += odd; } }
+"""
+
+
+@pytest.mark.parametrize(("section", "links"), [(None, True), (".mydata", False), (".ramdata", False)])
+def test_a_section_the_linker_script_does_not_name_fails_the_link(tmp_path, section, links):
+    # The linker places a section without a rule by its flags and says nothing: initialized
+    # data under another name would lie outside what the start code copies. The programs'
+    # link flags make that an error.
+    needs_cross()
+    needs_submodules()
+    assert make("build/id.elf").returncode == 0
+    ldflags = (BUILD / "flags").read_text().split("|")[-1].split()
+    assert "-Wl,--orphan-handling=error" in ldflags
+    source = tmp_path / "probe.c"
+    source.write_text(PROBE % (f'__attribute__((section("{section}"), used))' if section else ""))
+    arch = [word for word in ldflags if word.startswith("-m")]
+    subprocess.run(["arm-none-eabi-gcc", *arch, "-O2", "-std=c11", "-c", source, "-o", tmp_path / "probe.o"], check=True)
+    run = subprocess.run(["arm-none-eabi-gcc", tmp_path / "probe.o", *ldflags, "-o", tmp_path / "probe.elf"],
+                         cwd=FIRMWARE, capture_output=True, text=True, check=False)  # fmt: skip
+    assert (run.returncode == 0) == links, run.stderr
+    if not links:
+        assert f"unplaced orphan section `{section}'" in run.stderr
+
+
+@pytest.mark.parametrize("program", ["id", "service"])
+def test_a_fault_has_the_board_s_handler_and_its_line(program):
+    # the device's start file gives every handler that is not defined one empty loop: a
+    # fault would end the console without a word
+    needs_cross()
+    needs_submodules()
+    run = make(f"build/{program}.elf", "KERNEL=1")
+    assert run.returncode == 0, run.stdout + run.stderr
+    elf = BUILD / f"{program}.elf"
+    names = table(elf)
+    (hard,), (default,), (bus,) = names["HardFault_Handler"], names["Default_Handler"], names["BusFault_Handler"]
+    assert hard[0] != default[0] and bus[0] == default[0] and "fault_report" in names
+    assert b"FAULT\0" in elf.read_bytes()
+    if program == "service":
+        # and the kernel's shell reads each task's stack mark
+        assert "uxTaskGetStackHighWaterMark" in names and "service_stacks" in names
+
+
 def flash(elf) -> int:
     """The bytes of flash a program takes: its code and constants, and its data's first values."""
     run = subprocess.run(["arm-none-eabi-size", str(elf)], capture_output=True, text=True, check=True)

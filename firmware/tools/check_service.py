@@ -96,6 +96,9 @@ FORMS = {
     # second, the real sets read in it, and of their lateness (the dumps handed out past
     # the one under way at the strobe, in the latest slot) the sum, the least and the most
     "OS": (W,) * 5,
+    # under the kernel, before END: the least the stacks of the link's, the traffic's, the
+    # chain's and the report's task have had free, in words (0: no such task)
+    "H": (W,) * 4,
     "END": (W,),
 }
 WORD = re.compile(r"0x[0-9A-F]{8}")
@@ -105,7 +108,8 @@ RATE_CEILING = 50_000_000
 
 
 # the lines a run ends with when it does not reach its END line
-FAILURES = ("OPEN_FAILED", "REFUSED", "SETUP_FAILED", "SLOT_FAILED", "RATIO_FAILED", "KERNEL_FAILED", "CLOCK_FAILED")
+FAILURES = ("OPEN_FAILED", "REFUSED", "SETUP_FAILED", "SLOT_FAILED", "RATIO_FAILED", "KERNEL_FAILED", "CLOCK_FAILED",
+            "FAULT")  # fmt: skip
 BANNER = f"{PROGRAM}: ".encode()
 MARK = f"OPTIONS {PROGRAM} ".encode()
 END = re.compile(rb"END 0x[0-9A-F]{8}\r?\n")
@@ -387,6 +391,8 @@ def _judge(lines, period, slots, row, cache, jobs) -> tuple[list[str], list[str]
             once(w_lines, v[0], v[1:], line)
         elif kind in ("O", "OT", "OS"):
             pass  # the observation chain's: check_obs.py holds its records to the model's log
+        elif kind == "H":
+            pass  # the tasks' stacks: a figure of the run, no part of its verdict
         else:
             once({"T": t, "L": l, "Q": q, "X": x}[kind], v[0], v[1:], line)
     if fields(lines[-1])[1] != [seconds]:

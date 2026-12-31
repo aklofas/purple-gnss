@@ -235,6 +235,19 @@ static void report_fn(void *arg)
            tick: while text is left, a tick's sleep; else until there are lines. A
            faster console is fed the same way, sixteen characters a tick. */
         (void)ulTaskNotifyTakeIndexed(WORK, pdTRUE, console_drain() ? 1 : portMAX_DELAY);
+        if (service_reporting()) {
+            /* the link's, the traffic's, the chain's and this task's */
+            const uint32_t free_words[SERVICE_STACKS] = {
+                uxTaskGetStackHighWaterMark(link_task_), uxTaskGetStackHighWaterMark(traffic_task_),
+#if SERVICE_OBS
+                uxTaskGetStackHighWaterMark(obs_task_),
+#else
+                0u,
+#endif
+                uxTaskGetStackHighWaterMark(0)};
+
+            service_stacks(free_words);
+        }
         service_print();
     }
 }

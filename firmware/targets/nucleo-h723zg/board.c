@@ -266,6 +266,45 @@ void console_unlock(uint32_t was)
     __set_PRIMASK(was);
 }
 
+/* ---- faults ---- */
+
+void fault_report(const uint32_t *frame);
+void HardFault_Handler(void);
+
+/* A fault of the processor, in any program: its line, for ever, where the device's start
+   file would loop in silence. The words: the address of the instruction that faulted and
+   the return address it had (from the frame the processor stacked), the fault status
+   registers CFSR and HFSR, and the fault addresses MMFAR and BFAR. */
+void fault_report(const uint32_t *frame)
+{
+    const uint32_t words[6] = {frame[6], frame[5], SCB->CFSR, SCB->HFSR, SCB->MMFAR, SCB->BFAR};
+
+    __disable_irq();
+    console_defer(0);                           /* what was set aside goes out first */
+    for (;;) {
+        console_puts("FAULT");
+        for (uint32_t i = 0; i < 6u; i++) {
+            console_putc(' ');
+            console_hex(words[i]);
+        }
+        console_puts("\n");
+        led_toggle();
+        board_delay_ms(1000);
+    }
+}
+
+/* The frame is on the stack that was in use: the main stack, or a task's. No other fault
+   handler is enabled, so every fault comes here. */
+__attribute__((naked)) void HardFault_Handler(void)
+{
+    __asm volatile(
+        "tst lr, #4\n"
+        "ite eq\n"
+        "mrseq r0, msp\n"
+        "mrsne r0, psp\n"
+        "b fault_report\n");
+}
+
 void board_options(const char *program, const char *more)
 {
     static const struct { const char *name; uint32_t value; } options[8] = {

@@ -155,6 +155,8 @@ static uint32_t captures_, work_, sec_;
 static uint64_t ratio_;
 static link_ticks second_ticks_, set_ticks_, bin_ticks_, second_due_, set_due_;
 static int running_, pending_report_, done_, idle_;
+static uint32_t stacks_[SERVICE_STACKS];
+static int have_stacks_;
 /* the program's own requests, one at a time, and the traffic's, one at a time */
 static struct link_request request_, traffic_;
 static int phase_, asked_, request_out_, traffic_asked_, traffic_out_, bulk_data_;
@@ -643,6 +645,7 @@ int service_setup(const struct link_session *s, int (*irq_level)(void), int (*ir
     memset(requests_, 0, sizeof requests_);
     captures_ = work_ = sec_ = set_seq_ = slot_next_ = 0;
     running_ = pending_report_ = done_ = idle_ = request_out_ = traffic_out_ = bulk_data_ = stamp_half_ = 0;
+    have_stacks_ = 0;
     memset(&stamp_, 0, sizeof stamp_);
     stamp_.rated = (((uint64_t)board_transport.ticks_per_ms * 1000u) << 32) / SERVICE_SAMPLE_HZ;
     edge_ticks_ = ticks_per_edge;
@@ -962,6 +965,9 @@ void service_print(void)
     }
 #endif
     if (r->last) {
+        if (have_stacks_) {
+            line("H", stacks_, SERVICE_STACKS);
+        }
         line("END", &r->sec, 1);
         done_ = 1;
     }
@@ -972,6 +978,12 @@ void service_shares(link_ticks link, link_ticks busy)
 {
     shown_.link = link;
     shown_.busy = busy;
+}
+
+void service_stacks(const uint32_t free_words[SERVICE_STACKS])
+{
+    memcpy(stacks_, free_words, sizeof stacks_);
+    have_stacks_ = 1;
 }
 
 int service_reporting(void)

@@ -40,6 +40,8 @@ void kernel_switched_out(void *task);
 /* With vTaskSuspend a wait without a limit is one. */
 #define INCLUDE_vTaskDelay 1
 #define INCLUDE_vTaskSuspend 1
+/* The least a task's stack has had free: the program prints it at a run's end. */
+#define INCLUDE_uxTaskGetStackHighWaterMark 1
 
 /* The program keeps each task's processor time: told where a task is switched out. */
 #define traceTASK_SWITCHED_OUT() kernel_switched_out(pxCurrentTCB)

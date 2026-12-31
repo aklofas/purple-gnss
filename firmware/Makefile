@@ -17,6 +17,12 @@ override FREERTOS_KERNEL := $(abspath $(FREERTOS_KERNEL))
 
 BUILD ?= build
 TARGET = targets/nucleo-h723zg
+# The kernel's port for the Cortex-M7 that carries the workaround for revision r0p1 of the
+# core. The H723's core is r1p2, for which the kernel's read-me recommends the ARM_CM4F
+# port and allows this one ("can be used with all core revisions"). Every run on the
+# board was with this one, so it stays. Where it raises the kernel's mask it turns every
+# interrupt off for three instructions and then on again: the program makes no call of the
+# kernel while it holds PRIMASK.
 KERNEL_PORT = ARM_CM7/r0p1
 PYTHON ?= python3
 FLASH_TOOL ?= STM32_Programmer_CLI
@@ -140,9 +146,11 @@ SERVICE_CFLAGS = -DSERVICE_SECONDS=$(SECONDS) -DSERVICE_SET_READ=$(SET_READ) \
 SERVICE_STROBE_1 = -DSERVICE_MEAS_SAMPLES=$(PERIOD_SAMPLES)00u -DSERVICE_SET_US=5000u
 KERNEL_CFLAGS = -I$(FREERTOS_KERNEL)/include -I$(FREERTOS_KERNEL)/portable/GCC/$(KERNEL_PORT)
 # Without the compiler's start files: their _start would pull in exit and the C library's
-# streams. A linker warning fails the build.
+# streams. A linker warning fails the build, and so does an input section the linker
+# script does not name: the linker would place it by its flags, initialized data outside
+# what the start code copies.
 LDFLAGS = $(ARCH) -T $(TARGET)/h723zg.ld -nostartfiles --specs=nano.specs \
-          -Wl,--gc-sections -Wl,--fatal-warnings
+          -Wl,--gc-sections -Wl,--fatal-warnings -Wl,--orphan-handling=error
 
 DEVICE_SOURCES = $(CMSIS_DEVICE)/Source/Templates/system_stm32h7xx.c \
                  $(CMSIS_DEVICE)/Source/Templates/gcc/startup_stm32h723xx.s \
