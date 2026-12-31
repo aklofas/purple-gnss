@@ -27,7 +27,7 @@ struct link_set_job {
     uint32_t seq;       /* with LINK_OK: MEAS_SEQ of the set */
     /* the job's own */
     int state, result;
-    uint32_t left, before, rounds;
+    uint32_t session, left, before, rounds;
     struct link_meas staged[FPGA_N_SLOTS];
 };
 
@@ -102,7 +102,8 @@ int link_read_set(uint32_t mask, struct link_meas *out, uint32_t *seq);
 /* The same a read at a time, for a caller that has other work between frames:
    link_set_step sends the job's next read and returns LINK_BUSY until the job's result is
    in, then the result; the sequence is then in the job. `out` is written by the step that
-   returns LINK_OK and by no other. */
+   returns LINK_OK and by no other. A job belongs to the session it took its first step
+   in: stepped under another it ends with LINK_SESSION_OVER and reads nothing. */
 void link_set_begin(struct link_set_job *j, uint32_t mask, struct link_meas *out);
 int link_set_step(struct link_set_job *j);
 
