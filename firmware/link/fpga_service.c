@@ -79,6 +79,12 @@ void link_service_reset(const struct link_session *s)
 static void tell(uint32_t k, const struct verdict *v, int in_time);
 static int serving(void);
 
+void link_service_forget_(void)
+{
+    session_ = 0;
+    cfg_ = 0;
+}
+
 void link_service_slot_begun_(int k)
 {
     /* a check between the job's step frame and its enable would send the pair from before
@@ -601,7 +607,7 @@ static int request_frame(void)
         const uint32_t n = r->n - r->done < words_max ? r->n - r->done : words_max;
         const uint16_t addr = (uint16_t)(r->addr + (r->incr ? r->done : 0u));
 
-        if (r->incr && r->addr + r->n > 0x10000u) {
+        if (r->incr && r->n > 0x10000u - r->addr) {
             status = LINK_BAD_ARG;   /* refused whole, as one burst of it would be */
             break;
         }

@@ -57,6 +57,7 @@ def test_open_follows_the_readiness_procedure(quad):
         (read, R.N_SUMS, 1),
         (read, R.N_INPUTS, 1),
         (read, R.CODE_LEN_MAX, 1),
+        (read, R.CODE_EPOCHS, 1),
         (read, R.BUILD_ID, 1),
         (read, R.INPUT_FMT, 1),
         # the counters' baseline
@@ -88,6 +89,46 @@ def test_open_waits_for_the_identity_and_gives_up():
     assert 150 <= len(polls) <= 201
     assert all(9_000 <= b - a <= 12_000 for a, b in itertools.pairwise(polls))
     assert link.lib.link_session_over() == 1
+
+
+FEATURES = (
+    R.VERSION_LATCH, R.VERSION_START_SAMPLE, R.VERSION_QUAD_LINK, R.VERSION_EVENT_STAMP,
+    R.VERSION_CHECKED_FRAMES,
+)  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("register", "value"),
+    [
+        # a word that is not the receiver's, by one bit at either end and by all of them
+        (R.ID, R.ID_VALUE ^ 1),
+        (R.ID, R.ID_VALUE ^ 0x80000000),
+        (R.ID, 0),
+        (R.ID, R.VERSION_ALL),
+        # each feature this code uses, missing from the image; one it does not know, there
+        *((R.VERSION, R.VERSION_ALL & ~bit) for bit in FEATURES),
+        (R.VERSION, R.VERSION_ALL | 1 << 21),
+        (R.VERSION, R.VERSION_BASE),
+        # another map with every feature
+        (R.VERSION, R.VERSION_ALL ^ 0x100),
+        (R.VERSION, R.VERSION_ALL ^ 1),
+        (R.VERSION, R.ID_VALUE),
+    ],
+)
+def test_no_other_identity_is_taken(register, value):
+    fpga = Registers()
+    fpga.regs[register] = value
+    link = Link(fpga, open_timeout_ms=30)
+    status, s = link.open()
+    assert status == NOT_READY and s.number == 0
+    assert not any(f.write for f in link.frames)
+    assert {(f.cmd, f.addr) for f in link.frames} == {(R.CMD_READ, R.ID), (R.CMD_READ, R.VERSION)}
+    assert link.lib.link_session_over() == 1
+
+
+def test_the_identity_is_the_two_words_whole():
+    assert R.VERSION_ALL == R.VERSION_BASE | sum(FEATURES) == 0x001F0500
+    assert R.ID_VALUE == int.from_bytes(b"PGNS", "big")
 
 
 def test_open_takes_an_identity_that_comes_late():
@@ -122,7 +163,8 @@ def test_a_reset_that_did_not_land_is_reported():
 @pytest.mark.parametrize(
     ("register", "value"),
     [(R.N_CHANNELS, 0), (R.N_CHANNELS, 33), (R.N_SUMS, 7), (R.N_SUMS, 0), (R.N_INPUTS, 3), (R.N_INPUTS, 0),
-     (R.CODE_LEN_MAX, 3)],
+     (R.CODE_LEN_MAX, 3), (R.CODE_LEN_MAX, 16353), (R.CODE_LEN_MAX, 0xFFFFFFFF),
+     (R.CODE_EPOCHS, 0), (R.CODE_EPOCHS, 2), (R.CODE_EPOCHS, 4)],
 )  # fmt: skip
 def test_an_unsupported_shape_is_refused(register, value):
     fpga = Registers()
@@ -135,8 +177,9 @@ def test_an_unsupported_shape_is_refused(register, value):
 
 @pytest.mark.parametrize(
     ("register", "value"),
-    [(R.N_CHANNELS, 1), (R.N_CHANNELS, 32), (R.N_SUMS, 6), (R.N_INPUTS, 1), (R.CODE_LEN_MAX, R.CH_CODE_LEN_MIN)],
-)
+    [(R.N_CHANNELS, 1), (R.N_CHANNELS, 32), (R.N_SUMS, 6), (R.N_INPUTS, 1), (R.CODE_LEN_MAX, R.CH_CODE_LEN_MIN),
+     (R.CODE_LEN_MAX, 16352)],
+)  # fmt: skip
 def test_the_shapes_at_the_edges_are_taken(register, value):
     fpga = Registers()
     fpga.regs[register] = value
@@ -286,3 +329,74 @@ def test_a_new_session_counts_its_silence_from_nothing():
     fpga.faults = {n + 3 + i: Step("no_answer") for i in range(7)}
     status, s = link.open()
     assert status == OK and s.number == 2 and not fpga.faults
+
+
+# the longest frame of the defaults is 1,000 + 256 * 20 us
+FRAME_US = 6120
+HALF = 1 << 31
+
+
+@pytest.mark.parametrize(
+    ("ticks_per_ms", "config", "taken"),
+    [
+        (1000, {"read_tries": 0}, False),
+        (1000, {"read_tries": 1}, True),
+        (0, {}, False),  # a clock that does not count
+        (1, {}, True),
+        # the open timeout, at the two tick rates of the board's timer: the last that fits
+        # under half the counter's range and the first that does not
+        (260_000, {"open_timeout_ms": 8259}, True),
+        (260_000, {"open_timeout_ms": 8260}, False),
+        (64_000, {"open_timeout_ms": 33554}, True),
+        (64_000, {"open_timeout_ms": 33555}, False),
+        (260_000, {"open_timeout_ms": 16520}, False),  # past the whole range: 232,704 ticks are left
+        # the longest frame's own time
+        (260_000, {"frame_base_us": 8_259_552, "frame_word_us": 0, "read_tries": 1}, True),
+        (260_000, {"frame_base_us": 8_259_553, "frame_word_us": 0, "read_tries": 1}, False),
+        (260_000, {"frame_base_us": 0, "frame_word_us": 32_263, "read_tries": 1}, True),
+        (260_000, {"frame_base_us": 0, "frame_word_us": 32_264, "read_tries": 1}, False),
+        (260_000, {"frame_base_us": 9_000_000}, False),
+        # the tries of a read, each a frame's time
+        (260_000, {"read_tries": 1349}, True),
+        (260_000, {"read_tries": 1350}, False),
+        (64_000, {"read_tries": 5482}, True),
+        (64_000, {"read_tries": 5483}, False),
+        (1000, {"read_tries": 0xFFFFFFFF}, False),
+        (1000, {"read_tries": 1 << 29}, False),  # 765 * 2^32 ticks: the low word alone is 0
+        # nothing here overflows on the way to the answer
+        (0xFFFFFFFF, {"frame_base_us": 0xFFFFFFFF, "frame_word_us": 0xFFFFFFFF}, False),
+        (0xFFFFFFFF, {"open_timeout_ms": 0xFFFFFFFF}, False),
+        (0xFFFFFFFF, {"open_timeout_ms": 0, "frame_base_us": 0, "frame_word_us": 0}, True),
+    ],
+)
+def test_a_configuration_the_link_cannot_keep_is_refused(ticks_per_ms, config, taken):
+    # the figures are the bounds themselves, made here in whole numbers
+    c = {"read_tries": 4, "frame_base_us": 1000, "frame_word_us": 20, "open_timeout_ms": 2000} | config
+    frame = (c["frame_base_us"] + 256 * c["frame_word_us"]) * ticks_per_ms // 1000
+    fits = max(frame, c["read_tries"] * frame, c["open_timeout_ms"] * ticks_per_ms) < HALF
+    assert taken == (fits and c["read_tries"] > 0 and ticks_per_ms > 0)
+    fpga = Registers()
+    link = Link(fpga, ticks_per_ms=ticks_per_ms, **config)
+    assert link.init_status == (OK if taken else BAD_ARG)
+    if taken:
+        return
+    # nothing goes out: a read or a write finds no session, and the open refuses
+    assert link.lib.link_session_over() == 1
+    assert link.read(R.ID, 1) == (SESSION_OVER, [0xA5A5A5A5])
+    assert link.write(R.PLAYBACK_LEN, [1]) == SESSION_OVER
+    status, counters = link.counters(fill=0x55)
+    assert status == SESSION_OVER and counters.rejected == 0x55
+    status, s = link.open()
+    assert status == BAD_ARG and s.number == 0
+    assert not link.frames and link.lib.link_session_over() == 1
+    # the same link started with a configuration it can keep
+    link.transport.ticks_per_ms = 1000
+    link.config.read_tries, link.config.frame_base_us, link.config.frame_word_us = 4, 1000, 20
+    link.config.open_timeout_ms = 2000
+    assert link.init() == OK and link.open()[0] == OK
+
+
+def test_the_defaults_fit_the_board_s_clocks():
+    for ticks_per_ms in (1000, 64_000, 260_000):
+        assert Link(Registers(), ticks_per_ms=ticks_per_ms).init_status == OK
+    assert FRAME_US * 260_000 // 1000 == 1_591_200

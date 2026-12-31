@@ -1,6 +1,8 @@
 """A register read returns a status: what failed, after how many tries, and never a value
 made up for a failure."""
 
+from ctypes import c_uint32
+
 import pytest
 from conftest import FIRMWARE
 
@@ -85,6 +87,10 @@ def test_a_burst_past_0xFFFF_is_refused_before_its_first_frame():
     assert link.read(0xFFFF, 2, incr=True) == (BAD_ARG, [PATTERN] * 2)
     assert link.read(0xFF00, 257, incr=True)[0] == BAD_ARG
     assert link.read(R.ID, 0)[0] == BAD_ARG
+    # a count whose sum with the address wraps 32 bits is past the last address too
+    words = (c_uint32 * 256)()
+    for addr, n in ((0xFFFF, 0xFFFFFFFF), (0xFFFF, 0xFFFF0002), (1, 0xFFFFFFFF), (0x0100, 0xFFFFFF00)):
+        assert link.lib.link_read(addr, words, n, 1) == BAD_ARG
     assert not link.frames
     # the last address itself can be read, and a fixed address never moves
     link = Link(Script().reply([7]).reply([8, 9]))

@@ -3,6 +3,7 @@
 #include "link_private.h"
 
 #define POLL_MS 10u               /* between two looks at the identity */
+#define CODE_LEN_LIMIT 16352u     /* the longest code a core can be built for: 511 words */
 #define PROBE 0xA5C3F00Du         /* what PLAYBACK_LEN holds before the reset zeroes it */
 
 static void wait_ms(uint32_t ms)
@@ -75,12 +76,13 @@ static int reset(void)
 
 static int dimensions(struct link_session *s)
 {
-    static const uint16_t addr[6] = {FPGA_N_CHANNELS, FPGA_N_SUMS, FPGA_N_INPUTS,
-                                     FPGA_CODE_LEN_MAX, FPGA_BUILD_ID, FPGA_INPUT_FMT};
-    uint32_t *const value[6] = {&s->n_channels, &s->n_sums, &s->n_inputs,
-                                &s->code_len_max, &s->build_id, &s->input_fmt};
+    static const uint16_t addr[7] = {FPGA_N_CHANNELS, FPGA_N_SUMS, FPGA_N_INPUTS, FPGA_CODE_LEN_MAX,
+                                     FPGA_CODE_EPOCHS, FPGA_BUILD_ID, FPGA_INPUT_FMT};
+    uint32_t code_epochs;
+    uint32_t *const value[7] = {&s->n_channels, &s->n_sums, &s->n_inputs, &s->code_len_max,
+                                &code_epochs, &s->build_id, &s->input_fmt};
 
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 7; i++) {
         int status = reg(addr[i], value[i]);
 
         if (status != LINK_OK) {
@@ -88,10 +90,12 @@ static int dimensions(struct link_session *s)
         }
     }
     if (s->n_channels < 1u || s->n_channels > FPGA_N_SLOTS || (s->n_sums != 6u && s->n_sums != 8u)
-        || s->n_inputs < 1u || s->n_inputs > 2u || s->code_len_max < FPGA_CH_CODE_LEN_MIN) {
+        || s->n_inputs < 1u || s->n_inputs > 2u || s->code_len_max < FPGA_CH_CODE_LEN_MIN
+        || s->code_len_max > CODE_LEN_LIMIT) {
         return LINK_BAD_ARG;
     }
-    return LINK_OK;
+    /* a dump is counted in epochs, and everything here takes an epoch for a code period */
+    return code_epochs == 1u ? LINK_OK : LINK_BAD_ARG;
 }
 
 int link_open(struct link_session *s)
@@ -101,6 +105,9 @@ int link_open(struct link_session *s)
 
     link_session_end_();
     link_session_ = opened;
+    if (link_refused_()) {
+        return LINK_BAD_ARG;
+    }
     status = identity();
     if (status != LINK_OK) {
         return status;

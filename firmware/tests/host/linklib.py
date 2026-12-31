@@ -145,7 +145,7 @@ def load() -> ctypes.CDLL:
     lib.link_diag_raw.argtypes = [c_char_p, POINTER(c_uint8), c_uint32, c_int]
     lib.link_diag_raw.restype = c_int
     lib.link_init.argtypes = [POINTER(Transport), POINTER(c_uint8), c_int, POINTER(Config)]
-    lib.link_init.restype = None
+    lib.link_init.restype = c_int
     for name in ("link_read", "link_diag_read_frame", "link_write"):
         getattr(lib, name).argtypes = [c_uint16, words, c_uint32, c_int]
         getattr(lib, name).restype = c_int
@@ -351,7 +351,7 @@ class Script:
 # an image of ten slots with the data code, as a configuration leaves its registers
 IMAGE = {
     R.ID: R.ID_VALUE, R.VERSION: R.VERSION_ALL, R.N_CHANNELS: 10, R.N_SUMS: 8, R.N_INPUTS: 2,
-    R.CODE_LEN_MAX: 10230, R.BUILD_ID: 0x1B859A70,
+    R.CODE_LEN_MAX: 10230, R.CODE_EPOCHS: 1, R.BUILD_ID: 0x1B859A70,
 }  # fmt: skip
 # what a soft reset zeroes, of the registers the tests look at
 RESET_TO_ZERO = (R.CTRL, R.PLAYBACK_LEN, R.INPUT_FMT, R.LINK_STATUS, R.LINK_STATUS2, R.DUMP_PENDING)
@@ -462,7 +462,11 @@ class Link:
         for name, value in config.items():
             assert hasattr(self.config, name), name
             setattr(self.config, name, value)
-        self.lib.link_init(byref(self.transport), self.frame, int(quad), byref(self.config))
+        self.init_status = self.init(quad)
+
+    def init(self, quad: bool = False) -> int:
+        """link_init with the object's transport and configuration, as they are now."""
+        return self.lib.link_init(byref(self.transport), self.frame, int(quad), byref(self.config))
 
     @property
     def frames(self) -> list[Frame]:
