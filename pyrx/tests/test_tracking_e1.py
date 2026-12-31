@@ -241,6 +241,42 @@ def test_an_outage_does_not_trip_the_guard():
     assert not r.side_peak and not r.locked and 3.5 < r.lost_at < 5.6
 
 
+def test_sums_past_the_side_peak_cut_drop_a_sync_inside_the_part_that_is_left(monkeypatch):
+    # the script of the case below with the code found at epoch 2000, and through the
+    # epochs 2001 to 2200 every tap's sign alternating: each of the sync's first ten 20 ms
+    # sums cancels at full power, and the tenth drops the sync. The side tap from epoch
+    # 3001 cuts the track to its first 2000 epochs. The sync is in that part and the sums
+    # that dropped it are not; the track has no sync all the same, where the one that
+    # ends at the cut has it (below). The sync found again after the drop is cut away
+    from pyrx import tracking
+
+    sec = E1.secondary(PRN)
+    correlate, calls = tracking.correlate, [0]
+
+    def scripted(*args):
+        c = correlate(*args)
+        calls[0] += 1
+        epoch = calls[0]
+        chip = sec[(epoch - 1 - 2000) % len(sec)] if epoch > 2000 - len(sec) else 1
+        if 2000 < epoch <= 2200:
+            chip *= (-1) ** epoch
+        c[:] = (chip, 0.5, 0.5, 0.01, -0.5 * chip, -0.5 * chip, chip)
+        if epoch > 3000:
+            c[4] = -2.0 * chip
+        return c
+
+    monkeypatch.setattr(tracking, "correlate", scripted)
+    fs = 6e6
+    x = np.zeros(int(fs * 4.2), dtype=np.complex64)
+    r = track(ArraySamples(x, fs), 0.0, E1, PRN, 0.0, 0.0, 45.0)
+    assert r.side_peak and not r.locked and r.lost_at == pytest.approx(2.0, abs=1e-9)
+    assert len(r.t) == len(r.held) == 2000
+    assert (r.sec_sync, r.sec_origin, r.sec_polarity) == (None, 0, 0)
+    assert r.symbols is None and r.symbol_epoch is None
+    # nothing in the part that is left tells of the sync or of its sums
+    assert not r.held.any() and np.isfinite(r.carrier_error[501:]).all()
+
+
 @pytest.mark.parametrize(("sync_epoch", "kept"), [(2000, True), (2004, False)])
 def test_the_side_peak_cut_drops_the_sync(monkeypatch, sync_epoch, kept):
     # correlator sums by script: prompts that carry the secondary code from 100 epochs before

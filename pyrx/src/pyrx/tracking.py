@@ -78,7 +78,9 @@ COAST_COHERENCE = 0.20
 # A sync on a wrong alignment of the secondary code gives coherent sums that cancel, and the
 # loop would coast on every one of them for the rest of the track. A sync whose first
 # SYNC_CONFIRM_SUMS coherent sums all coast is dropped and the code is searched again. One
-# sum taken among them keeps the sync.
+# sum taken among them keeps the sync: a wrong alignment whose sums do not all cancel (a
+# shift at which the code agrees with itself in most chips, or prompts of unequal size)
+# stands, and its loop coasts on most of its sums for the rest of the track.
 SYNC_CONFIRM_SUMS = 10
 B_DLL = 0.25  # Hz
 T_FLL_PULLIN = 1.0  # s
@@ -447,11 +449,20 @@ class TrackResult:
     side_peak: True for a track ended because a tap half a chip from prompt outweighed the
         prompt over a C/N0 window, the noise taken out of both (`SIDE_PEAK`): the loops stood
         beside a side peak of the replica's correlation. The track then ends before the
-        window preceding that one.
+        window preceding that one. A pilot's sync at or after that end goes with what is
+        cut. One before it stands unless the sums after it dropped it, and those may lie
+        in the part that is cut: the track then reports no sync, where the same track
+        stopped at the cut would report one. The sums were formed, and ten that all
+        cancel say the alignment was wrong.
 
     A pilot signal's channel (`signal` names the signal) adds:
 
-    sec_sync: the epoch at which the secondary code was found, None if it never was.
+    sec_sync: the epoch at which the secondary code was found, by the sync that stands
+        at the track's end; None without one: the code was never found, or a sync was
+        dropped (its first SYNC_CONFIRM_SUMS sums all coasted) and the track ended before
+        the next. Of a sync that was dropped the marks stay, before `sec_sync` or without
+        one: `held` on the epochs that completed its sums, and no carrier_error from its
+        epoch to its last sum, after which the channel is on single prompts again.
         Up to and including it the channel runs as described above, on prompts that
         still carry the secondary code. From the next epoch on the carrier loop works
         on coherent sums of T_PILOT_COH: carrier_error is the four-quadrant phase of a
@@ -474,6 +485,8 @@ class TrackResult:
     held[k]: on a pilot channel, True on the epoch completing a coherent sum the loop
         coasted on: the sum's coherence was below COAST_COHERENCE, so the signal was gone
         or too faded to use and the loop ran on at the Doppler and Doppler rate it had.
+        A sync that stands on a wrong alignment of the code shows here: its loop coasts
+        on most of its sums.
         After a stretch of them the phase is an extrapolation and can be whole cycles
         away while every window still reads phase-locked.
     """
