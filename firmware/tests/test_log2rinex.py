@@ -9,6 +9,7 @@ around.
 import functools
 import os
 import sys
+from dataclasses import replace
 from datetime import datetime
 from math import hypot
 from pathlib import Path
@@ -241,12 +242,19 @@ def test_the_navigation_file_has_every_data_set_the_blocks_complete(tmp_path, ca
     assert [e.ttr for e in ephs] == [6.0 * (count + n - 1) for n in (5, 10, 0)]
 
 
-def refused(log: bytes, folder: Path, capsys, reason: str) -> None:
+def refused(
+    log: bytes, folder: Path, capsys, reason: str, dropped: int = 0, *more: str
+) -> list[str]:
+    """The tool refuses the log with status 2 and one line that has the reason, behind a
+    line for each frame the capture dropped, and leaves no file."""
     capsys.readouterr()
-    status, obs, nav = files_of(log, folder)
+    status, obs, nav = files_of(log, folder, *more)
     out, err = capsys.readouterr()
-    assert status == 2 and not obs.exists() and not nav.exists()
-    assert out == "" and err.count("\n") == 1 and reason in err, err
+    assert status == 2 and not obs.exists() and not nav.exists() and not list(folder.glob("*.part"))
+    lines = err.splitlines()
+    assert out == "" and len(lines) == dropped + 1 and reason in lines[-1], err
+    assert all(": offset " in line for line in lines[:-1]), err
+    return lines
 
 
 def test_the_tool_refuses_what_it_cannot_date(tmp_path, capsys):
@@ -254,10 +262,25 @@ def test_the_tool_refuses_what_it_cannot_date(tmp_path, capsys):
     frames = obslog.split(log)[0]
     assert frames[0][1] == obslog.REC_HEADER
     # no whole frame: nothing, text alone, a frame's first bytes
-    for nothing in (b"", b"SERVICE 0x1 0x2\r\n", log[:20]):
+    for nothing in (b"", b"SERVICE 0x1 0x2\r\n"):
         refused(nothing, tmp_path, capsys, "no whole record")
+    lines = refused(log[:20], tmp_path, capsys, "no whole record", 1)
+    assert lines[0].endswith("in.log: offset 0: cut short, 20 bytes left")
     # no header
     refused(log[frames[1][0] :], tmp_path, capsys, "no header")
+    # a header that the capture damaged is named before the refusal
+    damaged = bytearray(log)
+    damaged[6] ^= 1
+    assert refused(bytes(damaged), tmp_path, capsys, "no header", 1)[0].endswith(
+        "offset 0: damaged"
+    )
+    # a record before the header is the end of another log: its blocks and its fixes are
+    # not this log's, whatever their order says
+    for kind in (obslog.REC_FIX, obslog.REC_BLOCK, obslog.REC_EVENT, obslog.REC_EPOCH):
+        _, _, payload = next(f for f in frames if f[1] == kind)
+        refused(
+            obslog.frame(kind, payload) + log, tmp_path, capsys, "a record before the log's header"
+        )
     # two logs, as a console holds them when the excerpt has started over
     refused(log + b"O 0x1\r\n" + log, tmp_path, capsys, "2 logs in one file")
     # and when the console had no room for the second one's header
@@ -294,6 +317,157 @@ def test_the_tool_refuses_what_it_cannot_date(tmp_path, capsys):
     ]
     assert log2rinex.main(missing) == 2
     assert "none.log" in capsys.readouterr().err
+
+
+def edited(log: bytes, kind: int, edit) -> bytes:
+    """The log with the payload of its first record of `kind` edited: every frame whole."""
+    out, done = b"", False
+    for _, k, payload in obslog.split(log)[0]:
+        new = bytearray(payload)
+        if k == kind and not done:
+            edit(new)
+            done = True
+        out += obslog.frame(k, bytes(new))
+    assert done
+    return out
+
+
+def cell_set(field: str, value, cells: int = 1):
+    def edit(payload):
+        np.frombuffer(payload, obslog.epoch_dtype(cells))["obs"][0][0][field] = value
+
+    return edit
+
+
+def test_content_no_receiver_logs_is_refused(tmp_path, capsys):
+    # logs whose every frame is whole: what a record says is refused, each with one line
+    week = (5000, 2300)
+    refused(made(week, cells=(CELL, CELL)), tmp_path, capsys, "epoch 0: two cells of G07 L1CA")
+    other = Cell("G", 7, "L1CA", 2.0e7, None, 1.0, 30.0, 0, 0, False)
+    refused(
+        made(week, week, cells=(CELL, replace(CELL, prn=8), other)),
+        tmp_path,
+        capsys,
+        "two cells of G07 L1CA",
+    )
+    for prn in (0, 100, 123, 255):
+        refused(
+            made(week, cells=(replace(CELL, prn=prn),)),
+            tmp_path,
+            capsys,
+            f"epoch 0: a satellite number of {prn}",
+        )
+    log = made(week, (6000, 2300))
+    for field, value in (
+        ("doppler", np.inf),
+        ("pseudorange", np.nan),
+        ("cn0", -np.inf),
+        ("phase", np.inf),
+    ):
+        bad = edited(log, obslog.REC_EPOCH, cell_set(field, value))
+        refused(bad, tmp_path, capsys, "epoch 0: G07 L1CA has a value that is not a number")
+    # a phase the receiver did not give is not read, whatever its bytes are
+    blank = made(week, cells=(replace(CELL, phase=None),))
+    assert (
+        files_of(edited(blank, obslog.REC_EPOCH, cell_set("phase", np.inf)), tmp_path / "blank")[0]
+        == 0
+    )
+    # a signal and a system the format does not have
+    refused(
+        edited(log, obslog.REC_EPOCH, cell_set("signal", 4)),
+        tmp_path,
+        capsys,
+        "signal code 4 is none this format has",
+    )
+    refused(
+        edited(log, obslog.REC_EPOCH, cell_set("system", b"Q")), tmp_path, capsys, "system b'Q'"
+    )
+    # a block whose words do not decode: the receiver logs a block that passed its parity
+    blocks = [(0, b) for b in test_store.issue(150, test_store.COUNT, prn=9)]
+    whole = made(week, blocks=blocks)
+    assert files_of(whole, tmp_path / "whole")[0] == 0 and (tmp_path / "whole" / "out.nav").exists()
+
+    def turned(payload):
+        np.frombuffer(payload, obslog.BLOCK)["words"][0][0] ^= 0x0001_0000
+
+    refused(
+        edited(whole, obslog.REC_BLOCK, turned),
+        tmp_path,
+        capsys,
+        "block 0, of slot 0 and PRN 9: its words do not decode",
+    )
+    # a value too wide for its field in the file, a marker too long for its
+    refused(edited(log, obslog.REC_EPOCH, cell_set("pseudorange", 1e15)), tmp_path, capsys, "")
+    refused(log, tmp_path, capsys, "", 0, "--marker", "M" * 61)
+    capsys.readouterr()
+
+
+def test_the_two_files_are_written_whole_or_not_at_all(tmp_path, capsys, monkeypatch):
+    week = (5000, 2300)
+    with_sets = made(week, blocks=[(0, b) for b in test_store.issue(150, test_store.COUNT, prn=9)])
+    without = made(week, (6000, 2300))
+    old = {"out.obs": b"the observations of another log\n", "out.nav": b"its navigation file\n"}
+
+    def folder(name: str, before=old) -> Path:
+        (tmp_path / name).mkdir()
+        for file, content in before.items():
+            (tmp_path / name / file).write_bytes(content)
+        return tmp_path / name
+
+    def files(name: str) -> dict:
+        return {x.name: x.read_bytes() for x in (tmp_path / name).iterdir() if x.name != "in.log"}
+
+    assert (
+        files_of(with_sets, folder("ref", {}))[0] == 0
+        and files_of(without, folder("ref2", {}))[0] == 0
+    )
+    ref, ref2 = files("ref"), files("ref2")
+    assert sorted(ref) == ["out.nav", "out.obs"] and sorted(ref2) == ["out.obs"]
+    capsys.readouterr()
+    # over the files of another log: both replaced; without a data set the older navigation
+    # file does not stay beside the new observations
+    assert files_of(with_sets, folder("over"))[0] == 0 and files("over") == ref
+    assert "removed" not in capsys.readouterr().out
+    status, _, nav = files_of(without, folder("none"))
+    assert status == 0 and files("none") == ref2
+    assert (
+        f"no data set in the log: no navigation file (the one at {nav} is removed)"
+        in capsys.readouterr().out
+    )
+    # a log that is refused leaves what was there
+    assert (
+        files_of(made(week, cells=(CELL, CELL)), folder("refused"))[0] == 2
+        and files("refused") == old
+    )
+    assert (
+        files_of(with_sets, folder("marker"), "--marker", "M" * 61)[0] == 2
+        and files("marker") == old
+    )
+
+    # the second file fails after the first is written: neither is there, nothing is left over
+    def fails(*_):
+        raise ValueError("a navigation file that cannot be written")
+
+    with monkeypatch.context() as m:
+        m.setattr(log2rinex, "write_rinex_nav", fails)
+        capsys.readouterr()
+        assert files_of(with_sets, folder("second"))[0] == 2 and files("second") == old
+        assert files_of(with_sets, folder("second-new", {}))[0] == 2 and files("second-new") == {}
+        assert capsys.readouterr().err.count("a navigation file that cannot be written") == 2
+    # a folder that is not there, and a path that cannot take the file
+    gone = [
+        str(tmp_path / "ref" / "in.log"),
+        "--obs",
+        str(tmp_path / "no" / "out.obs"),
+        "--nav",
+        str(tmp_path / "out.nav"),
+    ]
+    assert log2rinex.main(gone) == 2 and not list(tmp_path.glob("out.*"))
+    (folder("dir", {}) / "out.nav").mkdir()
+    assert files_of(with_sets, tmp_path / "dir")[0] == 2
+    assert [x.name for x in (tmp_path / "dir").iterdir() if x.name != "in.log"] == ["out.nav"]
+    err = capsys.readouterr().err.splitlines()
+    assert len(err) == 2 and all(line.startswith(str(tmp_path)) for line in err)
 
 
 def test_a_damaged_log_is_read_around(tmp_path, capsys):

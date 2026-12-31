@@ -241,7 +241,15 @@ none, and the GPS data sets the log's blocks complete. On the logs of record its
 are byte for byte the ones `pyrx`'s writers give for the model's epochs and store, and
 `pyrx-pvt` and `pyrx-rtk` read them (`test_log2rinex.py`). A file that holds more than one
 log is refused: the service program's console begins one each time its excerpt starts
-over.
+over. The two files are written whole or not at all, and never as the files of two
+logs: a log that completes no data set has no navigation file, and a file at the `--nav`
+path is then removed. Frames the capture damaged are left out and named, with status 0.
+A log is refused with one line and status 2, nothing written or removed, when its first
+record is not its header, when a record's content is none a receiver logs (a cell of a
+system or signal the format does not have, a block whose words do not decode, a value
+that is not a number, two cells of one satellite and signal in an epoch) and when the
+files cannot hold it (a satellite number that is not 1 to 99, a value too wide for its
+field).
 
 ### In the service program
 

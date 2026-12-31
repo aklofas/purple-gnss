@@ -10,7 +10,9 @@ every other byte is text.
 
 The records (`pack` and `encode` make them from the model's values, `parse` and `read`
 give them back as numpy records, `epochs`, `blocks`, `fixes` and `events` as the model's
-values again):
+values again; `epochs` and `blocks` raise ValueError for a record whose content is none
+this format writes: a cell of no system or signal of the format, a block whose words do
+not decode):
 
 - `HEADER`, the first of a log: the format's version, the identity word of the image, the
   sample rate as a fraction, the interval of the epochs in ms, the count of slots.
@@ -50,6 +52,7 @@ FLAG_PHASE = 1 << 2
 FLAG_LOST = 1 << 3
 SUBFRAME_S = 6
 _SYSTEMS = tuple(FIX_SIGNAL)
+_SYSTEM_BYTES = tuple(s.encode() for s in _SYSTEMS)
 _SIGNALS = {code: name for name, code in SIGNAL_CODES.items()}
 
 HEADER = np.dtype(
@@ -299,6 +302,12 @@ def epochs(records) -> list[EpochRecord]:
     for kind, r in records:
         if kind != REC_EPOCH:
             continue
+        for o in r["obs"]:
+            if o["system"] not in _SYSTEM_BYTES or int(o["signal"]) not in _SIGNALS:
+                raise ValueError(
+                    f"epoch {int(r['seq'])}: a cell of system {bytes(o['system'])!r} and "
+                    f"signal code {int(o['signal'])} is none this format has"
+                )
         cells = tuple(
             Cell(
                 o["system"].decode(),
@@ -331,6 +340,10 @@ def blocks(records) -> list[tuple[int, Block]]:
         )
         d29, d30, prn = int(r["before"]) >> 1, int(r["before"]) & 1, int(r["prn"])
         sf = decode_subframe(bits, d29, d30, prn)
+        if sf is None:  # the receiver logs a block that passed its checks
+            raise ValueError(
+                f"block {len(out)}, of slot {int(r['slot'])} and PRN {prn}: its words do not decode"
+            )
         count = (sf.tow_s // SUBFRAME_S + 1) % (WEEK_S // SUBFRAME_S)
         out.append(
             (int(r["slot"]), Block(prn, int(r["first_dump"]), sf.sf_id, count, d29, d30, bits))
