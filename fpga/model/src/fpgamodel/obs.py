@@ -12,9 +12,11 @@ one). A strobe falls into the period of some dump `n`, the period under way. A s
 of an epoch is formed from what the slot had seen before the result of dump `n` (an event
 at a dump is the business of the phases after it, as in `pyrx`), with the Doppler and the
 C/N0 of that result. Results reach a receiver before the latch set they belong to, so a
-slot keeps that state for its last `HISTORY` results, and no rule reads how far the
-results have run on: the same set gives the same epoch whenever it comes, or none when it
-comes too late.
+slot keeps that state for its last `HISTORY` results, and a slot's part of an epoch does
+not depend on how far its results have run on: it is the same whenever the set comes, and
+there is none when the set comes too late. Two things are not kept by dump number: the
+week and the vote on it are the store's when the set is taken (`_week`), and a track's
+end is told with the next set taken (`pending`).
 
 Inputs are plain. Per dump: a loop's `StepResult` and, of an L1 slot, the decode's
 `NavStep`. Per strobe: the sequence and the sample count of the latch set and, per slot, a
@@ -278,6 +280,7 @@ class SlotState:
     wrap: int = -1  # the last dump that completed a sum taken near the wrap
     gap: int = -1  # the last dump with lost dumps before it
     late: int = -1  # the last dump whose step words reached the channel late
+    flip: int = -1  # the last dump at which the decode read the other data polarity
     tagged: bool = False
     inverted: bool = False
     tag_dump: int = 0
@@ -355,6 +358,8 @@ class SlotRules:
             if r.fading and len(self.held) >= FADE_DUMPS:
                 new["fade"] = n
             if nav is not None:
+                if nav.inverted != s.inverted:
+                    new["flip"] = n
                 new.update(tagged=nav.tagged, inverted=nav.inverted)
                 new.update(tag_dump=nav.tag_dump, tag_ms=nav.tag_ms, chain_end=nav.chain_end)
                 if nav.events & NAV_EV_TAG:
@@ -441,7 +446,6 @@ class _Slot:
         self.units = code_units(signal)
         self.spec = SIGNALS[signal]
         self.prev: int | None = None  # the dump of the last phase given
-        self.inverted = False  # the data polarity of that phase
         self.tags = 0  # the count of tags at that phase
         self.syncs = 0  # the count of syncs at that phase
         self.turns = False  # the count of turns was not believed since
@@ -727,20 +731,19 @@ class Receiver:
                     (CAUSE_WRAP, s.wrap),
                     (CAUSE_GAP, s.gap),
                     (CAUSE_LATE, s.late),
+                    (CAUSE_POLARITY, s.flip),
                 ):
                     if last >= x.prev:
                         causes |= cause
                 if s.coast >= 0 and s.coast + COAST_RETURN >= x.prev:
                     causes |= CAUSE_COAST
-                if not pilot and s.inverted != x.inverted:
-                    causes |= CAUSE_POLARITY
                 if x.turns:
                     causes |= CAUSE_TURNS
                 if x.named or s.tags != x.tags or s.syncs != x.syncs:
                     causes |= CAUSE_NAMED
             if sm.n <= START_DUMPS:
                 causes |= CAUSE_START
-            x.prev, x.inverted, x.tags, x.syncs = sm.n, s.inverted, s.tags, s.syncs
+            x.prev, x.tags, x.syncs = sm.n, s.tags, s.syncs
             x.turns = x.named = False
             lli = LLI_SLIP if causes else 0
         elif not settled:

@@ -303,6 +303,20 @@ def test_a_change_of_data_polarity():
     assert cell(at_dump(rig, 17_402)).causes == 0
 
 
+def test_a_change_of_data_polarity_and_a_change_back_between_two_phases():
+    # the first words that end with the dumps 17,400 and 23,400 read the other polarity
+    # and the first one again: the phase after the two is on the half cycle of the phase
+    # before them, and a turn and a turn back may be a whole cycle
+    blocks = {d: 22_800 <= d < 28_800 for d in BLOCKS}
+    navs = handmade.nav_steps(N, [(TAG_AT, TAG_DUMP, TAG_MS)], blocks)
+    rig = rig_l1(navs=navs)
+    before = cell(at_dump(rig, 17_400))
+    after = cell(at_dump(rig, 23_401))
+    assert before.causes == 0 and (after.causes, after.lli) == (CAUSE_POLARITY, LLI_SLIP)
+    assert (after.phase - before.phase) % 1.0 == 0.875  # 6,001 steps of the adr, no half
+    assert cell(at_dump(rig, 23_402)).causes == 0
+
+
 def test_lost_dumps_and_a_late_commit():
     rig = rig_l1(gaps={13_003: 3}, late={13_500})
     assert cell(at_dump(rig, 13_003)).causes == 0
@@ -776,6 +790,14 @@ def test_an_epoch_carries_the_week_the_store_names():
     assert at_dump(rig, 12_501).week is None
     store.load(data_set(4, 2190, TAG_MS // 1000))
     assert at_dump(rig, 12_502).week == 2190
+    # the week is the store's when the set is taken, whichever dump the set names: the
+    # set that had none, taken after the name came, has it
+    store = Store()
+    rig = Rig({0: ("L1CA", 4)}, store=store)
+    rig.load(0, *l1())
+    rig.feed(0, 12_502)
+    store.load(data_set(4, 2190, TAG_MS // 1000))
+    assert at_dump(rig, 12_501).week == 2190
 
 
 @pytest.mark.parametrize("system, prn", [("G", 1), ("G", 32), ("E", 1), ("E", 36)])
@@ -1205,6 +1227,9 @@ def test_a_strobe_whose_dump_has_not_been_served_is_refused():
     rx.dump(0, handmade.results(1, first=5)[5])
     for seq, n in ((2, 0), (3, 4)):
         assert rx.strobe(seq, seq * P, {0: Sampled(n, 0, 0.0)}) == (None, [(EVT_SET_LATE, -1)])
+    # and a dump between two results that neither told as lost
+    rx.dump(0, handmade.results(8, first=7)[7])
+    assert rx.strobe(4, 4 * P, {0: Sampled(6, 0, 0.0)}) == (None, [(EVT_SET_LATE, -1)])
 
 
 def unbroken(**kw):
