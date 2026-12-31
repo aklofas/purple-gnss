@@ -67,9 +67,34 @@ def observations(set_name: str, interval: float):
     return run, epochs, joint_observables(run, epochs, pilots, pilot_signals)
 
 
+def check_joint(joint) -> None:
+    """Refuse joint observations that the file's layout would not hold as they are. The file
+    names the signals once and a satellite in three characters, and writes the values in
+    one type: an epoch with other signals than the first's, a longer label, a matrix of
+    another shape or an array of another type than the builders declare (float64, and
+    numpy's own integer for the indicator) would be written as if it were the expected one.
+    """
+    signals = joint[0].signals
+    for i, o in enumerate(joint):
+        if o.signals != signals:
+            raise ValueError(f"epoch {i}: signals {o.signals} where the first has {signals}")
+        long = [s for s in (*o.sats, *o.signals) if len(s) != 3]
+        if long:
+            raise ValueError(f"epoch {i}: {long[0]!r} is no label of three characters")
+        for value in VALUES:
+            a = getattr(o, value)
+            dtype = np.dtype(int if value == "lli" else np.float64)
+            if a.shape != (len(o.sats), len(signals)) or a.dtype != dtype:
+                raise ValueError(
+                    f"epoch {i}: {value} is {a.dtype} of shape {a.shape}, not {dtype} of "
+                    f"shape {(len(o.sats), len(signals))}"
+                )
+
+
 def build(set_name: str, interval: float) -> dict:
     """The fields of a set's reference observation file at an epoch interval."""
     run, epochs, joint = observations(set_name, interval)
+    check_joint(joint)
     l1 = [o for e in epochs for o in e.obs]
     fields = {
         "rx0": np.float64(run.rx0),

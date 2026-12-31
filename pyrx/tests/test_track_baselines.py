@@ -25,6 +25,8 @@ from pyrx.samples import ArraySamples, read_samples
 from pyrx.signalspec import SIGNALS
 from pyrx.tracking import track
 
+pytestmark = pytest.mark.usefixtures("this_checkout")
+
 FROZEN = "loops/frozen"
 DIGESTS = Path(__file__).parent / "golden" / "track_baselines.sha256"
 LISTED = dict(reversed(line.split()) for line in DIGESTS.read_text().splitlines())
@@ -42,6 +44,13 @@ def _reference(captures, name: str) -> tuple[dict, dict]:
     acq = capture_file(captures, f"{FROZEN}/acq/{freeze_set.parse(name)[0]}.acq")
     reference = capture_file(captures, f"{FROZEN}/tracks/{name}.track")
     return baseline.read(acq), baseline.read(reference)
+
+
+def _recording(captures, name: str) -> None:
+    """Skip the test, or fail it by the switch, when the recording a track is run on is not
+    there: the tracker opens it by its own path."""
+    set_name, signal, _ = freeze_set.parse(name)
+    capture_file(captures, freeze_set.source(set_name, freeze_set.BAND[signal]).name)
 
 
 def test_the_frozen_files_are_the_ones_recorded(captures):
@@ -63,6 +72,7 @@ def test_the_frozen_files_are_the_ones_recorded(captures):
 )
 def test_the_track_equals_its_baseline(name, captures):
     acq, want = _reference(captures, name)
+    _recording(captures, name)
     difference = baseline.first_difference(want, baseline.from_track(freeze.run_track(name, acq)))
     assert difference is None, f"{name}: {difference} (the reference against this checkout)"
 
@@ -113,22 +123,46 @@ def test_the_gate_bites(control, captures):
     assert baseline.first_difference(want, dict(want)) is None
 
 
-def _digest_of_a_run(job) -> str:
-    name, acq = job
-    fields = baseline.from_track(freeze.run_track(name, acq))
-    h = hashlib.sha256()
-    for field, value in fields.items():
-        h.update(field.encode())
-        h.update(b"" if value is None else np.asarray(value).tobytes())
-    return h.hexdigest()
+def _difference_of_a_run(job) -> str | None:
+    """In the process it is called in: where the track made there differs from the reference."""
+    name, acq, want = job
+    return baseline.first_difference(want, baseline.from_track(freeze.run_track(name, acq)))
 
 
 @pytest.mark.slow
 def test_two_runs_give_the_same_bytes(captures):
-    # one track from two processes at once, each beside the other's load
+    # one track from two processes at once, each beside the other's load, and once more
+    # alone in this process: each against the reference field by field, so that two runs
+    # which are wrong in the same way do not pass for being equal
     name = TRACKS[0]
     acq, want = _reference(captures, name)
+    _recording(captures, name)
+    job = (name, acq, want)
     with ProcessPoolExecutor(2, mp_context=get_context("spawn")) as pool:
-        first, second = pool.map(_digest_of_a_run, [(name, acq)] * 2)
-    assert first == second
-    assert baseline.first_difference(want, baseline.from_track(freeze.run_track(name, acq))) is None
+        first, second = pool.map(_difference_of_a_run, [job] * 2)
+    assert (first, second) == (None, None)
+    assert _difference_of_a_run(job) is None
+
+
+@pytest.mark.parametrize("required", [False, True])
+def test_a_track_whose_recording_is_missing_skips_or_fails_by_the_switch(
+    required, captures, tmp_path, monkeypatch
+):
+    # a captures directory with the reference files and without the recording
+    name = TRACKS[0]
+    for kept in (f"acq/{freeze_set.parse(name)[0]}.acq", f"tracks/{name}.track"):
+        (tmp_path / FROZEN / kept).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / FROZEN / kept).symlink_to(capture_file(captures, f"{FROZEN}/{kept}"))
+    monkeypatch.setenv("PYRX_CAPTURES", str(tmp_path))
+    monkeypatch.setenv("PYRX_REQUIRE_CAPTURES", "1" if required else "")
+    outcome = pytest.fail.Exception if required else pytest.skip.Exception
+    with pytest.raises(outcome, match="recording .* not found"):
+        test_the_track_equals_its_baseline(name, tmp_path)
+
+
+def test_a_pyrx_of_another_checkout_is_named(monkeypatch):
+    assert freeze.foreign_pyrx() is None
+    monkeypatch.setattr(freeze.pyrx, "__file__", "/elsewhere/pyrx/src/pyrx/__init__.py")
+    assert freeze.foreign_pyrx().startswith("pyrx is imported from /elsewhere/pyrx/src, not from ")
+    with pytest.raises(SystemExit, match="/elsewhere/pyrx/src"):
+        freeze.sources()

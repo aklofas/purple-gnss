@@ -40,6 +40,16 @@ def captures() -> Path:
     return Path(value)
 
 
+@pytest.fixture
+def this_checkout() -> None:
+    """Fail a test that compares this checkout's output with a reference when the `pyrx` in
+    use is another checkout's: the comparison would pass or fail for that one."""
+    import freeze
+
+    foreign = freeze.foreign_pyrx()
+    assert foreign is None, foreign
+
+
 @pytest.fixture(scope="session")
 def gap_file(tmp_path_factory) -> Path:
     """39.8 s of PRN 4 at 2.5 MHz with the signal replaced by noise from 14.5 s to 24 s.

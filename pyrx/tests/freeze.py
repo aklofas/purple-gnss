@@ -32,13 +32,21 @@ REPO = Path(__file__).resolve().parents[2]
 TREES = {"pyrx": REPO / "pyrx" / "src", "fpgamodel": REPO / "fpga" / "model" / "src"}
 
 
+def foreign_pyrx() -> str | None:
+    """A line that says so when the `pyrx` in use is not this checkout's, else None."""
+    used = Path(pyrx.__file__).resolve().parents[1]
+    if used == TREES["pyrx"]:
+        return None
+    return f"pyrx is imported from {used}, not from {TREES['pyrx']}: set PYTHONPATH"
+
+
 def sources() -> dict:
     """The digests of the two source trees, after checking that the `pyrx` in use is this
     checkout's: an installed copy of another checkout would make the files and sign them
     with the wrong digest."""
-    used = Path(pyrx.__file__).resolve().parents[1]
-    if used != TREES["pyrx"]:
-        raise SystemExit(f"pyrx is imported from {used}, not from {TREES['pyrx']}: set PYTHONPATH")
+    foreign = foreign_pyrx()
+    if foreign is not None:
+        raise SystemExit(foreign)
     return {name: baseline.tree_digest(path) for name, path in TREES.items()}
 
 
