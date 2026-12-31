@@ -1,7 +1,9 @@
 /*
  * Frames built by hand, for a program that tests the link itself: a header with any command
  * byte, one read frame sent once, a frame as its raw bytes. Nothing that uses the receiver
- * needs them; each checks its size and nothing else.
+ * needs them; each checks its size and nothing else: a frame goes out whether a session is
+ * open or over. A read frame sent here is counted like any other, in link_read_failures
+ * and among the unanswered frames that end a session; a raw frame is counted nowhere.
  */
 #ifndef FPGA_LINK_DIAG_H
 #define FPGA_LINK_DIAG_H

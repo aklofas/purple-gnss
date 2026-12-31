@@ -17,13 +17,15 @@
 /* the bytes of the longest frame after its header: 256 words, the CRC-16, the closing byte */
 #define LINK_FRAME_BYTES   (4u * FPGA_CMD_MAX_WORDS + 3u)
 
-/* The link's limits. A frame may take frame_base_us + frame_word_us for each of its words. */
+/* The link's limits. A frame may take frame_base_us + frame_word_us for each of its words.
+   Of the three counts of tries, read_tries is every time a frame is sent; torn_tries and
+   set_tries count the repeats after a first attempt. */
 struct link_config {
     uint32_t read_tries;         /* times a read frame is sent before its failure is returned */
     uint32_t frame_base_us, frame_word_us;
     uint32_t unanswered_limit;   /* consecutive unanswered read frames that end a session */
     uint32_t open_timeout_ms;    /* how long opening a session waits for the identity */
-    uint32_t torn_tries;         /* re-reads of a torn dump in one service pass */
+    uint32_t torn_tries;         /* re-reads of a torn dump in one service of its slot */
     uint32_t set_tries;          /* re-reads of a measurement set whose sequence moved */
     uint32_t uncovered_max;      /* step pairs a slot may have sent since the last check of
                                     the link counters before a further one checks first */
@@ -32,7 +34,8 @@ extern const struct link_config LINK_CONFIG_DEFAULT;
 
 struct link_counters {
     uint16_t rejected;     /* frames rejected by their header */
-    uint8_t overruns;      /* requests that came before the last one was served */
+    uint8_t overruns;      /* frames in which a request found no room on its way to the
+                              fabric clock */
     uint8_t underruns;     /* reads whose word was not ready in time */
     uint16_t write_lost;   /* write frames whose last word did not land */
 };
@@ -88,24 +91,33 @@ uint16_t link_crc16(uint16_t crc, const uint8_t *p, uint32_t n); /* polynomial 0
    session (a slot's programming, the service) refuse without one. */
 int link_init(const struct link_transport *transport, uint8_t *frame, int quad,
               const struct link_config *config);
-/* Any number of words as frames of at most 256, each sent up to read_tries times and for
-   no longer than that many frames may take. LINK_OK and the words; LINK_BAD_CLOSE,
-   LINK_BAD_CRC or LINK_TIMEOUT, the last failure of the frame that never passed (`words` is
-   untouched from that frame on); LINK_BAD_ARG, before any frame, for no words or for a
-   burst with auto-increment that would pass address 0xFFFF. A value is data only with
-   LINK_OK: zero is a value like any other. */
+/* Any number of words as frames of at most 256, each sent up to read_tries times. No
+   further try begins once the tries so far have taken as long as read_tries frames may
+   take: the time is looked at between two tries, and a try under way is not cut short.
+   LINK_OK and the words; LINK_BAD_CLOSE, LINK_BAD_CRC or LINK_TIMEOUT, the last failure
+   of the frame that never passed (`words` is untouched from that frame on); LINK_BAD_ARG,
+   before any frame and before the session is looked at, for no words or for a burst with
+   auto-increment that would pass address 0xFFFF; LINK_SESSION_OVER without a frame when
+   the session is over, and in place of its own failure for the frame that ended it. A
+   value is data only with LINK_OK: zero is a value like any other. */
 int link_read(uint16_t addr, uint32_t *words, uint32_t n, int incr);
 /* Any number of words as frames of at most 256, each with its CRC-16; with a fixed address
    every frame goes to the same one. LINK_OK when every frame went out; LINK_TIMEOUT from
    the frame that did not (the frames after it are not sent); LINK_BAD_ARG, before any
-   frame, for no words or for a burst with auto-increment that would pass address 0xFFFF.
-   A write has no reply: whether it landed is in the link's counters. */
+   frame and before the session is looked at, for no words or for a burst with
+   auto-increment that would pass address 0xFFFF; LINK_SESSION_OVER without a frame when
+   the session is over. A write has no reply: whether it landed is in the link's counters. */
 int link_write(uint16_t addr, const uint32_t *words, uint32_t n, int incr);
-/* read frames that failed their check or ran out of time since link_init */
+/* Read frames that failed their check or ran out of time since link_init: every frame of
+   link_read and of the calls built on it, and the read frame that the diagnostics' header
+   sends once. A frame sent as raw bytes is counted nowhere: its caller has its status. */
 uint32_t link_read_failures(void);
 /* Begin a session: wait for the FPGA's identity (ID and VERSION right, looked at every
-   10 ms for open_timeout_ms at most), write a soft reset and make sure that it landed, read
-   the image's shape and the counters. Every setting is to be written again after it.
+   10 ms; the wait ends at the first look that fails open_timeout_ms or more after it
+   began), write a soft reset and make sure that it landed, read the image's shape and the
+   counters. Every setting is to be written again after it. The call ends the session that
+   was open, whatever it returns: after a failure every read and write returns
+   LINK_SESSION_OVER until a link_open succeeds.
    LINK_OK and `s`; LINK_NOT_READY when the identity never came; LINK_STATE when the reset
    did not show; LINK_BAD_ARG for a shape this code does not serve (channels, sums, inputs
    or a code length outside the map's, or more than one epoch a code period); or a read's

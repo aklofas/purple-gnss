@@ -834,8 +834,10 @@ int link_service_pass(void)
         const link_ticks t0 = link_transport_->now();
         link_ticks rise = 0;
         /* A capture is taken from the line once, here, whether it is used or not: so one
-           that is used is of a rise since the last read began, and how old a capture is
-           never has to be told from the clock, which cannot tell one turn from none. */
+           that is used is of a rise since the capture taken before the last read, and how
+           old a capture is never has to be told from the clock, which cannot tell one turn
+           from none. (A rise between that capture and the read is of a dump the read
+           shows, or is older than the evidence the read itself gives.) */
         const int rose = cfg_->irq_capture && cfg_->irq_capture(&rise);
         uint32_t mask;
         int status = link_pending(&mask);

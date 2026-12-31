@@ -24,8 +24,9 @@ void ospi_init(int quad)
     RCC->AHB3ENR |= RCC_AHB3ENR_OSPI1EN | RCC_AHB3ENR_IOMNGREN;
     (void)RCC->AHB3ENR;
 
-    /* PB2 CLK AF9, PD11 IO0 AF9, PD12 IO1 AF9, PG6 NCS AF10; very high speed, no pulls
-       (the FPGA pulls SCK and the data lanes down and CS up). */
+    /* PB2 CLK AF9, PD11 IO0 AF9, PD12 IO1 AF9, PG6 NCS AF10; CLK and NCS at very high
+       speed, the data lanes at LINK_IO_SPEED; no pulls (the FPGA pulls SCK and the data
+       lanes down and CS up). */
     GPIOB->MODER = (GPIOB->MODER & ~GPIO_MODER_MODE2) | GPIO_MODER_MODE2_1;
     GPIOB->OSPEEDR |= GPIO_OSPEEDR_OSPEED2;
     GPIOB->AFR[0] = (GPIOB->AFR[0] & ~GPIO_AFRL_AFSEL2) | (9u << GPIO_AFRL_AFSEL2_Pos);
