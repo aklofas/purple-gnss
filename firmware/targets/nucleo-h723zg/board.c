@@ -4,11 +4,21 @@
  * LD1 (green) on PB0; time from the timer base.
  *
  * Two clock trees, by BOARD_CLOCK_PLL. 0: the microcontroller stays on the 64 MHz HSI it
- * boots with, every bus and timer clock at that rate, the caches off. 1: PLL1 makes
- * 520 MHz for the core from the HSI (64 MHz / 32 x 260), the highest rate that needs no
- * option byte, at the regulator's scale 0; the buses run at 260 MHz (AHB) and 130 MHz
- * (APB, so the timers count 260 MHz), the flash with three wait states, both caches on;
- * PLL2 makes 200 MHz for the OCTOSPI (64 MHz / 32 x 200 / 2), which divides to 25 MHz.
+ * boots with and at the regulator's scale 3, the core, the AHB and the timers at that rate,
+ * the APB clocks at 32 MHz (with a peripheral on it an APB clock may be 42.5 MHz at that
+ * scale), the caches off. 1: PLL1 makes 520 MHz for the core from the HSI (64 MHz / 24 x
+ * 195), the highest rate that needs no option byte, at the regulator's scale 0; the buses
+ * run at 260 MHz (AHB) and 130 MHz (APB, so the timers count 260 MHz), the flash with
+ * three wait states, both caches on; PLL2 makes 200 MHz for the OCTOSPI (64 MHz / 24 x
+ * 150 / 2), which divides to 25 MHz.
+ *
+ * The rates are the HSI's nominal ones. The data sheet has the HSI between 63.7 and
+ * 64.3 MHz at 30 C and 1 % further to either side over temperature. The PLL tree's
+ * 520 MHz is the core's limit at scale 0, so on a part whose HSI is above 64 MHz the
+ * core runs over it: up to 522.4 MHz at 30 C and 527.8 MHz hot. The same tolerance has the
+ * OCTOSPI's clock at up to 203.0 MHz and the link's 25 MHz at up to 25.4 MHz. Every other
+ * rate of either tree stays inside its limit. A board whose PLLs take a crystal has none
+ * of this.
  */
 #include <string.h>
 #include "stm32h7xx.h"
@@ -17,7 +27,8 @@
 #include "timebase.h"
 
 #define CORE_HZ (BOARD_CLOCK_PLL ? 520000000u : 64000000u)
-#define APB_HZ (BOARD_CLOCK_PLL ? 130000000u : 64000000u)
+#define APB_HZ (BOARD_CLOCK_PLL ? 130000000u : 32000000u)
+#define HSI_APB_HZ 32000000u   /* with the HSI's buses, whichever tree was built */
 #ifndef CONSOLE_BAUD
 #define CONSOLE_BAUD 115200u
 #endif
@@ -48,6 +59,18 @@ int board_link_rated(void)
 
 /* ---- clocks ---- */
 
+/* The buses on the HSI, for the tree that stays on it and for a PLL tree that failed: the
+   core's clock and the AHB's undivided, every APB clock halved. A timer on an APB clock
+   divided by two counts the AHB clock, so the timers stay at 64 MHz. */
+static void hsi_buses(void)
+{
+    RCC->D1CFGR = (RCC->D1CFGR & ~(RCC_D1CFGR_D1CPRE | RCC_D1CFGR_HPRE | RCC_D1CFGR_D1PPRE))
+                | RCC_D1CFGR_D1PPRE_DIV2;
+    RCC->D2CFGR = (RCC->D2CFGR & ~(RCC_D2CFGR_D2PPRE1 | RCC_D2CFGR_D2PPRE2))
+                | RCC_D2CFGR_D2PPRE1_DIV2 | RCC_D2CFGR_D2PPRE2_DIV2;
+    RCC->D3CFGR = (RCC->D3CFGR & ~RCC_D3CFGR_D3PPRE) | RCC_D3CFGR_D3PPRE_DIV2;
+}
+
 #if BOARD_CLOCK_PLL
 #define READINGS 4000000u   /* of a status bit: tens of milliseconds on the HSI and above */
 
@@ -62,8 +85,10 @@ static int reached(const volatile uint32_t *reg, uint32_t mask, uint32_t want)
     return 0;
 }
 
-/* 0, or the number of the step that did not come about: the clocks are then as that step
-   found them, the HSI unless the last one failed. */
+/* 0, or the number of the step that did not come about. After steps 1 to 4 the clocks are
+   as the step found them, the HSI's with every bus undivided. After step 5 the request
+   for the switch is taken back and the HSI is the clock, with the buses halved for the
+   PLL; 6 says that not even that came about, and which clock runs is then not known. */
 static int clock_init(void)
 {
     const uint32_t flash = FLASH_ACR_LATENCY_3WS | FLASH_ACR_WRHIGHFREQ_0 | FLASH_ACR_WRHIGHFREQ_1;
@@ -76,14 +101,17 @@ static int clock_init(void)
         return 1;
     }
 
-    /* Both PLLs from the HSI, 2 MHz at their inputs, wide-range oscillators: 520 MHz
-       undivided on PLL1's P output, 400 MHz halved on PLL2's R output. */
+    /* Both PLLs from the HSI, 2.667 MHz at their inputs (inside the range of 2 to 4 MHz
+       the code names, and of the wide oscillators' 2 to 16 MHz, over the HSI's
+       tolerance), wide-range oscillators: 520 MHz undivided on PLL1's P output, 400 MHz
+       halved on PLL2's R output. An output that is not used has its enable and its
+       divider at zero, as the reference manual asks. */
     RCC->CR &= ~(RCC_CR_PLL1ON | RCC_CR_PLL2ON);
     if (!reached(&RCC->CR, RCC_CR_PLL1RDY | RCC_CR_PLL2RDY, 0)) {
         return 2;
     }
     RCC->PLLCKSELR = (RCC->PLLCKSELR & ~(RCC_PLLCKSELR_PLLSRC | RCC_PLLCKSELR_DIVM1 | RCC_PLLCKSELR_DIVM2))
-                   | (32u << RCC_PLLCKSELR_DIVM1_Pos) | (32u << RCC_PLLCKSELR_DIVM2_Pos);
+                   | (24u << RCC_PLLCKSELR_DIVM1_Pos) | (24u << RCC_PLLCKSELR_DIVM2_Pos);
     RCC->PLLCFGR = (RCC->PLLCFGR
                     & ~(RCC_PLLCFGR_PLL1RGE | RCC_PLLCFGR_PLL1VCOSEL | RCC_PLLCFGR_PLL1FRACEN
                         | RCC_PLLCFGR_PLL2RGE | RCC_PLLCFGR_PLL2VCOSEL | RCC_PLLCFGR_PLL2FRACEN
@@ -91,10 +119,10 @@ static int clock_init(void)
                         | RCC_PLLCFGR_DIVP2EN | RCC_PLLCFGR_DIVQ2EN))
                  | RCC_PLLCFGR_PLL1RGE_1 | RCC_PLLCFGR_PLL2RGE_1
                  | RCC_PLLCFGR_DIVP1EN | RCC_PLLCFGR_DIVR2EN;
-    RCC->PLL1DIVR = (259u << RCC_PLL1DIVR_N1_Pos) | (0u << RCC_PLL1DIVR_P1_Pos)
-                  | (1u << RCC_PLL1DIVR_Q1_Pos) | (1u << RCC_PLL1DIVR_R1_Pos);
-    RCC->PLL2DIVR = (199u << RCC_PLL2DIVR_N2_Pos) | (1u << RCC_PLL2DIVR_P2_Pos)
-                  | (1u << RCC_PLL2DIVR_Q2_Pos) | (1u << RCC_PLL2DIVR_R2_Pos);
+    RCC->PLL1DIVR = (194u << RCC_PLL1DIVR_N1_Pos) | (0u << RCC_PLL1DIVR_P1_Pos)
+                  | (0u << RCC_PLL1DIVR_Q1_Pos) | (0u << RCC_PLL1DIVR_R1_Pos);
+    RCC->PLL2DIVR = (149u << RCC_PLL2DIVR_N2_Pos) | (0u << RCC_PLL2DIVR_P2_Pos)
+                  | (0u << RCC_PLL2DIVR_Q2_Pos) | (1u << RCC_PLL2DIVR_R2_Pos);
     RCC->CR |= RCC_CR_PLL1ON | RCC_CR_PLL2ON;
     if (!reached(&RCC->CR, RCC_CR_PLL1RDY | RCC_CR_PLL2RDY, RCC_CR_PLL1RDY | RCC_CR_PLL2RDY)) {
         return 3;
@@ -113,7 +141,10 @@ static int clock_init(void)
     RCC->D3CFGR = (RCC->D3CFGR & ~RCC_D3CFGR_D3PPRE) | RCC_D3CFGR_D3PPRE_DIV2;
     RCC->CFGR = (RCC->CFGR & ~RCC_CFGR_SW) | RCC_CFGR_SW_PLL1;
     if (!reached(&RCC->CFGR, RCC_CFGR_SWS, RCC_CFGR_SWS_PLL1)) {
-        return 5;
+        /* Left standing, the request would switch the clock whenever PLL1 let it, under
+           a program that has said the switch failed. */
+        RCC->CFGR &= ~RCC_CFGR_SW;
+        return reached(&RCC->CFGR, RCC_CFGR_SWS, RCC_CFGR_SWS_HSI) ? 5 : 6;
     }
 
     /* The caches, and with them a region that forbids the addresses of external memory,
@@ -136,6 +167,7 @@ static int clock_init(void)
 #else
 static int clock_init(void)
 {
+    hsi_buses();
     return 0;
 }
 #endif
@@ -233,7 +265,8 @@ static void keep_line(void)
     n_line_ = 0;
 }
 
-/* `hz` is the port's clock, pclk1: the tree's, or the HSI's when the PLL did not start. */
+/* `hz` is the port's clock, pclk1: the tree's, or that of the HSI's buses when the PLL's
+   tree did not come about. */
 static void console_init(uint32_t hz)
 {
     RCC->AHB4ENR |= RCC_AHB4ENR_GPIODEN;
@@ -365,9 +398,14 @@ void board_init(void)
 
     led_init();
     if (failed) {
-        /* Say so, at the HSI's rate when that is the clock still in use, and stop: a
-           program's times and its link clock would not be the ones it names. */
-        console_init(failed == 5 ? APB_HZ : 64000000u);
+        /* Say so and stop: a program's times and its link clock would not be the ones it
+           names. The HSI is the clock, and its buses are set for the console; after a
+           step 6 the clock is not known, and the console is opened for the PLL's with
+           the buses as step 5 left them. */
+        if (failed != 6) {
+            hsi_buses();
+        }
+        console_init(failed == 6 ? APB_HZ : HSI_APB_HZ);
         for (;;) {
             console_puts("CLOCK_FAILED ");
             console_hex((uint32_t)failed);

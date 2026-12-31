@@ -402,6 +402,22 @@ make CMSIS_CORE=<dir> CMSIS_DEVICE=<dir> FREERTOS_KERNEL=<dir>
 | `OBS`            | 0          | `service` with `LOOPS=1 SET_READ=1`: 1 runs the core's observation chain on a recorded session |
 | `OBS_HZ`         | 10         | `service` with `OBS=1`: observations a second, 1, 2, 5 or 10                            |
 
+Both clocks come from the microcontroller's own 64 MHz oscillator, and the rates named on
+this page are its nominal ones. With `hsi` the core, the AHB bus and the timers run at
+64 MHz and the APB buses, the console's port on one of them, at 32 MHz: at the regulator's
+scale after reset an APB clock with a peripheral on it may be 42.5 MHz at most. With `pll`
+both PLLs take 2.667 MHz (64 MHz / 24) and the regulator is at its highest scale, where
+520 MHz is the data sheet's limit for the core. The oscillator is between 63.7 and
+64.3 MHz at 30 °C and 1 % further to either side over temperature, so on a part whose
+oscillator is fast the core runs over that limit: up to 522.4 MHz at 30 °C and 527.8 MHz
+hot, with the OCTOSPI's clock at up to 203.0 MHz and a 25 MHz SCK at up to 25.4 MHz. The
+vendor's clock example for this board reaches 520 MHz from the same oscillator. Every
+other rate of both trees stays inside its limit over that tolerance:
+`tests/test_clock_tree.py` counts them from the numbers `board.c` writes and holds them to
+the data sheet's and the reference manual's tables. A program whose clock setup does not
+come about prints `CLOCK_FAILED` and the number of the step, at the console's rate, and
+does nothing else.
+
 What the tests cover:
 
 - **The link code on the host.** `link/` is built as a shared library and driven from
