@@ -302,7 +302,7 @@ def test_the_service_builds_with_the_observation_chain(hz, capsys):
         print(f"\nservice with the chain, OBS_HZ={hz}: {flash(elf)} bytes of flash of {1024 * 1024}, "
               f"{size['.bss'] + size['.data']} bytes of the DTCM, {size['.axi']} of the AXI SRAM; "
               f"the session excerpt {sum(parts.values())}: {parts}")  # fmt: skip
-    # all 30.3 s of the session's ten tracks: the five GPS L1 C/A slots' dumps at four bytes
+    # all 30.2 s of the session's ten tracks: the five GPS L1 C/A slots' dumps at four bytes
     # each, the pilots' word changes and marks, the 303 latch sets
     assert parts["l1_"] == 4 * 5 * 30_220 and parts["sets"] == 303 * 336 and sum(parts.values()) < 800_000
     assert flash(elf) < 1024 * 1024 - 32 * 1024
