@@ -1044,7 +1044,8 @@ from the sync to the end of the recording, the RTL's from 2 s after the sync:
 
 In each run the loop stayed locked and took every 20 ms sum, and in the model runs every data
 symbol that pyrx reads clear of zero (above a tenth of the median soft value) has the same
-sign from the channel's `IPD`/`QPD` sums. Each row is held to 1.5 times its figures. The RTL
+sign from the channel's `IPD`/`QPD` sums. Each row is held to 1.5 times its figures as
+measured, which the table rounds (the RTL row's are 0.0404 Hz and 0.00103 chips). The RTL
 run starts its channel where the model's channel stood 2,000 epochs after the sync and
 continues the model's loop from there; it replays its samples and step schedule through the
 model and requires every dump's eight sums and the final Doppler to be equal. Early and late are the L1 channel's taps, a quarter
@@ -1154,8 +1155,8 @@ among them:
 - **The limit cases** (`limit_cases.py`, `test_limit_cases.py`): dump sequences that stand
   on a limit of a decision or one count off it, by integers, each with what the loop must
   make of it: a 10 ms window at half the mean power and one count under, a lock value of
-  exactly a quarter, a search at exactly half coherence, a 20 ms sum a few counts under
-  the coherence a loop takes.
+  exactly a quarter and one of 0.248, a search at exactly half coherence, a 20 ms sum on
+  the coherence a loop takes and one three counts under it.
 
 ### Against pyrx on the recordings
 
@@ -1177,14 +1178,19 @@ the track and a pilot from its secondary sync, to the end of the recording (30 s
 | 7 GPS L1 C/A | 0.053 to 0.146 Hz (1.01 to 2.77 cm/s) | 0.0006 to 0.0015 chips (0.17 to 0.45 m) | PRN 29 at 40.0 dB-Hz |
 | 5 GPS L5 and 7 Galileo E5a pilots | 0.032 to 0.138 Hz (0.80 to 3.50 cm/s) | 0.0013 to 0.0090 chips (0.04 to 0.26 m) | E5a PRN 11 at 35.7 dB-Hz |
 
-Each track also has a pin of its own, 1.5 times what it measured and never above the
-budget. The decisions: all 23 pilots of the two sets find the secondary code at pyrx's
-epoch on pyrx's alignment, and none of those syncs is dropped; on the parked pilots no
-data symbol that pyrx reads clear of zero has another sign (1,431 to 2,872 symbols a
-track), and on the drive four of the symbols of two E5a tracks do, in the fades. On the
+Each track also has a pin of its own, 1.5 times what it measured when its stream was made
+and never above the budget. A pin stays when a stream made again measures more and is
+still inside it; a pin above 1.5 times its track's figure is listed in the test with its
+reason, and none is. The decisions: all 23 pilots of the two sets find the secondary code
+at pyrx's epoch on pyrx's alignment, and none of those syncs is dropped; the model has a
+data symbol wherever pyrx has one; on the parked pilots every one has pyrx's sign (1,431
+to 2,872 symbols a track, none of them near zero), and on the drive, of the symbols pyrx
+reads clear of zero (94 % of a track's or more), four of two E5a tracks have another, in
+the fades. On the
 drive there is no budget: in a fade two loops hold at different dumps, and the difference
 is an error of neither (L1 0.21 to 2.12 Hz and 0.0015 to 0.0034 chips, the pilots 0.03 to
-0.43 Hz and 0.0027 to 0.0080 chips). Four of its tracks end in the window in which pyrx's
+0.43 Hz and 0.0027 to 0.0080 chips); above its pins stands a ceiling a signal, twice the
+largest of those figures on L1 C/A, on L5 and on E5a. Four of its tracks end in the window in which pyrx's
 end; a fifth, GPS L1 PRN 22, ends at 12 s where pyrx goes on, on the model's own C/N0
 estimate (23.5 and 16.8 dB-Hz in two windows without phase lock, where pyrx's noise tap
 reads 36.2 dB-Hz in the second), and is listed in the test as the one difference.

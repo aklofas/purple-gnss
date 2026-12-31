@@ -15,6 +15,7 @@ layouts).
 """
 
 import subprocess
+import sys
 from dataclasses import replace
 from fractions import Fraction
 from functools import cache
@@ -24,14 +25,19 @@ import pytest
 import record_sessions
 import test_fix
 import test_obs_host
-from conftest import BUILD, make, needs_cross, needs_qemu, needs_record
+from conftest import BUILD, FIRMWARE, make, needs_cross, needs_qemu, needs_record
+
+sys.path.insert(0, str(FIRMWARE / "tools"))
 
 import corelib
 import obslib
+from check_obs import _apart
 from fpgamodel import obslog, regmap, session
 from fpgamodel.channel import nco_step
 from fpgamodel.obs import Extender
 
+# The fifth session of record, drive-100ms, is left out on purpose: the drive's rules run
+# here in drive-1s, and ten times the epochs add minutes of emulation and no rule.
 SESSIONS = ("parked-1s", "parked-100ms", "parked-1s-warm", "drive-1s")
 SLOTS = 32  # of the core as it is built
 START = np.dtype(
@@ -155,7 +161,8 @@ def run(directory, header, sets, streams, warm=()):
 def differences(got: bytes, want: bytes) -> dict[str, float]:
     """Hold the log `got` to `want` in everything that is held bit for bit, and give the
     largest difference of each thing that is not: the Doppler (Hz), the C/N0 (dB), a
-    fix's position (m), clocks (m), velocity and drift (m/s)."""
+    fix's position (m), clocks (m), velocity and drift (m/s). A value that is a number in
+    one log only is infinitely far from the other's, and no limit passes it."""
     ours, text, dropped = obslog.split(got)
     theirs = obslog.split(want)[0]
     assert (text, dropped) == (b"", [])
@@ -174,7 +181,7 @@ def differences(got: bytes, want: bytes) -> dict[str, float]:
                 if field in NOT_HELD:
                     worst[field] = max(
                         worst[field],
-                        float(np.abs(g["obs"][field] - w["obs"][field]).max(initial=0.0)),
+                        float(_apart(g["obs"][field], w["obs"][field]).max(initial=0.0)),
                     )
                 else:
                     assert g["obs"][field].tobytes() == w["obs"][field].tobytes(), (i, field)
@@ -183,9 +190,9 @@ def differences(got: bytes, want: bytes) -> dict[str, float]:
             for field in ("ms", "week", "status", "used"):
                 assert g[field].tobytes() == w[field].tobytes(), (i, field)
             for field in ("position", "velocity"):
-                worst[field] = max(worst[field], float(np.sqrt(((g[field] - w[field]) ** 2).sum())))
-            worst["clock"] = max(worst["clock"], float(np.abs(g["clock"] - w["clock"]).max()))
-            worst["drift"] = max(worst["drift"], float(abs(g["drift"] - w["drift"])))
+                worst[field] = max(worst[field], float(np.sqrt((_apart(g[field], w[field]) ** 2).sum())))
+            for field in ("clock", "drift"):
+                worst[field] = max(worst[field], float(_apart(g[field], w[field]).max()))
         else:
             assert a == b, (i, kind)
     return worst
@@ -236,6 +243,74 @@ def test_the_m7_build_writes_the_log_of_a_made_session(tmp_path):
     got, _, _ = run(tmp_path, header, sets, streams)
     worst = differences(got, want)
     assert worst["doppler"] < 1e-6 and worst["cn0"] < 1e-6
+    assert worst["position"] < POSITION_M and worst["clock"] < CLOCK_M
+    assert worst["velocity"] < VELOCITY_M_S and worst["drift"] < VELOCITY_M_S
+    kinds = [kind for _, kind, _ in obslog.split(want)[0]]
+    assert kinds.count(obslog.REC_FIX) > 0  # the limits are of something
+
+
+def _changed(log: bytes, kind: int, change) -> bytes:
+    """`log` with the first record of `kind` that `change` takes changed by it: `change`
+    is given the record as an array of one and says whether it took it."""
+    out, done = b"", False
+    for _, k, payload in obslog.split(log)[0]:
+        record = payload
+        if k == kind and not done:
+            n = (len(payload) - obslog.EPOCH.itemsize) // obslog.OBSERVATION.itemsize
+            one = np.frombuffer(payload, obslog.epoch_dtype(n) if k == obslog.REC_EPOCH else obslog.FIX).copy()
+            done = change(one)
+            record = one.tobytes()
+        out += obslog.frame(k, record)
+    assert done
+    return out
+
+
+def _doppler_of_a_cell_no_fix_reads(value):
+    def change(record) -> bool:
+        others = np.flatnonzero(record["obs"][0]["signal"] != 0)  # not GPS L1 C/A
+        if len(others) == 0:
+            return False
+        record["obs"][0]["doppler"][others[0]] = value
+        return True
+
+    return change
+
+
+def _fix_field(field, value):
+    def change(record) -> bool:
+        if record["status"][0] != 0:
+            return False
+        record[field].reshape(-1)[-1] = value
+        return True
+
+    return change
+
+
+NO_NUMBER = {
+    "a Doppler": (obslog.REC_EPOCH, _doppler_of_a_cell_no_fix_reads, "doppler"),
+    "a fix's position": (obslog.REC_FIX, lambda v: _fix_field("position", v), "position"),
+    "a fix's clock": (obslog.REC_FIX, lambda v: _fix_field("clock", v), "clock"),
+    "a fix's velocity": (obslog.REC_FIX, lambda v: _fix_field("velocity", v), "velocity"),
+    "a fix's drift": (obslog.REC_FIX, lambda v: _fix_field("drift", v), "drift"),
+}
+
+
+@pytest.mark.parametrize("what", NO_NUMBER)
+def test_a_value_that_is_no_number_is_past_every_limit(what):
+    # the comparison of the logs itself, without the emulator: a not-a-number or an
+    # infinity where the log of record has a number is infinitely far from it, in a cell
+    # and a fix whose integers, status and satellites are all the log's
+    needs_record()
+    want = record_sessions.log_file("parked-1s").read_bytes()
+    assert set(differences(want, want).values()) == {0.0}
+    kind, change, name = NO_NUMBER[what]
+    for value in (np.nan, np.inf, -np.inf):
+        worst = differences(_changed(want, kind, change(value)), want)
+        assert worst.pop(name) == np.inf, value
+        assert set(worst.values()) == {0.0}, value
+    # and the same not-a-number in both is no difference: the bits are the log's
+    both = _changed(want, kind, change(np.nan))
+    assert set(differences(both, both).values()) == {0.0}
 
 
 def test_a_changed_latch_is_seen_in_the_log(tmp_path):

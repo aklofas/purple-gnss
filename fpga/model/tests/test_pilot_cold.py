@@ -262,10 +262,11 @@ def test_a_start_the_loop_cannot_take_is_refused():
     for f_if, doppler in ((12e6, 0.0), (11.9e6, 0.2e6), (-11.9e6, -0.1e6)):
         with pytest.raises(ValueError, match="half the sample rate"):
             Tracker(FS, f_if, doppler)
-    with pytest.raises(ValueError, match=r"a carrier at 12100000\.0 Hz"):  # the sum
-        Tracker(FS, 11.9e6, 0.2e6)
         with pytest.raises(ValueError, match="half the sample rate"):
             PilotTracker(L5, 18, FS, f_if, doppler)
+    for loop in (lambda: Tracker(FS, 11.9e6, 0.2e6), lambda: PilotTracker(L5, 18, FS, 11.9e6, 0.2e6)):
+        with pytest.raises(ValueError, match=r"a carrier at 12100000\.0 Hz"):  # the sum
+            loop()
     assert Tracker(FS, 11.9e6, 0.0).steps()[0] == round(11.9e6 / FS * 2**32)
     assert PilotTracker(L5, 18, FS, -11.9e6, 0.0).steps()[0] == round(-11.9e6 / FS * 2**32) % 2**32
     # a pilot loop runs on dumps of one code period: E1's period is four
@@ -314,7 +315,6 @@ def test_the_sync_is_on_pyrx_s_epoch(name, captures):
     # the same epoch and the same alignment; the polarity is the half cycle each Costas
     # loop settled on, the loop's own
     assert synced[0].epoch == ref.sec_sync + 1 and synced[0].sync_origin == ref.sec_origin
-    assert synced[0].sync_polarity in (1, -1)
     assert not results[-1].ended and results[-1].epoch > 2900
 
 

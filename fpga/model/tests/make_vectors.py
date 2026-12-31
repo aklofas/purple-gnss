@@ -8,10 +8,15 @@ writes `OUT/<name>.stream` (default: the `vectors` directory beside this file), 
 records. A vector's inputs are what the loop is given: the sums of each dump, the count of
 dumps lost before it and whether the commit before it was late. They are written here from
 `scripted`; the loop's fields of each record are filled by the model. What each vector is
-for, and the events it must show, is in `test_vectors.py`, which was written first.
+for, and the events it must show, is in `test_vectors.py`, which is not derived from the
+vectors.
 
 A vector's file names no sources and no tools: it is committed with the loop that filled
-it, and the same script gives the same bytes anywhere.
+it, and the same script gives the same bytes on the C library that filled them, glibc
+2.39. A loop's doubles pass through that library's `atan`, `atan2` and `log10`, which
+another library may round otherwise in a last place (`fpgamodel.loop` has the contract):
+there the words, the flags and the events of a vector are still the loop's, and its
+doubles and so its bytes need not be.
 """
 
 import sys

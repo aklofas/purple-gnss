@@ -10,10 +10,14 @@ half cycle. What is held:
   above: the code within 1 m on L1 C/A and 0.5 m on L5 and E5a, the Doppler within 5 cm/s
   RMS; L1 from 2 s into the track, a pilot from its secondary sync, to the end;
 - a **pin** per track, 1.5 times what was measured when the streams were made and never
-  above the budget: a change of a loop that moves a track shows here;
+  above the budget, or on the drive, which has no budget, a ceiling of its signal: a change
+  of a loop that moves a track shows here. A pin may lie under 1.5 times today's figure,
+  and one above it is listed with its reason (`RAISED`);
 - the **decisions**: the secondary sync at pyrx's epoch on pyrx's alignment, a loss in
   pyrx's window or among the listed differences, the held dumps and coasted sums near
-  pyrx's counts, and on the parked pilots every clear data symbol with pyrx's sign.
+  pyrx's counts, and the pilots' data symbols: the model has one wherever pyrx has, on
+  the parked recordings every one with pyrx's sign, on the drive every clear one but the
+  listed few.
 
 On the drive there is no budget: in a fade two loops hold at different dumps, and the
 difference is an error of neither.
@@ -60,8 +64,10 @@ class Measured:
     and the largest code difference in chips are over the dumps both loops have from
     `L1_FROM` or the sync on (None when there are none); the rest are the decisions of the
     two: the sync that stood (epoch counted from 1, origin), the epoch the track ended at
-    (None when it ran to the end of the samples), the dumps held in a fade, the sums
-    coasted, and the clear data symbols of which the two give different signs."""
+    (None when it ran to the end of the samples), the dumps held in a fade and the sums
+    coasted (pyrx's over the dumps both loops have), and the data symbols: pyrx's from its sync on, those of them the model has
+    none at, the clear ones both have (above a tenth of pyrx's median size), and those
+    of the clear ones the two give different signs."""
 
     cn0: float
     doppler: float | None
@@ -75,6 +81,8 @@ class Measured:
     pyrx_held: int
     coasted: int
     pyrx_coasted: int
+    pyrx_symbols: int
+    symbols_missing: int
     symbols: int
     symbols_differ: int
 
@@ -105,13 +113,13 @@ def measure(name: str, records: np.ndarray, ref) -> Measured:
         t_from = float(records["sample"][first]) / FS
         doppler, code = compare_with_pyrx(records[first:both], ref, FS, t_from, spec)
     last = records[-1]
-    held = np.asarray(ref.held, dtype=bool)
+    held = np.asarray(ref.held, dtype=bool)[:both]  # where the model's track ends first, to there
     if spec.pilot:
         # pyrx marks a coasted sum in `held`; a pilot's fade hold is the model's to count
         pyrx_held, pyrx_coasted = 0, int(held.sum())
     else:
         pyrx_held, pyrx_coasted = int(held.sum()), 0
-    symbols = differ = 0
+    symbols = differ = pyrx_symbols = missing = 0
     if spec.pilot and stands and ref.sec_sync is not None and len(ref.symbols):
         ends = np.flatnonzero(events & EV_SYMBOL)
         ends = ends[ends > synced[-1]]
@@ -120,6 +128,8 @@ def measure(name: str, records: np.ndarray, ref) -> Measured:
         theirs = {ref.symbol_epoch + (i + 1) * n: float(v) for i, v in enumerate(ref.symbols)}
         floor = 0.1 * float(np.median(np.abs(ref.symbols)))
         clear = [e for e in theirs if e in mine and abs(theirs[e]) > floor]
+        pyrx_symbols = len(theirs)
+        missing = sum(e not in mine for e in theirs)
         symbols = len(clear)
         differ = sum((mine[e] > 0) != (theirs[e] > 0) for e in clear)
     return Measured(
@@ -135,6 +145,8 @@ def measure(name: str, records: np.ndarray, ref) -> Measured:
         pyrx_held=pyrx_held,
         coasted=int(((events & EV_COAST) != 0).sum()),
         pyrx_coasted=pyrx_coasted,
+        pyrx_symbols=pyrx_symbols,
+        symbols_missing=missing,
         symbols=symbols,
         symbols_differ=int(differ),
     )
@@ -194,6 +206,17 @@ PINS = {
     "drive-E5A-34": (0.55, 0.0094),
 }
 
+# The drive has no budget: its fades move a track's figures. What stands above its pins
+# is a ceiling a signal, twice the largest figure of the signal's tracks when the streams
+# were made (2.12 Hz and 0.00341 chip on L1 C/A, 0.069 Hz and 0.00689 chip on L5, 0.426 Hz
+# and 0.00802 chip on E5a): loose, and no function of what a stream made again measures.
+DRIVE_CEILING = {"L1CA": (4.3, 0.0069), "L5": (0.14, 0.014), "E5A": (0.86, 0.017)}
+# A pin is lowered freely, and may lie under PIN_FACTOR times what its stream measures
+# today: it then keeps the figure it was set from. A pin above that is listed here with
+# what raised it, as LOSSES lists a lost track, and so is a pin that had to rise when its
+# stream was made again. None is.
+RAISED: dict[str, str] = {}
+
 # the tracks one loop loses and the other does not: the epoch the model's ends at, and why
 LOSSES = {
     # in the obstruction of the drive the model's estimate of C/N0 falls to 23.5 and
@@ -217,16 +240,20 @@ def test_the_parked_tracks_are_inside_the_budget(name, captures):
     assert m.doppler <= doppler and m.code <= code
 
 
-def _inside_its_pin(captures, name: str, limit: tuple[float, float] | None) -> None:
+def _inside_its_pin(captures, name: str, limit: tuple[float, float]) -> None:
     m = measured(captures, name)
     pin = PINS[name]
     print(f"{name}: Doppler RMS {m.doppler:.4f} Hz (pin {pin[0]}), code {m.code:.5f} chip (pin {pin[1]})")
     assert m.doppler <= pin[0] and m.code <= pin[1]
-    # the pin is the rule's: PIN_FACTOR times the measurement or the budget where that is
-    # lower, written with three digits (rounded up, a budget down)
-    for value, held_to, at_most in zip((m.doppler, m.code), pin, limit or (np.inf, np.inf)):
-        rule = min(PIN_FACTOR * value, at_most)
-        assert 0.99 * rule <= held_to <= min(1.01 * rule, at_most)
+    # the pin is at most the rule's: PIN_FACTOR times the measurement or the limit where
+    # that is lower, written with three digits (rounded up, a limit down). One above it is
+    # a listed one, and still inside the limit
+    assert all(held_to <= at_most for held_to, at_most in zip(pin, limit))
+    above = [
+        held_to > 1.01 * min(PIN_FACTOR * value, at_most)
+        for value, held_to, at_most in zip((m.doppler, m.code), pin, limit)
+    ]
+    assert any(above) == (name in RAISED), above
 
 
 @pytest.mark.parametrize("name", PARKED)
@@ -236,7 +263,7 @@ def test_the_parked_tracks_are_inside_their_pins(name, captures):
 
 @pytest.mark.parametrize("name", DRIVE)
 def test_the_drive_s_tracks_are_inside_their_pins(name, captures):
-    _inside_its_pin(captures, name, None)
+    _inside_its_pin(captures, name, DRIVE_CEILING[freeze_set.parse(name)[1]])
 
 
 @pytest.mark.parametrize("name", STREAMS)
@@ -247,6 +274,8 @@ def test_the_decisions_are_pyrx_s(name, captures):
     # the end of the track: in pyrx's window, or a listed difference
     if name in LOSSES:
         assert m.ended == LOSSES[name] and m.pyrx_ended is None
+        # up to where the model's ends, the two held alike (1,000 dumps and 1,010)
+        assert m.held > 0 and abs(m.held - m.pyrx_held) <= HELD_WITHIN
         return
     assert m.ended == m.pyrx_ended and (m.ended is None or m.ended % N_CN0 == 0)
     assert abs(m.held - m.pyrx_held) <= HELD_WITHIN
@@ -261,16 +290,33 @@ def test_the_listed_losses_are_losses_of_lock(captures):
         assert records["ended"][-1] == ENDED_LOCK
 
 
-@pytest.mark.parametrize("name", [n for n in PARKED if n in PILOTS])
+# the fewest symbols a parked pilot has from its sync to the end: 10 ms symbols on L5,
+# 20 ms on E5a, over 28.7 s
+SYMBOLS = {"L5": 2871, "E5A": 1431}
+# on the drive: the largest share of a track's symbols under the floor (74 of the 1,250 of
+# L5 PRN 13, which ends after 14 s), and the clear symbols the two loops give different
+# signs, in fades
+SMALL = 0.06
+SIGNS_DIFFER = {"drive-E5A-21": 2, "drive-E5A-34": 2}
+
+
+@pytest.mark.parametrize("name", PILOTS)
 def test_the_data_signs_are_pyrx_s(name, captures):
-    # the clear symbols (above a tenth of pyrx's median size) from the sync to the end
     m = measured(captures, name)
-    assert m.symbols > 1400 and m.symbols_differ == 0
+    # every symbol of pyrx's from the sync to the end has the model's at its epoch
+    assert m.symbols_missing == 0
+    if name in PARKED:
+        # none is under the floor, a tenth of pyrx's median size, and none differs
+        assert m.symbols == m.pyrx_symbols >= SYMBOLS[freeze_set.parse(name)[1]]
+        assert m.symbols_differ == 0
+    else:
+        assert m.pyrx_symbols >= 1250 and m.symbols >= (1 - SMALL) * m.pyrx_symbols
+        assert m.symbols_differ == SIGNS_DIFFER.get(name, 0)
 
 
 def test_a_doubled_discriminator_slope_fails(captures, monkeypatch):
-    # a DLL whose discriminator is twice as steep stays inside bounds on Doppler and code
-    # like the pins above (the loop is only faster); against a stream of record it is
+    # a DLL whose discriminator is twice as steep is only a faster loop, which bounds on
+    # Doppler and code like the pins above need not see; against a stream of record it is
     # found at the first window whose early and late sums differ
     import record_streams
 
@@ -313,5 +359,13 @@ def test_a_measurement_reads_the_two_files_as_they_are(captures):
     late["events"][at + 1] |= EV_SYNC
     late["sync_origin"][at + 1] = records["sync_origin"][at]
     assert measure(name, late, ref).sync == (m.sync[0] + 1, m.sync[1]) != m.pyrx_sync
+    # a stream that gives a symbol only every other time: half of pyrx's have none
+    sparse = records.copy()
+    ends = np.flatnonzero(records["events"] & EV_SYMBOL)
+    ends = ends[ends > at]
+    sparse["events"][ends[1::2]] ^= EV_SYMBOL
+    half = measure(name, sparse, ref)
+    assert (m.symbols_missing, m.symbols) == (0, m.pyrx_symbols) and m.pyrx_symbols == len(ends)
+    assert (half.symbols_missing, half.symbols, half.symbols_differ) == (len(ends) // 2, (len(ends) + 1) // 2, 0)
     # the sums are counted where the loop says it completed one
     assert m.coasted == 0 and int(((records["events"] & EV_SUM) != 0).sum()) == (len(records) - 1 - m.sync[0]) // 20

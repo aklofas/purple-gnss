@@ -33,8 +33,8 @@ L1 = [n for n in STREAMS if "-L1CA-" in n]
 PILOTS = [n for n in STREAMS if "-L1CA-" not in n]
 EXACT = ("carr_step", "code_lo", "code_hi", "locked", "fading", "coasting", "doppler")
 # dB-Hz, chips per second, a ratio; the largest differences over the streams are 2.1e-12,
-# 1.1e-16 and 2.2e-16
-WITHIN = {"cn0": 1e-9, "rate_offset": 1e-12, "phase_lock": 1e-12}
+# 1.1e-16 and 2.2e-16, and each bound is the next power of ten above five times that
+WITHIN = {"cn0": 1e-11, "rate_offset": 1e-15, "phase_lock": 1e-15}
 LOOP_FIELDS = (*EXACT, *WITHIN)
 
 pytestmark = pytest.mark.needs_captures(FROZEN)

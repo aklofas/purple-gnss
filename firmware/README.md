@@ -135,7 +135,11 @@ What holds the core to the model:
 On the Cortex-M7 the doubles are not compared: the processor's C library is another one
 than the host's, and its `atan` differs from the host's in the last place on some
 inputs. A word that differed there would be a decision the processor takes
-differently from the model; none does.
+differently from the model; none does. Of the six doubles of a result, the rate offset
+and the phase error make the next update's words and the lock value is read against its
+limits only, so the words and the decisions hold them; the Doppler and the C/N0 are held
+within limits [in a session's log](#the-observation-chain); the data symbol's sum, which
+nothing of the receiver reads, is compared with nothing.
 
 The replay program also counts the instructions of an update, with the emulator's timer
 under `-icount`: over all the streams of record 605 a dump on GPS L1 C/A, 853 on GPS L5
@@ -203,7 +207,8 @@ What holds the chain to the model:
 On the Cortex-M7 a pseudorange and a phase are made of integers and of sums and products
 that every binary64 rounds alike, so they are compared by their bits. The Doppler and the
 C/N0 are the loops' doubles and a fix rests on the library's sines, so those are held
-within limits ([as the loops' are](#the-tracking-loops-core)). Under QEMU, counted in
+within limits (the loops' other doubles are held by the words they make:
+[the tracking loops' core](#the-tracking-loops-core)). Under QEMU, counted in
 instructions on the sessions of record: the decode of a dump takes about 250 and the
 observations' part of a dump about 280, beside a loop update's 605 to 858; a latch set
 of 19 slots with its epoch about 36,000, a fix about 110,000, and the bytes of a log

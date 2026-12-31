@@ -5,6 +5,12 @@ library is another one than the host's, and its `atan` and `log10` differ from t
 in the last place on some inputs. A word that differs here is a decision the processor
 would take differently from the model.
 
+What holds the six doubles, then: the rate offset and the phase error make the next
+update's words, which are compared; the lock value is read against its limits only, and
+those decisions are compared; the Doppler and the C/N0 are held within limits where a
+session's log is compared (`test_obs_m7.py`). The data symbol's sum is compared with
+nothing: nothing of the receiver reads it.
+
 The program reads `replay.in` and writes `replay.out` in the directory QEMU runs in,
 through semihosting (`targets/qemu-mps2-an500/replay.c` has the two layouts).
 """

@@ -469,9 +469,7 @@ def test_model_loop_tracks_like_pyrx(captures):
     # the last dump ends the samples: pyrx has no window that starts there
     dopp_rms, code_max_chips = compare_with_pyrx(history[:-1], ref, FS, t_from=2.0)
     print(f"PRN {best.prn}: Doppler RMS {dopp_rms:.3f} Hz, code max {code_max_chips:.4f} chips")
-    # measured 0.072 Hz and 0.0005 chips with the third-order loop (0.067 Hz and 0.0006 chips
-    # with the second-order one); a PLL gain of x2 gives 0.20 Hz, of x0.5 0.10 Hz,
-    # an FLL gain of x2 0.10 Hz, a DLL gain of x2 0.0015 chips and a dead DLL 0.0057 chips
+    # measured 0.072 Hz and 0.0005 chips
     assert dopp_rms < 0.1
     assert code_max_chips < 0.001
     assert abs(tracker.cn0 - ref.cn0[-1]) < 2.0

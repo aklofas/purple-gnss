@@ -1,7 +1,9 @@
 line-length = 100
 
 [lint]
-extend-select = ["I", "FURB", "PLW"]
+# PT012: a `pytest.raises` block of more than one statement ends at the first that
+# raises, and what follows it is never run
+extend-select = ["I", "FURB", "PLW", "PT012"]
 
 [lint.isort]
 known-first-party = ["fpgamodel", "tb"]
