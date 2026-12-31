@@ -32,8 +32,9 @@ int console_drain(void);
    that may not wait where it prints asks. */
 int console_waits(void);
 /* A frame of n bytes that are no text, for a console that carries both: it goes out whole
-   between two lines of the text, and never waits. 1, or 0 when there is no room for all
-   of it: nothing of it is sent then. */
+   between two lines of the text, and after console_defer(1) it never waits. 1, or 0 when
+   there is no room for all of it: nothing of it is sent then. Without console_defer(1)
+   the frame waits for the port as text does, and is always 1. */
 int console_frame(const uint8_t *frame, size_t n);
 
 /* A wait in a loop, for a program without a kernel or one whose kernel has stopped: a
@@ -68,9 +69,9 @@ void board_link_wait(void (*wait)(link_ticks timeout), void (*wake_from_isr)(voi
 int board_irq_level(void);
 int board_irq_capture(link_ticks *t);
 void board_irq_wait(link_ticks timeout);
-/* For a program that sleeps until the line rises: each rise is an interrupt that keeps
-   the instant for board_irq_capture and then calls the function, at an urgency from
-   which a kernel may be called. NULL ends it. */
+/* For a program that sleeps until the line rises: from the call on each rise is an
+   interrupt that keeps the instant for board_irq_capture and then calls the function, at
+   an urgency from which a kernel may be called. Called once, with a function. */
 void board_irq_notify(void (*rise_from_isr)(void));
 
 /* Start the edges on the FPGA's event input, one every so many ticks of the transport's

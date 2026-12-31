@@ -38,14 +38,19 @@ int timebase_irq_level(void)
 int timebase_capture(link_ticks *t)
 {
     if (by_irq_) {
+        /* The handler's pair, taken with interrupts off: the handler runs before the
+           three statements or after them. Clearing the capture's enable bit would not
+           hold it off: an interrupt that is pended by then is taken all the same, and a
+           rise whose handler ran between the read of the flag and its clearing would be
+           lost. */
+        const uint32_t primask = __get_PRIMASK();
         int have;
 
-        /* the handler's pair, taken with the handler held off */
-        TIM2->DIER &= ~TIM_DIER_CC1IE;
+        __disable_irq();
         have = have_;
         *t = captured_;
         have_ = 0;
-        TIM2->DIER |= TIM_DIER_CC1IE;
+        __set_PRIMASK(primask);
         return have;
     }
     if (!(TIM2->SR & TIM_SR_CC1IF)) {
@@ -57,17 +62,13 @@ int timebase_capture(link_ticks *t)
 
 void timebase_capture_irq(void (*rise_from_isr)(void))
 {
-    TIM2->DIER &= ~TIM_DIER_CC1IE;
     rise_ = rise_from_isr;
-    by_irq_ = rise_from_isr != 0;
+    by_irq_ = 1;
     have_ = 0;
-    if (by_irq_) {
-        NVIC_SetPriority(TIM2_IRQn, TIMEBASE_CAPTURE_PRIORITY);
-        NVIC_EnableIRQ(TIM2_IRQn);
-        TIM2->DIER |= TIM_DIER_CC1IE;
-    } else {
-        NVIC_DisableIRQ(TIM2_IRQn);
-    }
+    TIM2->SR = ~TIM_SR_CC1IF;                   /* a rise from before is not the caller's */
+    NVIC_SetPriority(TIM2_IRQn, TIMEBASE_CAPTURE_PRIORITY);
+    NVIC_EnableIRQ(TIM2_IRQn);
+    TIM2->DIER |= TIM_DIER_CC1IE;
 }
 
 void TIM2_IRQHandler(void);
@@ -81,16 +82,11 @@ void TIM2_IRQHandler(void)
     }
 }
 
-void timebase_event_edges(int on)
+void timebase_event_edges(void)
 {
     RCC->AHB4ENR |= RCC_AHB4ENR_GPIOEEN;
     RCC->APB2ENR |= RCC_APB2ENR_TIM1EN;
     (void)RCC->APB2ENR;
-    if (!on) {
-        TIM1->CR1 = 0;
-        TIM1->BDTR = 0;
-        return;
-    }
     /* PE10 as TIM1 channel 2's complementary output (AF1) */
     GPIOE->MODER = (GPIOE->MODER & ~GPIO_MODER_MODE10) | GPIO_MODER_MODE10_1;
     GPIOE->AFR[1] = (GPIOE->AFR[1] & ~GPIO_AFRH_AFSEL10) | (1u << GPIO_AFRH_AFSEL10_Pos);

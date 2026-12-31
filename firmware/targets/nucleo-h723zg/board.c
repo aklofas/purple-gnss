@@ -218,7 +218,7 @@ void board_irq_wait(link_ticks timeout)
 
 uint32_t board_event_edges(void)
 {
-    timebase_event_edges(1);
+    timebase_event_edges();
     return TIMEBASE_EDGE_TICKS;
 }
 
