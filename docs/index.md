@@ -7,10 +7,13 @@ What exists today is `pyrx`, an offline receiver in Python that takes recorded
 radio samples all the way to an RTK fix, each stage checked against a reference
 of its own (Pocket SDR for acquisition and tracking, the broadcast ephemeris and
 the IGS orbits for the navigation data, RTKLIB and surveyed station coordinates
-for the fixes), and `fpga`, the first hardware piece: a tracking channel in
+for the fixes); `fpga`, the first hardware piece: a tracking channel in
 Verilog for GPS L1 C/A and for the GPS L5 and Galileo E5a pilots, a register
 core and an SPI link around it, a bit-true model of them, and benches that hold
-the Verilog to the model and compare the model's tracking loops against `pyrx`.
+the Verilog to the model and compare the model's tracking loops against `pyrx`;
+and `firmware`, the microcontroller's side in C: the driver for the link to that
+core, the tracking loops, and the chain from the loops' results to observations,
+a standalone fix and a log, each held to the model.
 
 These pages are mostly about GNSS itself. If you are technical but have never
 worked with radio or satellite navigation, and you want to understand every
@@ -26,6 +29,7 @@ series. It is written to be read in order.
 | See each stage work, with figures | [pyrx/notebooks](../pyrx/notebooks/README.md) | The fundamentals page of the stage you are looking at |
 | Form observations in firmware, or check them against `pyrx` | [From a dump to an observation](receiver-rules.md): every rule in the form `pyrx` has it and in the form of a receiver that runs | The sections of [`pyrx/README.md`](../pyrx/README.md#observables) it links for the reasons and the measurements |
 | Write firmware against the FPGA core | The [register map](../fpga/README.md#register-map) and the [SPI transaction](../fpga/README.md#spi-transaction) in `fpga/README.md` | Its rules for [serving dumps](../fpga/README.md#dump-service) and [reading measurements](../fpga/README.md#measurement-reads), then [what the loops ask of the firmware](../fpga/README.md#what-the-loops-ask-of-the-firmware); the link driver that keeps them is in [`firmware/`](../firmware/README.md) |
+| Bring up the two boards and run the firmware on them | [The board test](../firmware/README.md#the-board-test) in `firmware/README.md` | The [evaluation-board target](../fpga/targets/evn/README.md) for the FPGA's image and the wires |
 | Simulate the FPGA core or build it for a board | [Running the bench](../fpga/README.md#running-the-bench) in `fpga/README.md` | The [evaluation-board target](../fpga/targets/evn/README.md) and its first test |
 | Look up a term you met in the code or a paper | [Glossary](fundamentals/glossary.md) | The page the glossary entry points to |
 | Go deeper than these pages | [Further reading](fundamentals/glossary.md#further-reading) | |
@@ -53,5 +57,5 @@ the end collects the terms and further reading.
 - **Understand how it works:** the fundamentals series above. Conceptual, few equations, no code.
 - **Run something:** [`pyrx/README.md`](../pyrx/README.md) documents every command, the recordings it was checked on, and the algorithms as implemented.
 - **Build the FPGA channel:** [`fpga/README.md`](../fpga/README.md) documents the channel, its register map, the SPI link, the model, the benches and the evaluation-board target. The rules a master has to keep are in its [Dump service](../fpga/README.md#dump-service), [Measurement reads](../fpga/README.md#measurement-reads) and [Writes](../fpga/README.md#writes) sections.
-- **Write the firmware:** [`firmware/README.md`](../firmware/README.md) documents the microcontroller's link driver and dump service, the tracking loops of a channel, their host tests and the programs of the evaluation board's test. The loops do not steer a channel on the board yet.
+- **Write the firmware:** [`firmware/README.md`](../firmware/README.md) documents the microcontroller's link driver and dump service, the tracking loops of a channel, the observation chain (navigation data, observations, a standalone fix, a log and its converter to RINEX), their host tests and the programs of the evaluation board's test. The loops do not steer a channel on the board yet.
 - **Hardware:** not yet. The processing board has not been started; the evaluation-board build of `fpga` is the only hardware target. Its documentation will appear here when there is something to document.
