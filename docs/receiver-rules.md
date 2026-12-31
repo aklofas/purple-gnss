@@ -200,7 +200,7 @@ has been compared with no majority: at the first strobe with one it is held to t
 that majority would set, once, in whole milliseconds, and set anew in the same way when
 the two are more than `AGREE_TIME` (25 ms) apart, whichever week each counts in. One case
 escapes: a clock set from a lone channel's wrong tag stays when that channel ends and no
-more than two channels have a tag afterwards. The strobes stay where they are when the
+more than two channels have a tag afterward. The strobes stay where they are when the
 clock is set anew, so the epochs go on only where a later strobe's sample reads a multiple
 of the interval on the new clock: with one strobe an interval, only when the clock moved
 by a whole number of intervals. Where `pyrx` refuses a recording, the receiver withholds
@@ -574,7 +574,8 @@ What a change touches, in the order to make it:
    files are made in that order, after the reference observations, and a change that makes
    them again says which rule moved them.
 
-The cases of items 3 and 4 run in about two minutes and tell most of what a change did:
+The cases of items 3 and 4 run in under ten minutes, about two on eight workers (`-n 8`),
+and tell most of what a change did:
 
 ```sh
 pytest fpga/model/tests/test_nav.py fpga/model/tests/test_store.py \

@@ -13,7 +13,7 @@ from conftest import FIRMWARE, REPO, make, needs_record
 from pyrx.lnav import decode_subframe
 from test_third_party import PINS
 
-from fpgamodel import obslog
+from fpgamodel import obs, obslog
 
 README = (FIRMWARE / "README.md").read_text()
 EVN = (REPO / "fpga" / "targets" / "evn" / "README.md").read_text()
@@ -142,11 +142,22 @@ def test_the_failure_lines_the_programs_print_are_the_table_s():
     assert '"REFUSED KERNEL ' in sources and len(refusals) == 9
     (refused,) = [r[3] for r in table if r[0] == "`REFUSED`"]
     assert set(re.findall(r"`([A-Z_]+)`", refused)) == refusals | {"KERNEL"}
+    # the playbacks' line carries the slot whose dump failed
+    assert sources.count('report_failure("DUMP_FAILED", k, failed') == 2
+    assert [r[2] for r in table if r[0] == "`DUMP_FAILED`"] == ["the slot and the status"]
     # the statuses of the sentence before the table are the link's, each with its number
     statuses = re.findall(r"LINK_\w+ = (\d+)", (FIRMWARE / "link" / "link_transport.h").read_text())
     sentence = README.split("### What a program prints when it cannot go on", 1)[1].split("| Line |", 1)[0]
     assert [int(n) for n in statuses] == list(range(13))
     assert [int(n) for n in re.findall(r"[:,] (\d+) ", " ".join(sentence.split()))] == list(range(1, 13))
+
+
+def test_the_set_that_comes_too_late_is_the_model_s():
+    # the state before each of a slot's last results is kept: that many results after a
+    # dump's, the state the dump's set needs is gone
+    assert obs.HISTORY == 16
+    assert "a set that comes 16 results or more after its dump's" in " ".join(README.split())
+    assert "a set that is sixteen dumps late or more would give no epoch" in " ".join(README.split())
 
 
 def test_the_third_party_table_names_the_pins():
