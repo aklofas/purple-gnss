@@ -111,7 +111,7 @@ RATE_CEILING = 50_000_000
 
 # the lines a run ends with when it does not reach its END line
 FAILURES = ("OPEN_FAILED", "REFUSED", "SETUP_FAILED", "SLOT_FAILED", "RATIO_FAILED", "KERNEL_FAILED", "CLOCK_FAILED",
-            "FAULT", "SESSION_OVER")  # fmt: skip
+            "FAULT", "SESSION_OVER", "SET_FAILED")  # fmt: skip
 BANNER = f"{PROGRAM}: ".encode()
 MARK = f"OPTIONS {PROGRAM} ".encode()
 END = re.compile(rb"END 0x[0-9A-F]{8}\r?\n")

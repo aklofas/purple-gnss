@@ -18,7 +18,10 @@
 #include "nav.h"
 #include "obs.h"
 
-#define OLOG_MAX (OLOG_OVERHEAD + OLOG_EPOCH_BYTES + OBS_SLOTS * OLOG_CELL_BYTES)
+/* the largest payload is an epoch's with every slot's cell, or a fix's where the slots
+   are few */
+#define OLOG_EPOCH_MAX (OLOG_EPOCH_BYTES + OBS_SLOTS * OLOG_CELL_BYTES)
+#define OLOG_MAX       (OLOG_OVERHEAD + (OLOG_EPOCH_MAX > OLOG_FIX_BYTES ? OLOG_EPOCH_MAX : OLOG_FIX_BYTES))
 
 /* A log's first record: the identity word of the image, the sample rate in Hz as a ratio,
    the interval of the epochs in ms, the count of slots. */

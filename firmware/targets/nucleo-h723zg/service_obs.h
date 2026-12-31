@@ -18,6 +18,11 @@
  * a header record. A dump lost before a slot's dump passes over as many dumps of the
  * excerpt, and the next one is told of the gap; a late commit is told with the slot's next
  * dump.
+ *
+ * The excerpt holds a Doppler and a C/N0 for each set and slot: those of the result of the
+ * dump under way. When that dump is lost the set's observation is formed from the next
+ * result, as a receiver forms it, but the excerpt has not that result's two values and the
+ * cell carries zero for both. A run with lost dumps is not held to a receiver's log.
  */
 #ifndef SERVICE_OBS_H
 #define SERVICE_OBS_H
@@ -45,8 +50,13 @@ struct obsx_report {
     struct obsx_times decode, rules, epoch, fix;
 };
 
-/* Set the chain up at the excerpt's start and queue the log's header record. */
-void obsx_setup(void);
+/* Set the chain up at the excerpt's start, for a program that serves `slots` slots, and
+   queue the log's header record. 0; or, with nothing queued, OBSX_SLOTS when the program
+   serves fewer slots than the excerpt has (a slot without dumps would keep every set
+   waiting), OBSX_INIT when the core refuses the excerpt's sample rate or interval, and
+   OBSX_SLOT + k when it refuses the start of slot k. */
+enum { OBSX_SLOTS = 1, OBSX_INIT, OBSX_SLOT };
+int obsx_setup(int slots);
 /* One dump of the slot, with the dumps lost before it. */
 void obsx_dump(int slot, uint32_t lost);
 /* A commit of the slot was not shown in time. */
@@ -55,6 +65,9 @@ void obsx_late(int slot);
 void obsx_strobe(void);
 /* 1 while a set is owed to obsx_work. */
 int obsx_waiting(void);
+/* 0, or 1 and the number of the excerpt's set that the core refused: the chain takes
+   nothing more, and the run is the program's to end. */
+int obsx_refused(void);
 /* Do what is owed: 1 when there was something. Between two passes, or from a task below
    the link's owner; not before obsx_setup. */
 int obsx_work(void);

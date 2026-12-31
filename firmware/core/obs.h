@@ -18,7 +18,11 @@
 
    The arithmetic of a time is in integers to the last step: whole milliseconds, the
    parts of a millisecond and the units of a code period; then binary64 operations in a
-   fixed order. Nothing is allocated and no kernel call is made. */
+   fixed order. Nothing is allocated and no kernel call is made.
+
+   Returns. A function that takes something in (a configuration, a slot's start, a set)
+   answers 0, or a negative number when it refuses, with nothing changed: a caller checks
+   it. A function that asks (obs_event, obs_epoch_ready) answers what it found. */
 #ifndef OBS_H
 #define OBS_H
 

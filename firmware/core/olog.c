@@ -9,6 +9,8 @@ _Static_assert(OLOG_FIX_BYTES == 7u + 4u * FIX_SYSTEMS + 8u * (7u + FIX_SYSTEMS)
                "a fix's record holds a word of satellites and a clock for each system");
 _Static_assert(OLOG_BLOCK_BYTES == 11u + 4u * NAV_WORDS, "a block's record holds its words");
 _Static_assert(OBS_SLOTS <= 0xFFu, "an epoch's count of cells is a byte");
+_Static_assert(OLOG_FIX_BYTES >= OLOG_BLOCK_BYTES && OLOG_FIX_BYTES >= OLOG_HEADER_BYTES
+               && OLOG_FIX_BYTES >= OLOG_EVENT_BYTES, "OLOG_MAX holds every kind of frame");
 
 uint32_t olog_crc(const uint8_t *data, size_t n)
 {

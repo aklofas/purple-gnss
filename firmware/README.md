@@ -300,6 +300,14 @@ What runs where:
   host simulation runs, and on the board it prints `REFUSED KERNEL 0x00000000` once a
   second and serves nothing.
 
+A chain that cannot start refuses the setup, with no record queued: `REFUSED OBS_SLOTS`
+with the program's count of slots when the excerpt has more (a slot without dumps would
+keep every set waiting), `REFUSED OBS_INIT` when the core refuses the excerpt's sample
+rate or interval, `REFUSED OBS_SLOT` with the slot whose start it refuses. A set of the
+excerpt that the core refuses ends the run with `SET_FAILED` and the set's number. No
+excerpt the generator makes from a session of record meets any of them, and a run that
+ends so has no verdict.
+
 At the excerpt's end the chain is set up anew and the excerpt starts over, as the log
 does with a new header. Each second the program prints an `O` line (since the setup: the
 dumps given to the chain, the sets, the epochs, the fixes, the records queued and
@@ -336,7 +344,10 @@ once more than the program counts the excerpt started over (as often as it count
 records were dropped); the capture holds the epochs the program counts, less the records
 dropped; and at least one record is an epoch. When the chain was told of lost dumps or
 late commits, the verdict's line says so after its counts: the records are then another
-log's, whatever the comparison gave, and the service's verdict is the row's.
+log's, whatever the comparison gave, and the service's verdict is the row's. One
+difference is the replay's own: a set whose dump under way was lost is formed from the
+next result, as a receiver forms it, but the excerpt holds the Doppler and the C/N0 of
+the dump under way alone, and that cell carries zero for both.
 
 The run is the one `check_service.py` judges, the first after the program's last banner
 in the capture ([Service rows](#service-rows)); a reference that is not a log of the
@@ -612,7 +623,8 @@ excerpts started over and the most windows without power a loop gave; then what 
 were told, lost dumps and late commits) and a `W` line for a slot's first update whose
 words were not its excerpt's. Such a row holds only when no word differed and every dump
 handed out went to a loop, each compared while no dump was lost. After a lost dump the
-slot's comparison rests until its excerpt starts over, so the checker computes from each
+slot's comparison rests until its excerpt starts over (but for a loop whose start was
+refused, which has no words to compare and differs at every dump), so the checker computes from each
 slot's lost dumps, second by second, the fewest updates that can have been compared (all
 but those from the first update of a second with a lost dump to the end of the excerpt
 that second ends in), and a record that counts fewer gets no verdict. A record from before

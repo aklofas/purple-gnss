@@ -4,6 +4,7 @@ console are compared with the log the model writes of the same excerpt of a sess
 record, byte for byte."""
 
 import ctypes
+import re
 import sys
 from ctypes import c_uint32
 from dataclasses import replace
@@ -379,6 +380,10 @@ def test_a_set_whose_dump_under_way_was_lost_is_formed_from_the_next_result(prog
         assert c.lost == lossy and not w.lost
         assert (c.pseudorange, c.phase) == (w.pseudorange, w.phase)
         assert lossy or c == w
+        # The excerpt holds the Doppler and the C/N0 of the dump under way alone, and that
+        # dump was lost: the cell has neither, where a receiver gives the next result's.
+        # Such a run is not held to the receiver's log.
+        assert not lossy or ((c.doppler, c.cn0) == (0.0, 0.0) and w.doppler != 0.0 and w.cn0 > 0.0)
 
 
 def test_dumps_lost_past_the_excerpt_s_end_leave_its_last_dump(program):
@@ -406,6 +411,72 @@ def test_dumps_lost_past_the_excerpt_s_end_leave_its_last_dump(program):
     o = dict(zip(O, o, strict=True))
     assert (o["sets"], o["restarts"], o["lost"]) == (len(sets), 1, 5)
     assert o["dumps"] == sum(m.epoch for m in sets[-1].slots.values()) - 1
+
+
+def _no_interval(text: str) -> str:
+    return text.replace("#define SESSION_INTERVAL_MS 100u", "#define SESSION_INTERVAL_MS 0u")
+
+
+def _prn_past_a_byte(text: str) -> str:
+    parts = text.split(".prn = ")
+    assert len(parts) == 11
+    return ".prn = ".join(parts[:3]) + ".prn = 9" + ".prn = ".join(parts[3:])  # slot 2's
+
+
+def _chip_past_the_code(text: str) -> str:
+    """The excerpt's set 122 with slot 0's code phase at the end of its code."""
+    rows = list(re.finditer(r"ull, \d+u, 0x000003FFu, \{\n        \{0x[0-9A-F]{8}u, (\d+)u, ", text))
+    assert len(rows) == 130  # every set holds every slot
+    at = rows[122]
+    return text[: at.start(1)] + "4092" + text[at.end(1) :]
+
+
+@pytest.mark.parametrize(
+    "name, options, line",
+    [
+        # nine slots served, and the excerpt has ten: the tenth's dump under way would
+        # never come and no set would go into the core
+        ("few", {"slots": ("--short", "5", "--long", "4", "--short-len", "64", "--long-len", "128")},
+         "REFUSED OBS_SLOTS 0x00000009"),
+        ("interval", {"obs_damage": _no_interval}, "REFUSED OBS_INIT 0x00000000"),
+        ("prn", {"obs_damage": _prn_past_a_byte}, "REFUSED OBS_SLOT 0x00000002"),
+    ],
+)  # fmt: skip
+def test_a_chain_that_cannot_start_refuses_the_setup(builds, name, options, line):
+    needs_record()
+    p = Program(builds / name, obs=10, obs_dumps=SHORT, setup=-1, **options)
+    assert p.first[-1] == line and p.first[-2].startswith("SERVICE ")
+    assert p.records == []  # nor is a log begun
+
+
+def test_a_set_the_core_refuses_ends_the_run_with_its_line(builds):
+    needs_record()
+    p = Program(builds / "chip", obs=10, obs_dumps=SHORT, obs_damage=_chip_past_the_code)
+    lib = p.lib
+    want = _reference(Program(builds / "short", obs=10, obs_dumps=SHORT))
+    count = _until_set(p, 1, 122)
+    had = _report(p).dumps
+    p.console()
+    before = p.records
+    assert before == want[1 : 1 + len(before)] and _kinds(before).count("E") > 1
+    # the next set is not the core's to take: nothing more goes into the chain
+    p.dumps(count, 300, 1)
+    assert (_report(p).sets, _report(p).dumps) == (123, had + 10 * 100)
+    assert lib.service_done() == 0
+    lib.service_host_advance(1000)
+    assert lib.service_second() == 0 and lib.service_done() == 1
+    assert p.console() == ["SET_FAILED 0x0000007A"] and p.records == []
+
+
+def test_a_core_of_one_slot_builds_and_runs(builds):
+    # one slot gives no epoch: its log is the header, a block and an event
+    needs_record()
+    p = Program(builds / "one", obs=10, obs_dumps=SHORT, obs_tracks=gen_session.TRACKS[:1],
+                defines=("-DOBS_SLOTS=1",))  # fmt: skip
+    want = _reference(p)
+    p.dumps(1, 13100, 1)
+    p.second()
+    assert p.records == [*want[1:], want[0]] and _kinds(want) == "HBV" and _report(p).dropped == 0
 
 
 MADE = (*gen_session.TRACKS[:9], "parked-E5A-07")

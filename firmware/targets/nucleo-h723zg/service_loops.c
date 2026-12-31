@@ -66,8 +66,8 @@ void loops_dump(int slot, const struct link_dump *d, uint32_t lost)
         same = carr_step == x->carr_step
                && r.code_step == (((uint64_t)e->code_step_hi << 32) | x->code_step);
     }
-    if (lost) {
-        s->checking = 0;
+    if (lost && s->started) {
+        s->checking = 0;    /* a loop that runs: its words are no longer the excerpt's */
     }
     if (s->checking) {
         now_.checked++;

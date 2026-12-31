@@ -290,6 +290,14 @@ def test_a_start_the_loop_refuses_is_a_difference_at_every_dump(program):
     assert w[:5] == [2, 1, 0, 0, 0]
     # and no update of it is run: the time is the other two slots'
     assert (x["ticks"], x["longest"]) == (STEP * 14, STEP)
+    # A lost dump rests the comparison of a loop that runs, whose words are then not the
+    # excerpt's. This one has none: every dump goes on differing, over the lost ones, the
+    # excerpt's end and the first dump of the excerpt begun anew.
+    p.dump(2, 10, lost=2)
+    for count in range(11, 11 + EXCERPT):
+        p.dump(2, count)
+    x = _x(p.second())
+    assert (x["differences"], x["checked"], x["restarts"]) == (7 + 1 + EXCERPT, 21 + 1 + EXCERPT, 1)
 
 
 def test_the_default_build_prints_no_loops_line(program):

@@ -41,7 +41,11 @@ static inline void service_step_pair(uint32_t slot, uint32_t count, uint32_t car
    CODE_LEN_MAX) says that word is too small, and nothing was written. REFUSED WRITE has
    the status of one of the setup's three level writes (the input format, the enable, the
    event input) or of the format's read back, and REFUSED INPUT_FMT the format the core
-   holds in place of the one written: some of the three may have landed then.
+   holds in place of the one written: some of the three may have landed then. In a
+   program with the observation chain, REFUSED OBS_SLOTS has the program's count of slots
+   when the chain's excerpt has more, REFUSED OBS_INIT says the chain's core refused the
+   excerpt's rate or interval, and REFUSED OBS_SLOT names the slot whose start it refused:
+   nothing was written and no record queued.
 
    ticks_per_edge is the period of the edges on the FPGA's event input, in the transport's
    ticks: the program measures the two clocks' ratio before it programs a slot, from two
@@ -84,7 +88,8 @@ void service_traffic_from(struct link_request *(*take)(void), void (*done)(void)
    figures are set aside for service_print. A slot whose programming failed, a ratio
    that could not be measured, or a setup that has not started the last slot five seconds
    after the SERVICE line ends the run here, with a SLOT_FAILED, RATIO_FAILED or
-   SETUP_FAILED line and no END. */
+   SETUP_FAILED line and no END. So does, in a program with the observation chain, a set
+   of the chain's excerpt that its core refuses, with a SET_FAILED line. */
 int service_second(void);
 
 /* 1 from where the run's seconds are counted: the last slot is programmed. A shell that
@@ -113,7 +118,7 @@ void service_print(void);
 int service_reporting(void);
 
 /* 1 once the run's last line is out or queued: END after the last second, or the line of
-   a halt (SLOT_FAILED, RATIO_FAILED, SETUP_FAILED), which has no END. A shell stops its
+   a halt (SLOT_FAILED, RATIO_FAILED, SETUP_FAILED, SET_FAILED), which has no END. A shell stops its
    passes then. It stays 0 over a run that the session's end cut: that end is the shell's
    to see, in the status of a pass. */
 int service_done(void);

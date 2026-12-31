@@ -40,6 +40,7 @@ static struct {
     uint32_t set;           /* the excerpt's next set */
     int strobed;            /* a strobe found a slot that did not wait yet */
     volatile int owed;      /* the set is obsx_work's: no slot takes a dump */
+    volatile int refused;   /* 1 and the set the core refused: nothing more is taken */
     struct obsx_report now;
 } x_;
 
@@ -54,18 +55,19 @@ static void timed(struct obsx_times *t, link_ticks since)
     }
 }
 
-/* A record of n bytes goes to the console, whole or not at all. */
+/* A record of n bytes goes to the console, whole or not at all. One without bytes is a
+   frame that did not fit the buffer: dropped as well. */
 static void record(size_t n)
 {
-    if (console_frame(x_.frame, n)) {
+    if (n && console_frame(x_.frame, n)) {
         x_.now.records++;
     } else {
         x_.now.dropped++;
     }
 }
 
-/* The core at the excerpt's start. */
-static void start(void)
+/* The core at the excerpt's start: 0, or what refused, as obsx_setup returns it. */
+static int start(void)
 {
     const struct obs_config config = {.fs_num = SESSION_FS_NUM, .fs_den = SESSION_FS_DEN,
                                       .interval_ms = SESSION_INTERVAL_MS, .store = &x_.store};
@@ -75,12 +77,16 @@ static void start(void)
 
     eph_init(&x_.store);
     fix_init(&x_.fix);
-    (void)obs_init(&x_.rx, &config);
+    if (obs_init(&x_.rx, &config) != 0) {
+        return OBSX_INIT;
+    }
     /* the L1 slots are the first, so an L5 slot's partner is started before it */
     for (int k = 0; k < SESSION_SLOTS; k++) {
         struct slot *s = &x_.slot[k];
 
-        (void)obs_slot(&x_.rx, k, &session_slots[k].start);
+        if (obs_slot(&x_.rx, k, &session_slots[k].start) != 0) {
+            return OBSX_SLOT + k;
+        }
         if (k < SESSION_L1) {
             nav_init(&x_.nav[k], session_slots[k].start.prn);
         }
@@ -90,6 +96,7 @@ static void start(void)
     }
     x_.set = 0;
     record(olog_header(x_.frame, sizeof x_.frame, &head));
+    return 0;
 }
 
 /* The dump of slot k under way at the excerpt's next set, counted as the slot's part of
@@ -187,7 +194,9 @@ static void give(int k)
         x_.now.late++;
         s->late = false;
     }
-    /* an observation's Doppler and C/N0 are those of the result of the dump under way */
+    /* An observation's Doppler and C/N0 are those of the result of the dump under way.
+       After a lost dump the result that stands for it is a later one, whose two values
+       the excerpt does not hold: they stay zero. */
     if (under_way(k) == (int64_t)n) {
         r.doppler = session_sets[x_.set].cell[k].doppler;
         r.cn0 = session_sets[x_.set].cell[k].cn0;
@@ -223,10 +232,10 @@ static void hand_over(void)
     x_.owed = 1;
 }
 
-void obsx_setup(void)
+int obsx_setup(int slots)
 {
     memset(&x_, 0, sizeof x_);
-    start();
+    return slots < SESSION_SLOTS ? OBSX_SLOTS : start();
 }
 
 void obsx_dump(int slot, uint32_t lost)
@@ -253,7 +262,7 @@ void obsx_late(int slot)
 
 void obsx_strobe(void)
 {
-    if (!x_.owed) {
+    if (!x_.owed && !x_.refused) {
         x_.strobed = 1;
         hand_over();
     }
@@ -262,6 +271,11 @@ void obsx_strobe(void)
 int obsx_waiting(void)
 {
     return x_.owed;
+}
+
+int obsx_refused(void)
+{
+    return x_.refused;
 }
 
 int obsx_work(void)
@@ -298,8 +312,14 @@ int obsx_work(void)
         x_.latched.slot[k].dump_cnt = set->cell[k].dump_cnt;
     }
     t = board_now();
-    (void)obs_set(&x_.rx, &x_.latched);
     x_.now.sets++;
+    if (obs_set(&x_.rx, &x_.latched) != 0) {
+        /* A code phase past the slot's code: the excerpt is not one the core can run.
+           The set stays the next one, so every slot goes on waiting for it. */
+        x_.refused = 1 + (int)x_.set;
+        x_.owed = 0;
+        return 1;
+    }
     for (;;) {
         struct fix f;
         uint32_t event;
@@ -324,7 +344,7 @@ int obsx_work(void)
     }
     if (++x_.set == SESSION_SETS) {
         x_.now.restarts++;
-        start();
+        (void)start();      /* as at the setup, which it passed */
     }
     x_.owed = 0;
     return 1;

@@ -1,10 +1,12 @@
 """The constants a running receiver's rules are built with in the core are the model's,
 written into a header by a generator and committed."""
 
+import ctypes
 import re
 import subprocess
 import sys
 
+import pytest
 from conftest import FIRMWARE
 from pyrx import bitsync, lnav
 from pyrx.signalspec import SIGNALS
@@ -14,6 +16,7 @@ import obslib
 from fpgamodel import fix, nav, obslog, store
 from fpgamodel import obs as rules
 from fpgamodel.loop import GAP_LIMIT
+from hostcc import host_cc
 
 GENERATOR = FIRMWARE / "tools" / "gen_obs_consts.py"
 HEADER = FIRMWARE / "core" / "obs_consts.h"
@@ -129,3 +132,25 @@ def test_the_gap_a_decoder_rides_through_is_a_loop_s():
     assert int(re.search(r"#define LOOP_GAP_LIMIT (\d+)u", loop_h)[1]) == GAP_LIMIT
     assert "LOOP_GAP_LIMIT" in (FIRMWARE / "core" / "nav.c").read_text()
     assert "GAP_LIMIT" not in HEADER.read_text()
+
+
+@pytest.mark.parametrize("slots", [1, 2, 32])
+def test_the_log_s_largest_frame_holds_every_kind_whatever_the_slots(tmp_path, slots):
+    # with one slot a fix is longer than an epoch with its cells
+    core = FIRMWARE / "core"
+    source = tmp_path / "most.c"
+    source.write_text(
+        '#include "olog.h"\n'
+        "size_t most(void) { return OLOG_MAX; }\n"
+        "size_t fix_in_most(void) { static const struct fix f; uint8_t out[OLOG_MAX];"
+        " return olog_fix(out, sizeof out, &f); }\n"
+        "size_t epoch_in_most(void) { static struct obs_epoch e; uint8_t out[OLOG_MAX];"
+        " e.count = OBS_SLOTS; return olog_epoch(out, sizeof out, &e); }\n"
+    )
+    library = tmp_path / "libmost.so"
+    host_cc("-fPIC", "-shared", f"-DOBS_SLOTS={slots}", f"-I{core}", "-o", library, source, core / "olog.c")
+    lib = ctypes.CDLL(str(library))
+    fix_bytes = 8 + obslog.FIX.itemsize
+    epoch_bytes = 8 + obslog.EPOCH.itemsize + slots * obslog.OBSERVATION.itemsize
+    assert (lib.fix_in_most(), lib.epoch_in_most()) == (fix_bytes, epoch_bytes)
+    assert lib.most() == max(fix_bytes, epoch_bytes)
