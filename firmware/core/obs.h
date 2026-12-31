@@ -24,7 +24,20 @@
 
    Returns. A function that takes something in (a configuration, a slot's start, a set)
    answers 0, or a negative number when it refuses, with nothing changed: a caller checks
-   it. A function that asks (obs_event, obs_epoch_ready) answers what it found. */
+   it. A function that asks (obs_event, obs_epoch_ready) answers what it found.
+
+   One caller. Nothing here locks. obs_slot, obs_dump, obs_set, obs_strobe and
+   obs_epoch_ready are one caller's, and none may run inside another: an epoch is formed
+   from the states a dump writes, so a program that takes dumps in one task and forms
+   epochs in another gives no dump while an epoch is formed.
+
+   Against the model. What the model refuses by raising is refused here by the answer.
+   Three things differ: obs_dump answers nothing, so a result for a slot that does not
+   exist or is not started is passed over; obs_set refuses a set for a quarter chip past
+   the code of any started slot it names, also of a slot it would then leave out, where
+   the model's driver looks at the slots it takes; and the model has no limit of size,
+   so it takes the slot numbers, the sample rates and the lengths of run that are
+   refused or bounded here. */
 #ifndef OBS_H
 #define OBS_H
 
@@ -255,7 +268,10 @@ uint64_t obs_code_units(enum loop_signal signal);
 int obs_clock_rate(struct obs_clock *c, uint32_t fs_num, uint32_t fs_den);
 
 /* Receiver time at a sample count: whole milliseconds, counted on past the end of the
-   week, and parts of `p` into the millisecond. */
+   week, and parts of `p` into the millisecond. The count of samples since the clock was
+   set times q, the milliseconds of the rate in lowest terms, must fit 63 bits: no limit
+   in practice at q = 1 (every rate of whole kilohertz), 2^63 / 32,767 samples at the
+   largest q, 85 days at a rate near 38.4 MHz. */
 void obs_clock_at(const struct obs_clock *c, int64_t sample, int64_t *ms, uint32_t *part);
 
 /* The pseudorange in m of a receive time `w_ms` whole milliseconds and `part / p` of one
@@ -264,7 +280,8 @@ void obs_clock_at(const struct obs_clock *c, int64_t sample, int64_t *ms, uint32
    must fit 63 bits; then one division, one sum and one product in binary64. */
 double obs_pseudorange(int64_t w_ms, uint32_t part, uint32_t p, uint64_t code, uint64_t units);
 
-/* Start a count of turns. 0, or -1 for an IF that is no ratio below one. */
+/* Start a count of turns. 0, or -1 for an IF that is no ratio below one or whose
+   denominator is above 2^31. */
 int obs_turns_init(struct obs_turns *t, uint32_t carr_step0, uint32_t if_num, uint32_t if_den);
 
 /* Take the step word of dump `n`'s result. 0, or -1 for a word that is not after the
@@ -281,14 +298,16 @@ int obs_turns_at(struct obs_turns *t, int64_t n, double f, uint32_t carr_phase, 
 
 /* The receiver. */
 
-/* Start a receiver without slots. 0, or -1 for a grid of zero or a sample rate whose
-   times the 64-bit arithmetic does not hold: more than 52,480 parts in a millisecond. */
+/* Start a receiver without slots. 0, or -1 for a grid of zero or one that does not
+   divide a week (the grid is counted on the clock's milliseconds, which run on past the
+   week's end), or a sample rate whose times the 64-bit arithmetic does not hold: more
+   than 52,480 parts in a millisecond. */
 int obs_init(struct obs_rx *rx, const struct obs_config *c);
 
 /* Start a slot. 0, or -1 for one it refuses: a slot that does not exist or is started
    already, a signal without observations, a PRN past 255, an IF that is no ratio below
-   one, a partner of a slot that is no GPS L5 slot, a partner that is no started L1 C/A
-   slot of the same satellite. */
+   one with a denominator up to 2^31, a partner of a slot that is no GPS L5 slot, a
+   partner that is no started L1 C/A slot of the same satellite. */
 int obs_slot(struct obs_rx *rx, int slot, const struct obs_slot_config *c);
 
 /* Take a slot's result of a dump and, of an L1 slot, the decode's step at it (NULL for

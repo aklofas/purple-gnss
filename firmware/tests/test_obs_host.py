@@ -77,9 +77,9 @@ SESSIONS = ("parked-1s", "drive-100ms") if os.environ.get("OBS_LIB") else record
 NAV_BYTES = 8200  # sizeof(struct nav)
 STORE_BYTES = 20808  # sizeof(struct eph_store)
 RX_BYTES = 93064  # sizeof(struct obs_rx) with its 32 slots
-RULES, LATCHES = 87, 17  # the model's cases on the observations and on the latches
+RULES, LATCHES = 88, 17  # the model's cases on the observations and on the latches
 FIX_BYTES = 4896  # sizeof(struct fix_state) with its 32 satellites
-FIXES = 39  # the model's cases on the fix that need no recording
+FIXES = 41  # the model's cases on the fix that need no recording
 FROZEN = "loops/frozen"
 PLAIN = ("events", "phase", "tagged", "inverted", "tag_dump", "tag_ms", "chain_end")
 BLOCK = ("prn", "first_dump", "sf_id", "tow_count", "d29", "d30")
@@ -468,7 +468,7 @@ globals().update(DECODE_CASES | STORE_CASES | RULES_CASES | LATCH_CASES | FIX_CA
 
 def test_the_model_s_cases_are_run():
     # by number, so that a case renamed or marked in the model's files is missed here
-    assert len(DECODE_CASES) == 42 and len(STORE_CASES) == 27
+    assert len(DECODE_CASES) == 42 and len(STORE_CASES) == 28
     assert not set(DECODE_CASES) & set(STORE_CASES)
     # and a case run from here goes through the core: its dumps and its blocks are counted
     dumps, sets = Decoder.taken, Store.compared
@@ -950,8 +950,23 @@ def test_sets_of_both_systems_are_kept_apart():
     assert st.usable("G", 36, ds.week + 36, 28800.0) is None
 
 
+def test_a_block_whose_subframe_number_is_none_is_passed_over(obs):
+    # a block is a decoder's and is not checked again; one that names a subframe 0, 6 or
+    # 7 all the same must not reach the places of the subframes 1 to 3
+    st = obslib.Store(obs)
+    one = test_store.issue(149)[0]
+    assert tuple(one.bits[49:52]) == (0, 0, 1)
+    fresh = st.state.raw
+    for sf_id in (0, 6, 7):
+        bits = one.bits.copy()
+        bits[49:52] = [sf_id >> 2 & 1, sf_id >> 1 & 1, sf_id & 1]
+        assert st.block(replace(one, sf_id=sf_id, bits=bits)) == 0
+        assert st.state.raw == fresh, sf_id
+    assert st.block(one) == 0 and st.state.raw != fresh and st.weeks(28800.0) == {("G", 4): test_store.WEEK}
+
+
 def test_a_satellite_the_store_has_no_place_for(obs):
-    # the model keeps any; the core has a place for the PRNs of the two systems
+    # the core has a place for the PRNs of the two systems, and so has the model
     ds = test_store.loaded()
     st = obslib.Store(obs)
     for system, prn in (("G", 0), ("G", 33), ("E", 0), ("E", 37), ("R", 4), ("C", 1), ("G", 255)):
@@ -1069,6 +1084,8 @@ def test_a_receiver_the_core_has_no_arithmetic_for(obs):
     assert UNITS["L5"] * 52_480 < 2**63 <= UNITS["L5"] * 52_481
     for fs_num, fs_den, interval in (
         (24_000_000, 1, 0),
+        (24_000_000, 1, 11),  # no grid at the week's end
+        (24_000_000, 1, 604_800_001),
         (0, 1, 1000),
         (24_000_000, 0, 1000),
         (52_481_000, 1, 1000),
@@ -1093,8 +1110,9 @@ def test_the_core_s_answers_are_the_header_s(obs):
     assert (lib.obs_turns_word(turns, 5, 0), lib.obs_turns_word(turns, 4, 0)) == (0, -1)
     assert lib.obs_turns_at(turns, 8, 0.5, 0, 0, byref(adr), byref(residual)) == -1
     rx = ctypes.create_string_buffer(sizes["obs_rx"])
-    for fs_num, interval in ((24_000_000, 0), (52_481_000, 1)):
+    for fs_num, interval in ((24_000_000, 0), (24_000_000, 11), (52_481_000, 1)):
         assert lib.obs_init(rx, byref(obslib.Config(fs_num, 1, interval, None))) == -1
+    assert lib.obs_init(rx, byref(obslib.Config(24_000_000, 1, 604_800_000, None))) == 0
     assert lib.obs_init(rx, byref(obslib.Config(24_000_000, 1, 1, None))) == 0
 
     def slot(at, signal, prn, partner=-1, if_den=1):
@@ -1316,7 +1334,7 @@ def test_a_coasted_sum_is_not_counted_near_the_wrap(obs):
 
 
 def test_a_code_phase_of_a_whole_period_is_refused(obs):
-    # the core's own refusal: the model's receiver takes what its driver computed
+    # the core's refusal by its own answer (the model's is among the rules' cases)
     units = rules.code_units("L1CA")
     rx = obslib.Receiver(obs, 24_000_000, 1, 1, {0: ("L1CA", 4)}, {})
     for r in handmade.results(40).values():

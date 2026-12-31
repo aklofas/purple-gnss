@@ -48,7 +48,8 @@ static double clock_polynomial(const struct eph_set *e, double t)
 }
 
 /* The satellite's position (ECEF, m) and clock error (s) at the time `t` of the week;
-   false when its orbit gives none. */
+   false when its orbit gives none: a set from outside can hold a field that overflows
+   the time, the anomaly, an angle or the place, and what is not finite is no position. */
 static bool place(const struct eph_set *e, double t, double *out)
 {
     const bool galileo = e->system == EPH_GALILEO;
@@ -89,7 +90,7 @@ static bool place(const struct eph_set *e, double t, double *out)
     out[1] = xp * sin_o + yp * cos_i * cos_o;
     out[2] = yp * sin(i);
     out[3] = clock_polynomial(e, t) + (galileo ? FIX_F_REL_GAL : FIX_F_REL) * e->e * e->sqrt_a * sin_e;
-    return true;
+    return isfinite(out[0]) && isfinite(out[1]) && isfinite(out[2]) && isfinite(out[3]);
 }
 
 /* Position, velocity, clock error and clock drift of the satellite at the time `t` of
