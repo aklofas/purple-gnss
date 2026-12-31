@@ -128,7 +128,9 @@ struct obs_slot {
     struct obs_counter count; /* the channel's count of dumps */
     uint64_t units;           /* of code phase in one code period */
     int64_t last;             /* the dump of the last result, -1 before the first */
-    int64_t ended;            /* the dump whose result ended the track, -1 while it goes on */
+    int64_t ended;            /* where `over`: the dump whose result ended the track; of a
+                                 loop that ended without a dump of its own, its last one,
+                                 which is -1 where it had none */
     int64_t prev;             /* the dump of the last phase given */
     int64_t time0;            /* a pilot's time: ms of the week at its dump 0, -1 for none */
     uint32_t held[16];        /* the held dumps of the last OBS_FADE_SPAN_DUMPS, a bit each */
@@ -141,6 +143,7 @@ struct obs_slot {
     uint8_t signal, at, kept; /* where the next state goes, how many the history holds */
     int8_t partner;           /* the L1 slot an L5 slot takes its time from, -1 for none */
     bool started, skip_first, synced;
+    bool over;                /* the track has ended */
     bool has_prev;
     bool inverted;            /* the data polarity of the last phase given */
     bool turns;               /* the count of turns was not believed since */
@@ -287,7 +290,9 @@ int obs_init(struct obs_rx *rx, const struct obs_config *c);
 int obs_slot(struct obs_rx *rx, int slot, const struct obs_slot_config *c);
 
 /* Take a slot's result of a dump and, of an L1 slot, the decode's step at it (NULL for
-   none). A result that is not after the slot's last one is not taken. */
+   none). A result that is not after the slot's last one is not taken, but for its end: a
+   loop that ends on lost dumps or on a sum past the limit gives its end under the number
+   of its last dump, and the track ends at that dump. */
 void obs_dump(struct obs_rx *rx, int slot, const struct loop_result *r, const struct nav_step *nav);
 
 /* Take a set already sampled: its sequence and sample count as the core counts them and

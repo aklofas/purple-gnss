@@ -254,6 +254,7 @@ class _Track:
     def __init__(self, slot: int, header: stream.Header, records: np.ndarray):
         self.slot, self.signal, self.prn = slot, header.signal, header.prn
         self.records, self.at = records, 0
+        self.last = -1  # the dump of the last record fed
         self.skip = int(header.skip_first)  # a first record that is no whole dump
         self.decoder = None if SIGNALS[header.signal].pilot else Decoder(header.prn)
         ratio = Fraction(header.f_if) / Fraction(header.fs)
@@ -310,6 +311,10 @@ def _run(header, sets, streams, warm) -> tuple[Receiver, list[tuple[int, object]
                 continue
             _feed(t, n, rx, store, out)
             _, code = code_time(t.signal, m)
+            ended = rx.slots[slot].rules.ended
+            if ended is not None and n > ended:
+                sampled[slot] = Sampled(n, code, 0.0, 0.0)  # its turns are counted no further
+                continue
             adr, residual = t.turns.at(n, code / t.units, m.carr_phase, sample)
             sampled[slot] = Sampled(n, code, adr, residual)
         epoch, events = rx.strobe(latch_set.seq, latch_set.sample, sampled)
@@ -328,9 +333,13 @@ def _feed(t: _Track, through: int, rx: Receiver, store: Store, out: list) -> Non
         if n > through:
             break
         t.at += 1
-        if n < 0:
-            continue
         result = stream.result_of(record)
+        if n < 0 or (result.ended and n == t.last):
+            # no dump of its own: a first one that is no whole one, or the end of a loop
+            # by lost dumps or by a sum past the limit. The rules take the end, if any
+            rx.dump(t.slot, result)
+            continue
+        t.last = n
         step = None
         if t.decoder is not None:
             step = t.decoder.dump(n, int(record["sums"][2]))

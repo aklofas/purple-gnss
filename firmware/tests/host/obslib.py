@@ -430,7 +430,7 @@ class Nav:
         return out
 
     def dump(self, n: int, prompt_i: int) -> NavStep:
-        if self.last is not None and n <= self.last:
+        if self.last is not None and n < self.last:
             raise ValueError(f"dump {n} after dump {self.last}: dumps are taken in order")
         self.last = n
         return step_of(self.step(n, prompt_i))

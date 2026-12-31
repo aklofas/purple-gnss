@@ -2,6 +2,8 @@
 hand, where every decision's dump is known, and on the reference tracks' prompts, where
 pyrx's decode of the whole track says what the bits, the subframes and the time are."""
 
+from dataclasses import replace
+
 import baseline
 import freeze_set
 import handmade
@@ -603,9 +605,21 @@ def test_dumps_are_taken_in_order():
     dec = Decoder(4)
     dec.dump(5, 1)
     with pytest.raises(ValueError, match="in order"):
-        dec.dump(5, 1)
-    with pytest.raises(ValueError, match="in order"):
         dec.dump(3, 1)
+
+
+def test_the_last_dump_again_is_not_taken():
+    # a loop that has ended gives its last result again: the decoder says what it holds
+    prompts = handmade.lnav_prompts(handmade.subframes(4801, 3), 7, 4007).tolist()
+    plain, again = Decoder(4), Decoder(4)
+    blocks = 0
+    for n, p in enumerate(prompts):
+        want, got = plain.dump(n, p), again.dump(n, p)
+        assert replace(got, block=None) == replace(want, block=None)
+        assert (got.block is None) == (want.block is None)
+        assert again.dump(n, -p) == replace(want, events=0, block=None)
+        blocks += want.block is not None
+    assert blocks == 3 and want.tagged
 
 
 def walking() -> np.ndarray:
