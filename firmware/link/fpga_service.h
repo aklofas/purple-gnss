@@ -33,7 +33,13 @@ struct link_set_job {
 
 /* Take up a session that link_open began: no slot has a last count, and the pass is not
    set up (link_service_init does both). Without this call for the session open now, the
-   calls below return LINK_SESSION_OVER and send nothing. */
+   calls below return LINK_SESSION_OVER and send nothing.
+
+   link_take_dump, link_commit and link_check_writes are for a program that serves its
+   slots itself. From link_service_init to link_service_stop they are the pass's own, and
+   a call from outside it returns LINK_BUSY and sends nothing: a dump taken beside the pass
+   is never served, and a check beside it takes the findings that the pass's check judges
+   the commits by. */
 void link_service_reset(const struct link_session *s);
 
 /* One read of DUMP_PENDING: bit k set while slot k holds a dump not yet acknowledged.
@@ -53,7 +59,10 @@ int link_pending(uint32_t *mask);
      LINK_TORN  head and tail disagree: nothing is acknowledged; read again
      LINK_BAD_ARG  the image has no slot k
    or the failure of the burst's read or of the acknowledgment's write. `d` and `lost` are
-   set only with LINK_OK and LINK_GAP. */
+   set only with LINK_OK and LINK_GAP. The first dump taken of a slot since
+   link_service_reset or since the slot's programming is new whatever its count, with
+   `lost` 0: whether that count is the first the slot gives (1 for a slot just programmed)
+   is the caller's to check. */
 int link_take_dump(int k, struct link_dump *d, uint32_t *lost);
 
 /* Write slot k's carrier step and code step as one frame of two words: the write of the
@@ -173,8 +182,10 @@ struct link_service_cfg {
 };
 
 /* Take up a session for the pass: link_service_reset, and `cfg`, which is kept by
-   reference. The clock ratio is unknown until link_service_set_ratio. */
-void link_service_init(const struct link_service_cfg *cfg, const struct link_session *session);
+   reference. The clock ratio is unknown until link_service_set_ratio. LINK_OK, or
+   LINK_BAD_ARG when `cfg->slots` names a slot the image does not have: no pass is set up
+   then, and link_service_pass returns LINK_SESSION_OVER. */
+int link_service_init(const struct link_service_cfg *cfg, const struct link_session *session);
 
 /* Timer ticks per sample as a number of 32 fraction bits, from a measurement of the two
    clocks against each other. 0: not known, and no commit is shown in time. */

@@ -132,7 +132,7 @@ int link_pending(uint32_t *mask)
     return link_read(FPGA_DUMP_PENDING, mask, 1, 0);
 }
 
-int link_take_dump(int k, struct link_dump *d, uint32_t *lost)
+static int take_dump(int k, struct link_dump *d, uint32_t *lost)
 {
     uint32_t w[MAX_SUMS + 2u];
     int status = serving();
@@ -205,9 +205,6 @@ static int check(void)
             continue;
         }
         status = send_pair((int)k);
-        if (status == LINK_SESSION_OVER) {
-            return status;
-        }
         if (status != LINK_OK) {
             unknown_ |= 1u << k;
             all_sent = 0;
@@ -223,11 +220,7 @@ static int check(void)
         if (!(acked_ & (1u << k))) {
             continue;
         }
-        status = link_write(FPGA_DUMP_ACK_ADDR(k), &ack_[k], 1, 0);
-        if (status == LINK_SESSION_OVER) {
-            return status;
-        }
-        if (status != LINK_OK) {
+        if (link_write(FPGA_DUMP_ACK_ADDR(k), &ack_[k], 1, 0) != LINK_OK) {
             all_sent = 0;
         }
     }
@@ -239,7 +232,7 @@ static int check(void)
     return LINK_MOVED;
 }
 
-int link_check_writes(uint32_t *repeated, uint32_t *unknown)
+static int check_writes(uint32_t *repeated, uint32_t *unknown)
 {
     int status = serving();
 
@@ -258,7 +251,7 @@ int link_check_writes(uint32_t *repeated, uint32_t *unknown)
     return status;
 }
 
-int link_commit(int k, uint32_t carr_step, uint32_t code_step)
+static int commit(int k, uint32_t carr_step, uint32_t code_step)
 {
     int status = serving();
 
@@ -281,6 +274,29 @@ int link_commit(int k, uint32_t carr_step, uint32_t code_step)
     return status;
 }
 
+/* While a pass is set up, a slot's dumps, its pairs and the checks' findings are the
+   pass's: a dump taken beside it would never be served, and a check beside it takes the
+   findings that the pass's own check judges the commits by. */
+static int pass_s(void)
+{
+    return cfg_ && serving() == LINK_OK;
+}
+
+int link_take_dump(int k, struct link_dump *d, uint32_t *lost)
+{
+    return pass_s() ? LINK_BUSY : take_dump(k, d, lost);
+}
+
+int link_check_writes(uint32_t *repeated, uint32_t *unknown)
+{
+    return pass_s() ? LINK_BUSY : check_writes(repeated, unknown);
+}
+
+int link_commit(int k, uint32_t carr_step, uint32_t code_step)
+{
+    return pass_s() ? LINK_BUSY : commit(k, carr_step, code_step);
+}
+
 link_ticks link_commit_time(int k)
 {
     return k >= 0 && (uint32_t)k < FPGA_N_SLOTS ? commit_time_[k] : 0u;
@@ -288,7 +304,7 @@ link_ticks link_commit_time(int k)
 
 /* ---- a measurement set ---- */
 
-enum { SET_CHECK, SET_OPEN, SET_BURST, SET_CLOSE };
+enum { SET_CHECK, SET_OPEN, SET_BURST, SET_CLOSE, SET_DONE };
 
 void link_set_begin(struct link_set_job *j, uint32_t mask, struct link_meas *out)
 {
@@ -324,6 +340,9 @@ static int set_frame(struct link_set_job *j)
         for (k = 0; !(j->left & (1u << k)); k++) {
         }
         status = link_read(FPGA_CH(k, FPGA_MEAS_BURST), w, FPGA_MEAS_BURST_WORDS, 1);
+        if (status != LINK_OK) {
+            return status;
+        }
         j->staged[k] = (struct link_meas){
             .code_frac = w[0], .code_chip = w[1], .carr_phase = w[2], .dump_cnt = w[3],
             .sample = ((uint64_t)w[5] << 32) | w[4],
@@ -355,7 +374,7 @@ static int set_frame(struct link_set_job *j)
             }
         }
         j->seq = after;
-        j->state = SET_CHECK;   /* done */
+        j->state = SET_DONE;
         return LINK_OK;
     }
 }
@@ -382,7 +401,7 @@ int link_set_step(struct link_set_job *j)
     status = set_frame(j);
     if (status != LINK_OK) {
         j->result = status;
-    } else if (j->state == SET_CHECK) {
+    } else if (j->state == SET_DONE) {
         j->result = LINK_OK;
     }
     return j->result;
@@ -405,10 +424,15 @@ int link_read_set(uint32_t mask, struct link_meas *out, uint32_t *seq)
 
 /* ---- the pass ---- */
 
-void link_service_init(const struct link_service_cfg *cfg, const struct link_session *session)
+int link_service_init(const struct link_service_cfg *cfg, const struct link_session *session)
 {
     link_service_reset(session);
+    /* a pending bit of a slot past the image's last would be one the pass can never serve */
+    if (session->n_channels < FPGA_N_SLOTS && cfg->slots >> session->n_channels) {
+        return LINK_BAD_ARG;
+    }
     cfg_ = cfg;
+    return LINK_OK;
 }
 
 void link_service_set_ratio(uint64_t ticks_per_sample_q32)
@@ -534,12 +558,13 @@ static int check_due(void)
 static int run_check(void)
 {
     uint32_t repeated = 0, unknown = 0;
-    int status = link_check_writes(&repeated, &unknown);
+    int status = check_writes(&repeated, &unknown);
 
-    last_check_ = link_transport_->now();
     if (status != LINK_OK && status != LINK_MOVED) {
-        return status == LINK_SESSION_OVER ? status : LINK_OK;   /* nothing is covered yet */
+        /* nothing is covered yet, and the check stays due */
+        return status == LINK_SESSION_OVER ? status : LINK_OK;
     }
+    last_check_ = link_transport_->now();
     for (uint32_t k = 0; k < n_channels_; k++) {
         const uint32_t bit = 1u << k;
         uint32_t kept = 0;
@@ -729,7 +754,7 @@ static int serve(uint32_t k)
         marked = 1;            /* too late before it began: served all the same */
     }
     for (;;) {
-        status = link_take_dump((int)k, &d, &lost);
+        status = take_dump((int)k, &d, &lost);
         if (status != LINK_TORN) {
             break;
         }
@@ -748,7 +773,7 @@ static int serve(uint32_t k)
     counts_.overloads += (uint32_t)marked;
     marked = marked || status == LINK_GAP;
     cfg_->handler.dump(cfg_->handler.ctx, (int)k, &d, lost, &carr, &code, &period);
-    status = link_commit((int)k, carr, code);
+    status = commit((int)k, carr, code);
     if (status == LINK_SESSION_OVER) {
         return status;
     }

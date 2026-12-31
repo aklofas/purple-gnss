@@ -170,7 +170,8 @@ class Core(Registers):
 
 class Service:
     """The pass with a program's side in Python: `dumps` are what the handler was handed,
-    `verdicts` what it was told, `finished` the requests reported done with their status."""
+    `verdicts` what it was told, `finished` the requests reported done with their status;
+    `init_status` is what link_service_init returned."""
 
     def __init__(self, link: Link, slots: int, *, ratio: float | None = 2.0, irq: bool = False,
                  steps=None, margin=(12, 4, 50), check_period: int = 1000, request_words_max: int = 64,
@@ -184,7 +185,7 @@ class Service:
         self.steps = steps or (lambda k, count: (0x1000 + k, 0x2000 + count, 1000))
         self.calls = {"level": 0, "capture": 0}
         lib = self.lib
-        lib.link_service_init.argtypes, lib.link_service_init.restype = [POINTER(ServiceCfg), c_void_p], None
+        lib.link_service_init.argtypes, lib.link_service_init.restype = [POINTER(ServiceCfg), c_void_p], c_int
         lib.link_service_set_ratio.argtypes, lib.link_service_set_ratio.restype = [c_uint64], None
         lib.link_service_pass.restype = c_int
         lib.link_service_counts.restype = POINTER(Counts)
@@ -196,7 +197,7 @@ class Service:
             LEVEL_FN(self._level) if irq else LEVEL_FN(), CAPTURE_FN(self._capture) if irq else CAPTURE_FN(),
             NEXT_FN(self._next), DONE_FN(self._done), None,
         )  # fmt: skip
-        lib.link_service_init(byref(self.cfg), byref(self.session))
+        self.init_status = lib.link_service_init(byref(self.cfg), byref(self.session))
         if ratio:
             lib.link_service_set_ratio(int(ratio * 2**32))
         # the slots are programmed as a program does it, with steps of `period0` samples a

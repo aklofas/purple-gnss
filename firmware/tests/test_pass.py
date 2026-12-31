@@ -3,6 +3,8 @@ and where a request's frames go."""
 
 from ctypes import byref, c_uint32
 
+import pytest
+
 from fpgamodel import regmap as R
 from linklib import (
     BAD_ARG,
@@ -785,3 +787,79 @@ def test_a_slot_programmed_in_another_session_tells_nothing_of_the_one_before():
     core.regs[R.ch(2, R.CH_CTRL)] = 0
     assert svc.lib.link_slot_program(2, byref(cfg)) == OK
     assert svc.verdicts == [(2, 1, 0, svc.verdicts[0][3])]
+
+
+@pytest.mark.parametrize("slots", [1 << 10, 1 << 31, 0xFFFFFFFF, (1 << 2) | (1 << 17)])
+def test_a_slot_the_image_does_not_have_is_not_served(slots):
+    core = Core(frame_ticks=FT, clock=10_000)
+    svc = Service(Link(core), slots, period0=None)
+    assert svc.init_status == BAD_ARG
+    # a core that showed such a slot's bit would have the pass serve a slot past the last
+    for k in range(32):
+        core.land(k)
+    n = len(core.frames)
+    assert svc.run() == SESSION_OVER and len(core.frames) == n
+
+
+def test_every_slot_of_the_image_can_be_served():
+    core = Core(frame_ticks=FT, clock=10_000)
+    assert Service(Link(core), 0x3FF, period0=None).init_status == OK
+    core = Core(frame_ticks=FT, clock=10_000)
+    core.regs[R.N_CHANNELS] = 32
+    assert Service(Link(core), 0xFFFFFFFF, period0=None).init_status == OK
+
+
+def test_the_pass_s_own_calls_are_refused_while_a_pass_is_set_up():
+    core, svc = serving()
+    first_dumps(core, svc)
+    core.land(2)
+    n = len(core.frames)
+    assert svc.link.take_dump(2)[0] == BUSY
+    assert svc.lib.link_commit(2, 1, 2) == BUSY
+    assert svc.link.check_writes()[0] == BUSY
+    assert len(core.frames) == n
+    assert run(core, svc) == ["P", *service(2), "P"]
+    # they are a program's again once the service has stopped
+    svc.lib.link_service_stop()
+    core.land(2)
+    status, d, _ = svc.link.take_dump(2)
+    assert (status, d.count) == (OK, 3)
+    assert svc.lib.link_commit(2, 1, 2) == OK and svc.link.check_writes() == (OK, 0, 0)
+    # and a pass whose session is over holds nothing back: the calls say what it would
+    core, svc = serving()
+    assert svc.link.open()[0] == OK
+    n = len(core.frames)
+    assert svc.link.take_dump(2)[0] == svc.lib.link_commit(2, 1, 2) == svc.link.check_writes()[0] == SESSION_OVER
+    assert len(core.frames) == n
+
+
+def test_a_check_beside_the_pass_does_not_take_the_pass_s_findings():
+    core, svc = serving(slots=(3,), check_period=CHECK)
+    assert run(core, svc) == ["P"]
+    e = core.clock - FT
+    core.land(3)
+    core.clock = e + 500
+    run(core, svc)
+    core.regs[R.LINK_STATUS], core.regs[R.LINK_STATUS2] = status_words(lost=1)  # the pair's frame was lost
+    # the owner asks two code periods later: a check of its own would send the pair again
+    # and take the report that the pass's check judges the commit by
+    core.clock = e + 2 * allowed(1000)
+    n = len(core.frames)
+    assert svc.link.check_writes()[0] == BUSY and len(core.frames) == n
+    core.clock += CHECK
+    assert run(core, svc)[:3] == ["P", "S", "C3"] and svc.counts["repeats"] == 1
+    core.clock += CHECK
+    run(core, svc)
+    assert [v[:3] for v in svc.verdicts] == [(3, 1, 0)]
+
+
+def test_a_check_that_failed_is_made_again_at_the_next_pass():
+    core, svc = serving(slots=(2,))
+    first_dumps(core, svc, slots=(2,))
+    core.clock += CHECK
+    n = len(core.frames)
+    core.faults = {n + 1 + i: Step("bad_crc", [0]) for i in range(4)}
+    assert run(core, svc) == ["P", "S", "S", "S", "S"] and svc.verdicts == []
+    # it is still due: the commits and a write request in doubt do not wait a period more
+    core.clock += 1
+    assert run(core, svc) == ["P", "S"] and [v[:2] for v in svc.verdicts] == [(2, 1)]

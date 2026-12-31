@@ -107,10 +107,11 @@ int console_frame(const uint8_t *frame, size_t n)
 static const struct link_service_cfg *cfg_;
 static struct link_service_counts counts_;
 
-void link_service_init(const struct link_service_cfg *cfg, const struct link_session *session)
+int link_service_init(const struct link_service_cfg *cfg, const struct link_session *session)
 {
     (void)session;
     cfg_ = cfg;
+    return LINK_OK;
 }
 
 const struct link_service_cfg *service_host_cfg(void)
