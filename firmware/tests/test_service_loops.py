@@ -16,7 +16,8 @@ sys.path.insert(0, str(FIRMWARE / "tools"))
 import check_service
 import schedule
 from fpgamodel.loop import EV_GAP, EV_LATE
-from servicelib import SECONDS, Program
+from linklib import OK, TIMEOUT
+from servicelib import SECOND, SECONDS, Program
 
 EXCERPT = 40  # dumps of an excerpt here: each ends inside a test
 STEP = 3
@@ -301,3 +302,48 @@ def test_the_default_build_prints_no_loops_line(program):
     for sec in range(1, SECONDS + 1):
         last = sec == SECONDS
         assert [line.split()[0] for line in p.second()][-3 - last :] == ["L", "Q", "X", *(["END"] * last)]
+
+
+EDGE = 100_000  # ticks of the host's clock between two edges of the event input
+FOUR = 4 << 32  # the ratio the stamps give: 250,000 samples a second of a million ticks
+
+
+@pytest.mark.parametrize("stamps", ["failed", "not read"])
+def test_a_ratio_that_no_stamp_renews_is_given_up_by_the_clock(program, stamps):
+    p = program("ratio", loops=0, edge=EDGE, sample_hz=250_000)
+    lib = p.lib
+
+    def second(read: bool = True) -> int:
+        lib.service_host_advance(SECOND)
+        if read:
+            p.stamps()
+        lib.service_pass()
+        return lib.service_host_ratio()
+
+    assert lib.service_host_ratio() == FOUR
+    assert [second() for _ in range(6)] == [FOUR] * 6
+    # a stamp whose read fails gives the ratio code nothing to count, and one that finds no
+    # room is not read at all: the ratio in use grows old all the same
+    p.stamp_status = TIMEOUT
+    assert [second(stamps == "failed") for _ in range(5)] == [FOUR] * 4 + [0]
+    # it is given up for the ratio code too: a measurement far from the rated ratio is
+    # refused there, and brings none back
+    p.stamp_status, p.stamp[2] = OK, 4 * p.stamp[2]
+    lib.service_host_advance(SECOND)
+    assert p.stamps() == 2 and lib.service_host_ratio() == 0
+    # two measurements that agree give one again
+    p.stamp[2] //= 4
+    assert [second(), second()] == [0, FOUR]
+
+
+def test_the_last_second_is_reported_after_a_check_of_the_commits_that_wait(program):
+    p = program()
+    _run(p, range(1, 7), slots=(2,))
+    # dump 6's pair finished late, after the run's last check of the link counters
+    p.lib.service_host_waits(2, 6)
+    for _ in range(SECONDS - 1):
+        assert "K" not in _lines(p.second())
+    lines = _lines(p.second())
+    sec, k, count, crc, gaps, marks = lines["S"][2]
+    assert (sec, k, count, gaps, marks) == (SECONDS, 2, 6, 0, 1)
+    assert lines["K"] == [[2, 6, crc]] and "END" in lines

@@ -60,16 +60,21 @@ wait for its end with a bound, and read a free-running timer. On top of them:
   urgent slot first, commits the step pair the slot's owner returns for
   it, and lets other traffic through a frame at a time where there is room. Of every
   commit it says whether the commit was shown to be in time, that is, before the slot's
-  next dump could have landed. The rule can mark a commit that was in time; it never shows
-  one that was not. Its evidence is a read of `DUMP_PENDING` or the captured instant at
+  next dump could have landed. The rule can mark a commit that was in time; by its
+  construction, and in the cases of `tests/test_in_time.py`, it shows none that was not.
+  Its evidence is a read of `DUMP_PENDING` or the captured instant at
   which `DUMP_IRQ` rose, and the ratio of the timer to the sample clock, measured from the
-  core's event stamps (`clock_ratio.h`). A program that knows the two clocks' rated ratio
-  gives it, and a measurement is then taken only when it is within an eighth of the rated
+  core's event stamps (`clock_ratio.h`). Evidence half a turn of the timer old (8 s at
+  260 MHz) is dropped, since the timer cannot tell it from new. A program that knows the
+  two clocks' rated ratio gives it, and a measurement is then taken only when it is within an eighth of the rated
   ratio and within one part in 512 of the ratio in use (the first one when the
   measurement before it agrees with it to one part in 1024): a stamp a second spans ten
   edges, and one edge the program did not make among them moves the measurement by a
-  tenth. A ratio that four stamps in a row have not renewed is dropped, and without one no
-  commit is shown in time.
+  tenth. A ratio that four stamps in a row have not renewed is dropped, the service program
+  drops one that is five seconds old whether its stamps were read or not, and without one
+  no commit is shown in time. The window of one part in 512 is no wider than the part of
+  the code period the rule leaves for the ratio (2,000 parts per million), which the
+  build checks.
 
 The programs (`targets/nucleo-h723zg/`), each printing to the ST-LINK's serial console at
 115200 baud (or at the `BAUD` it was built with):

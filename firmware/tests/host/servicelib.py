@@ -321,7 +321,10 @@ class Program:
     With `obs`, observations a second, the program has ten slots and runs the observation
     chain on the session excerpt of `obs_tracks`, cut at `obs_dumps` (the generator's own
     when None); `obs_damage` changes the generated session's text before the build.
-    With `set_read` the program asks for the latch sets as well.
+    With `set_read` the program asks for the latch sets as well. With `edge`, the ticks
+    between two edges of the event input, the program measures the clocks' ratio from the
+    core's stamps, which `stamps` answers: an edge a stamp read and `sample_hz` samples a
+    second of the host's clock.
 
     A directory is one build: the program is built the first time the directory is named,
     and naming it again with other options is refused (a function that damages is the
@@ -333,7 +336,8 @@ class Program:
 
     def __init__(self, directory: Path, *, loops: int = 1, excerpt_dumps: int = 40, seconds: int = SECONDS,
                  period: int = 2000, damage=None, step: int = 3, obs: int = 0, obs_dumps: int | None = None,
-                 obs_tracks=None, obs_damage=None, set_read: int = 0):  # fmt: skip
+                 obs_tracks=None, obs_damage=None, set_read: int = 0, edge: int = 0,
+                 sample_hz: int = 0):  # fmt: skip
         sys.path.insert(0, str(FIRMWARE / "tools"))
         import gen_excerpt
         import gen_service
@@ -341,7 +345,8 @@ class Program:
 
         self.directory, self.obs = directory, obs
         library = directory / "libservice.so"
-        options = (loops, excerpt_dumps, seconds, period, damage, obs, obs_dumps, obs_tracks, obs_damage, set_read)
+        options = (loops, excerpt_dumps, seconds, period, damage, obs, obs_dumps, obs_tracks, obs_damage, set_read,
+                   edge, sample_hz)  # fmt: skip
         if self.BUILT.setdefault(directory, options) != options:
             raise ValueError(f"{directory.name} is a program built with other options")
         if not library.exists():
@@ -369,7 +374,7 @@ class Program:
             host_cc(
                 "-fPIC", "-shared",
                 f"-DSERVICE_LOOPS={loops}", f"-DSERVICE_SECONDS={seconds}", f"-DSERVICE_OBS={int(bool(obs))}",
-                f"-DSERVICE_SET_READ={set_read}",
+                f"-DSERVICE_SET_READ={set_read}", *([f"-DSERVICE_SAMPLE_HZ={sample_hz}"] if sample_hz else []),
                 f"-I{TARGET}", f"-I{FIRMWARE / 'link'}", f"-I{FIRMWARE / 'core'}", f"-I{directory}",
                 "-o", library, *sources, "-lm",
                 sanitize=SANITIZE,
@@ -384,17 +389,40 @@ class Program:
         lib.service_host_dumps.argtypes = [c_uint32] * 4
         lib.service_host_frame_room.argtypes = [c_uint32]
         lib.service_host_clock.argtypes = lib.service_host_advance.argtypes = [c_uint32]
-        lib.service_second.restype = c_int
+        lib.service_second.restype = lib.service_traffic_waiting.restype = c_int
+        lib.service_host_ratio.restype = c_uint64
+        lib.service_host_waits.argtypes = [c_int, c_uint32]
         lib.service_host_clock(step)
         lib.service_host_console()
         lib.service_host_frame_room(1 << 18)
         # an image with room for the slots; the setup of a library loaded before starts afresh
         session = Session(number=1, n_channels=10, n_sums=8, n_inputs=2, code_len_max=10230, build_id=0x1234)
-        assert lib.service_setup(byref(session), None, None, 0) == 0
-        self.cfg = cfg = lib.service_host_cfg().contents
-        while request := cfg.next_request(cfg.request_ctx):
-            cfg.request_done(cfg.request_ctx, request, OK)
+        self.stamp, self.stamp_status = [0, 0, edge * sample_hz // SECOND], OK
+        assert lib.service_setup(byref(session), None, None, edge) == 0
+        self.cfg = lib.service_host_cfg().contents
+        # the ratio's stamps come an edge apart: the clock is moved to the next one
+        while self.stamps() or (edge and lib.service_traffic_waiting()):
+            lib.service_host_advance(edge)
         self.first = self.console()
+
+    def stamps(self) -> int:
+        """Answer the requests the program has now, the setup's and the stamps of the event
+        input: how many. A stamp is of the edge after the one read before, and its reads
+        end with `stamp_status`."""
+        cfg, n = self.cfg, 0
+        while request := cfg.next_request(cfg.request_ctx):
+            r, n = ctypes.cast(request, POINTER(Request)).contents, n + 1
+            if r.kind != REQ_READ or r.addr != R.EVT_SEQ:
+                cfg.request_done(cfg.request_ctx, request, OK)
+                continue
+            if r.n == 3:  # the event's number and its sample count; then the number again
+                self.stamp[0] += 1
+                self.stamp[1] += self.stamp[2]
+                r.words[0], r.words[1], r.words[2] = self.stamp[0], self.stamp[1] & 0xFFFFFFFF, self.stamp[1] >> 32
+            else:
+                r.words[0] = self.stamp[0]
+            cfg.request_done(cfg.request_ctx, request, self.stamp_status)
+        return n
 
     def console(self) -> list[str]:
         """The lines the program printed since the last call; with the chain, its records

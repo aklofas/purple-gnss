@@ -118,8 +118,12 @@ int link_set_step(struct link_set_job *j);
    slot, with the dumps lost before it, and returns the step pair to commit and the code
    period that the pair gives, in whole samples (rounded down or to the nearest). `verdict` is told later, once per commit,
    whether the commit was shown to be in time, and how long after the evidence its frame
-   finished. Both are called from inside link_service_pass; `verdict` also from a slot's
-   programming, which tells the slot's commits that still wait for a check, as not shown. */
+   finished (0 for a commit of a slot without evidence). Both are called from inside
+   link_service_pass; `verdict` also from link_service_check, and from a slot's
+   programming, which tells the slot's commits that still wait for a check, as not shown.
+   A commit that still waits for its check when the service ends (link_service_stop, the
+   session's end, a new link_service_init) gets no verdict: a program that counts them
+   calls link_service_check before it stops. */
 struct link_handler {
     void *ctx;
     void (*dump)(void *ctx, int k, const struct link_dump *d, uint32_t lost,
@@ -190,9 +194,12 @@ void link_service_set_ratio(uint64_t ticks_per_sample_q32);
    one sample and margin_samples, less margin_ticks, less margin_ppm of that. The code
    period is the smaller of those of the two pairs sent to the slot before this one: while
    the commit is under way the steps in effect are the last pair's or, if that one has not
-   landed, those of the pair before it. The pair the slot was programmed with stands for
-   both at first, so a slot is programmed after link_service_init, which is when the pass
-   learns its period. A commit after a gap, of a slot without evidence, without a clock
+   landed, those of the pair before it. After a check found a counter moved, a pair may
+   not have landed at all until the check sent it again, and an older pair was in effect
+   meanwhile: the period is from then on the smallest of every pair sent since the newest
+   one that a check has shown landed, until a check shows that the pairs after it landed.
+   The pair the slot was programmed with stands for both at first, so a slot is programmed
+   after link_service_init, which is when the pass learns its period. A commit after a gap, of a slot without evidence, without a clock
    ratio or a known period, or begun after its deadline is marked, as is one that the
    rule does not show. The rule can
    mark a commit that was in time, never show one that was not. A verdict is final, and
@@ -214,8 +221,11 @@ void link_service_set_ratio(uint64_t ticks_per_sample_q32);
    check, LINK_MOVED when a counter moved (the frames are not sent again), and no other
    request starts before.
 
-   The clock is compared by signed difference: a caller that stays away for half its
-   range (2^31 ticks) has evidence that means nothing.
+   The clock turns over, and evidence has an age: at every read of DUMP_PENDING a slot's
+   evidence that is half a turn (2^31 ticks) old or older is dropped, and the slot is
+   without evidence until a read shows its bit clear. That holds for a caller whose passes
+   are less than half a turn apart; one that stays away for a whole turn has evidence
+   that means nothing.
 
    LINK_OK: nothing is pending. LINK_BUSY: dumps land faster than they are served, and the
    pass has lasted pass_max ticks: call again. LINK_SESSION_OVER: the session ended, or the
@@ -223,12 +233,20 @@ void link_service_set_ratio(uint64_t ticks_per_sample_q32);
    Or the failure of a read of DUMP_PENDING: call again. */
 int link_service_pass(void);
 
+/* Check the link counters now, as the pass does when a check is due, and tell the handler
+   of every commit the check covered: for a program that is about to read what the
+   verdicts gave it, as before a stop. Between two passes, by the link's owner. A pair
+   that the check had to send again waits for the next check like any other. LINK_OK, or
+   LINK_SESSION_OVER as link_service_pass returns it. */
+int link_service_check(void);
+
 /* End the service before its session ends: a request the pass holds is reported with
-   LINK_SESSION_OVER, and link_service_pass returns that until link_service_init. */
+   LINK_SESSION_OVER, and link_service_pass returns that until link_service_init. Commits
+   that wait for a check get no verdict. */
 void link_service_stop(void);
 
 struct link_service_counts {
-    uint32_t overloads;   /* services begun after the slot's deadline */
+    uint32_t overloads;   /* dumps taken in a service begun after the slot's deadline */
     uint32_t repeats;     /* step pairs sent again after a counter moved */
     uint32_t torn, seen;  /* dump reads that were torn; dumps that came a second time */
 };
