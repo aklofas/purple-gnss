@@ -4,7 +4,7 @@ and their defaults, the pins of the third-party sources and of the wires, and it
 import itertools
 import re
 
-from conftest import FIRMWARE, REPO
+from conftest import FIRMWARE, REPO, make
 from test_third_party import PINS
 
 README = (FIRMWARE / "README.md").read_text()
@@ -36,6 +36,30 @@ def test_the_variable_table_is_the_makefile_s():
                "OBS", "OBS_HZ"}  # fmt: skip
     assert set(table) == link | service
     assert table == {name: defaults[name] for name in table}
+
+
+def test_the_examples_of_make_pass_its_checks_and_the_one_flashed_is_a_row_that_held():
+    paragraph, block = README.split("The programs are built by `make`", 1)[1].split("```")[:2]
+    assert "`PYTHON`" in paragraph and "`PYRX_CAPTURES`" in paragraph and "PYRX_CAPTURES=" in block
+    examples = [line.split("#")[0].split()[1:] for line in block.splitlines() if line.startswith("make ")]
+    assert len(examples) == 2 and all(words[0].startswith("PYTHON=") for words in examples)
+    # the Makefile checks every option as it reads them, whatever the target: a dry run of
+    # `clean` builds nothing and writes nothing
+    for words in examples:
+        run = make("-n", "clean", *(word for word in words[1:] if "=" in word))
+        assert run.returncode == 0, run.stderr
+    assert make("-n", "clean", "CLOCK=fast").returncode != 0
+    (flashed,) = [{word for word in words[1:] if "=" in word} for words in examples if "flash-service" in words]
+    listed = dict(re.findall(r"^(\w+) ((?:[A-Z_]+=\w+ ?)+)$", README, re.MULTILINE))
+    held = {r[0] for r in rows(README, "### Measured times") if r[6] == "holds"}
+    assert len(listed) > 10 and len(held) > 10
+    assert [name for name in sorted(held & set(listed)) if set(listed[name].split()) == flashed] == ["B4"]
+
+
+def test_every_test_file_is_named():
+    names = sorted(path.name for path in (FIRMWARE / "tests").glob("test_*.py"))
+    assert len(names) > 30
+    assert [name for name in names if f"{name}`" not in README] == []
 
 
 def test_the_third_party_table_names_the_pins():
