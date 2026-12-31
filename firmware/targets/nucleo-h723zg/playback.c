@@ -1,11 +1,11 @@
 /*
- * NUCLEO-H723ZG playback program for the purple-gnss LIFCL-40-EVN board test, steps 3 and 4
+ * NUCLEO-H723ZG playback program for the purple-gnss LIFCL-40-EVN board test, steps 2 to 4
  * of the EVN README's "First test on the board".
  *
  * Each pass checks ID and VERSION (register map 0x0500, checked frames), then on channel 0 (and on the last
  * channel when the bitstream has more than one) sets the code length to 1,023 chips, loads
- * the C/A code words, known words into the data code's memory (an image built `ca` has none
- * and drops them) and the playback samples of input 0 (build/data.h, from gen_data.py),
+ * the C/A code words, known words into the data code's memory (not for an image built `ca`,
+ * which has none) and the playback samples of input 0 (build/data.h, from gen_data.py),
  * starts playback, services every dump as it lands (one burst of N_SUMS + 2 words and the
  * acknowledgment by count) and prints the dumps, the end counters, LINK_STATUS,
  * LINK_STATUS2 and the read frames that failed their check, for check.py to compare with

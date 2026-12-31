@@ -128,9 +128,10 @@ int link_set_step(struct link_set_job *j);
 
 /* What the pass asks of the code that owns the slots. `dump` is handed each new dump of a
    slot, with the dumps lost before it, and returns the step pair to commit and the code
-   period that the pair gives, in whole samples (rounded down or to the nearest). `verdict` is told later, once per commit,
-   whether the commit was shown to be in time, and how long after the evidence its frame
-   finished (0 for a commit of a slot without evidence). Both are called from inside
+   period that the pair gives, in whole samples (rounded down or to the nearest).
+   `verdict` is told later, once per commit, whether the commit was shown to be in time,
+   and how long after the evidence its frame finished (0 for a commit of a slot without
+   evidence). Both are called from inside
    link_service_pass; `verdict` also from link_service_check, and from a slot's
    programming, which tells the slot's commits that still wait for a check, as not shown.
    A commit that still waits for its check when the service ends (link_service_stop, the

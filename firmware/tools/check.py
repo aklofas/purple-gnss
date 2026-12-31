@@ -1,6 +1,6 @@
 """Read one whole pass of the playback program from the Nucleo console and compare it with
-build/expected.json (steps 4 and 5 of the EVN README's first test, register map 0x0500
-with checked frames).
+build/expected.json (step 5 of the EVN README's first test, on what the board printed in
+steps 2 to 4; register map 0x0500 with checked frames).
 
     check.py --channels N --build-id HEX --options QUAD PRESCALER SSHIFT IOSPEED HEADER_ALT CLOCK MOVER
 

@@ -8,7 +8,8 @@
  * read frames that failed their check from before the session's open.
  * Results go to the ST-LINK virtual COM port (USART3, 8N1, 115200 baud unless the build
  * names another rate). LD1 (green)
- * toggles once per pass. The MCU stays on the 64 MHz HSI it boots with.
+ * toggles once per pass. The clock is the build's: the 64 MHz HSI the MCU boots with, or
+ * the PLLs with CLOCK=pll.
  *
  * Wiring (EVN JP5, Raspberry Pi header, to Nucleo CN10): SCK PB2 (CN10-15), MOSI PD11 (CN10-23),
  * MISO PD12 (CN10-21), CS PG6 (CN10-13), GND CN10-17 and CN10-22 (two ground wires); a quad
@@ -47,7 +48,10 @@ int main(void)
         console_puts("\n");
         board_options("nucleo-evn-id", "");
         failures = link_read_failures();    /* the open's reads are the pass's too */
-        (void)open_session(&session);   /* without one, every report below says so */
+        /* Without a session the open says so, and so does every call below that fails,
+           in a line of its own; a report whose value is 0 when all is well still reads
+           ok then. */
+        (void)open_session(&session);
 
         status = link_read(FPGA_ID, idver, 2, 1);  /* one burst: ID then VERSION */
         if (status != LINK_OK) {

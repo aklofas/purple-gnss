@@ -93,7 +93,7 @@ void timebase_event_edges(void)
 
     /* 16 bits: the edge period as 500 counts of the prescaler times the reload, which
        divides both timer clocks without a remainder; the output rises once a period,
-       where the counter passes the compare value */
+       at the update where the counter starts over, and falls at the compare value */
     TIM1->PSC = 499;
     TIM1->ARR = TIMEBASE_EDGE_TICKS / 500u - 1u;
     TIM1->CCR2 = TIMEBASE_EDGE_TICKS / 1000u;

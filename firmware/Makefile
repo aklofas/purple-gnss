@@ -70,9 +70,9 @@ endif
 BAUD ?= 115200
 $(call counts,BAUD,the console's rate in baud)
 # The service program: KERNEL 0 is one loop without a kernel, KERNEL 1 three tasks under
-# FreeRTOS; PERIOD_SAMPLES is the code period of its slots in samples; a run lasts SECONDS;
-# SET_READ=1 reads a measurement set at each strobe and BULK=1 writes a playback memory
-# beside the service; STANDIN=0 leaves out the stand-in for a loop's arithmetic. LOOPS=1
+# FreeRTOS, four with OBS=1; PERIOD_SAMPLES is the code period of its slots in samples;
+# a run lasts SECONDS; SET_READ=1 reads a measurement set at each strobe and BULK=1 writes
+# a playback memory beside the service; STANDIN=0 leaves out the stand-in for a loop's arithmetic. LOOPS=1
 # runs the core's tracking loops in the stand-in's place (STANDIN is then 0, and 0 when
 # left out), every slot's on an excerpt of
 # EXCERPT_DUMPS dumps of a stream of record, kept in flash. OBS=1 runs the core's
