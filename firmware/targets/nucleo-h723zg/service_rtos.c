@@ -31,6 +31,7 @@
 #define MOVED 1u
 #define QUEUED 8u               /* requests the queue holds */
 #define TRAFFIC_POLL_MS 10u     /* between two looks for traffic at most */
+#define CHAIN_REST_TICKS 1000u  /* the longest a run's setup waits for the chain's work */
 #define OBS_STACK_WORDS 2048u   /* an epoch and a fix put about 3 KiB of arrays on the stack */
 
 static StaticTask_t link_tcb_, traffic_tcb_, report_tcb_;
@@ -62,6 +63,27 @@ static void stop(const char *what, const char *name)
         led_toggle();
         board_delay_ms(1000);
     }
+}
+
+#if SERVICE_OBS
+static volatile int chain_at_work_;     /* the chain's task is inside a set's work */
+#endif
+
+/* The chain's task can be in the middle of a set's work when a run ends, and the next
+   run's setup clears what that work reads: the setup waits for the work's end, a second
+   at most. The task runs only while this one is blocked, so a chain found at rest is at
+   rest until the setup, which leaves nothing owed. */
+static int chain_rests(void)
+{
+#if SERVICE_OBS
+    for (uint32_t ticks = 0; chain_at_work_; ticks++) {
+        if (ticks == CHAIN_REST_TICKS) {
+            stop("chain", "");
+        }
+        vTaskDelay(1);
+    }
+#endif
+    return 1;
 }
 
 void kernel_assert_failed(void)
@@ -170,7 +192,8 @@ static void link_fn(void *arg)
             console_puts("OPEN_FAILED ");
             console_hex((uint32_t)status);
             console_puts("\n");
-        } else if (service_setup(&session, board_irq_level, board_irq_capture, edge_ticks_) == 0) {
+        } else if (chain_rests()
+                   && service_setup(&session, board_irq_level, board_irq_capture, edge_ticks_) == 0) {
             (void)xTaskNotifyGiveIndexed(report_task_, WORK);
             while (!service_done() && status != LINK_SESSION_OVER) {
                 /* A line that is high over a pass that found nothing to do is stuck, or
@@ -180,6 +203,14 @@ static void link_fn(void *arg)
                     (void)ulTaskNotifyTakeIndexed(WORK, pdTRUE, 1);
                 }
                 status = service_pass();
+                if (status == LINK_BUSY) {
+                    /* The pass gave up with dumps pending, the line stays high and the
+                       next pass would follow at once: a run that asks more than the
+                       processor has would give the tasks below nothing, and print
+                       nothing. Their tick costs it the dumps of a millisecond, which
+                       are counted. */
+                    vTaskDelay(1);
+                }
 #if SERVICE_OBS
                 if (obsx_waiting()) {
                     (void)xTaskNotifyGiveIndexed(obs_task_, WORK);
@@ -193,6 +224,15 @@ static void link_fn(void *arg)
             /* the traffic task waits for the request the pass holds, and the next run's
                setup would forget it */
             link_service_stop();
+            if (status == LINK_SESSION_OVER) {
+                /* the run has no END: its line, after the second that is being printed */
+                while (service_reporting()) {
+                    vTaskDelay(1);
+                }
+                console_puts("SESSION_OVER ");
+                console_hex(session.number);
+                console_puts("\n");
+            }
         }
         (void)xTaskNotifyGiveIndexed(report_task_, WORK);   /* this task's own lines */
         vTaskDelay(pdMS_TO_TICKS(1000));
@@ -225,8 +265,10 @@ static void obs_fn(void *arg)
     (void)arg;
     for (;;) {
         (void)ulTaskNotifyTakeIndexed(WORK, pdTRUE, portMAX_DELAY);
+        chain_at_work_ = 1;
         while (obsx_work()) {
         }
+        chain_at_work_ = 0;
     }
 }
 #endif
