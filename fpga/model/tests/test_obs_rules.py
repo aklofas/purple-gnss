@@ -387,9 +387,10 @@ def test_no_cell_after_the_loop_ended():
     rig = rig_l1(ended=13_000)
     assert cell(at_dump(rig, 13_000)).phase is not None
     assert at_dump(rig, 13_001) is None
-    # a loop that has ended gives its last result again without events: nothing more
-    for _ in range(2):
-        rig.rx.dump(0, replace(rig.results[0][13_000], events=0))
+    # a loop that has ended gives its last result again without events: nothing more,
+    # and nothing of a result under a number past the next strobe either
+    for epoch in (13_001, 13_001, 13_501):
+        rig.rx.dump(0, replace(rig.results[0][13_000], events=0, epoch=epoch))
     assert at_dump(rig, 13_400) is None
     assert rig.events == [(EVT_CLOCK_SET, -1), (EVT_TRACK_END, 0)]
 

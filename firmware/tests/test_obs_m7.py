@@ -367,8 +367,9 @@ def test_a_run_that_cannot_read_its_input_ends_with_an_error(tmp_path):
         step["slot"][0] = slot
         (tmp_path / "session.in").write_bytes(data[:steps] + step.tobytes() + data[steps + STEP.itemsize :])
         assert qemu(tmp_path).returncode != 0, slot
-    # an interval the log's header has no room for
+    # an interval the log's header has no room for (one the receiver itself would take:
+    # it divides the week)
     start = np.frombuffer(data[: START.itemsize], dtype=START).copy()
-    start["interval_ms"] += 0x10000
+    start["interval_ms"] = 96_000
     (tmp_path / "session.in").write_bytes(start.tobytes() + data[START.itemsize :])
     assert qemu(tmp_path).returncode != 0
