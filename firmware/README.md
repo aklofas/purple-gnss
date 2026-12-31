@@ -621,6 +621,11 @@ on the event input (without them it programs no slot), and two settings beside t
   couple into the event wire: the core stamped 260 to 553 edges a second where the program
   makes ten, and the clock ratio measured from them was twice the true one. The rated
   ratio the program gives refuses such a measurement; the rows keep the edges away.
+  The setting is this bench's: the data sheet rates a pin at setting 0 for 12 MHz into
+  30 or 50 pF and for 16 MHz into 10 pF, with edges of up to 13.3 ns into 30 pF, and a
+  lane at 25 Mbit/s carries 12.5 MHz. The rows held at it on these wires, at the edge of
+  the table and with no margin of the document's; a board with the lanes laid out takes
+  setting 1, rated for 60 MHz and more.
 
 The rows, as a file for `matrix.sh`:
 

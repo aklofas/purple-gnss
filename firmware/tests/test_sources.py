@@ -119,7 +119,8 @@ def test_every_wait_of_the_mover_is_bounded():
     waits = [i for i in loops if "while" in lines[i]]
     assert len(waits) >= 8
     for i in waits:
-        assert "expired(" in "".join(lines[i : i + 3]), lines[i].strip()
+        bound = "".join(lines[i : i + 3])
+        assert "expired(" in bound or "ospi_ticks_left(deadline_, board_now())" in bound, lines[i].strip()
 
 
 def body(text: str, name: str) -> str:
