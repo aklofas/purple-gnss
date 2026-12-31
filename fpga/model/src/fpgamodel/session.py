@@ -84,6 +84,10 @@ HEADER = np.dtype(
     ]
 )
 TRACK = np.dtype([("name", "S24"), ("digest", "V32")])
+# the header's values, as its fields and as `Header`'s
+_VALUES = (
+    "grid_ms", "warm", "fs_num", "fs_den", "clock_ms", "clock_sample", "free_first", "free_step"
+)  # fmt: skip
 
 
 def set_dtype(tracks: int) -> np.dtype:
@@ -163,7 +167,11 @@ def strobes(header: Header, end: int) -> list[int]:
         raise ValueError(f"a grid of {header.grid_ms} ms is no whole number of samples")
     ms = (header.clock_ms // header.grid_ms + 1) * header.grid_ms
     first = header.clock_sample + (ms - header.clock_ms) * whole // header.grid_ms
-    assert clock.at(first) == (ms, 0)
+    if clock.at(first) != (ms, 0):
+        raise ValueError(
+            f"the clock reads no multiple of {header.grid_ms} ms on a sample: "
+            f"{header.fs_num}/{header.fs_den} Hz has no whole number of samples in a millisecond"
+        )
     return out + list(range(first, end, whole))
 
 
@@ -180,10 +188,11 @@ def write(path, header: Header, sets: list[LatchSet]) -> None:
         raise ValueError("a track's digest is no SHA-256 digest")
     h = np.zeros((), dtype=HEADER)
     h["magic"], h["version"], h["set"] = MAGIC, VERSION, name
-    for field in ("grid_ms", "warm", "fs_num", "fs_den", "clock_ms"):
-        h[field] = getattr(header, field)
-    for field in ("clock_sample", "free_first", "free_step"):
-        h[field] = getattr(header, field)
+    for field in _VALUES:
+        value = int(getattr(header, field))
+        if not 0 <= value <= np.iinfo(HEADER[field]).max:
+            raise ValueError(f"{field} {value} does not fit the header")
+        h[field] = value
     h["tracks"], h["sets"] = len(header.tracks), len(sets)
     tracks = np.zeros(len(header.tracks), dtype=TRACK)
     tracks["name"] = [n.encode() for n, _ in header.tracks]
@@ -194,8 +203,11 @@ def write(path, header: Header, sets: list[LatchSet]) -> None:
             raise ValueError(f"set {s.seq} at sample {s.sample}: not as the core counts them")
         row["seq"], row["sample"] = s.seq, s.sample
         for slot, m in s.slots.items():
+            words = (m.carr_phase, m.code_frac, m.chip_q, m.epoch % 2**32)
+            if not 0 <= slot < len(header.tracks) or any(not 0 <= w < 2**32 for w in words):
+                raise ValueError(f"set {s.seq}: slot {slot} does not fit the session")
             row["present"][slot] = 1
-            row["words"][slot] = (m.carr_phase, m.code_frac, m.chip_q, m.epoch % 2**32)
+            row["words"][slot] = words
     data = h.tobytes() + tracks.tobytes() + rows.tobytes()
     Path(path).write_bytes(data + zlib.crc32(data).to_bytes(4, "little"))
 
@@ -212,9 +224,9 @@ def read(path) -> tuple[Header, list[LatchSet]]:
     if int(h["version"]) != VERSION:
         raise ValueError(f"{path}: version {int(h['version'])}, this reader takes {VERSION}")
     n_tracks, n_sets = int(h["tracks"]), int(h["sets"])
-    dtype = set_dtype(n_tracks)
     at = HEADER.itemsize + n_tracks * TRACK.itemsize
-    whole = at + n_sets * dtype.itemsize + 4
+    # a set's size by its fields: no layout is made of a count that may be damaged
+    whole = at + n_sets * (16 + 17 * n_tracks) + 4
     if len(data) != whole:
         raise ValueError(
             f"{path}: length {len(data)} bytes where the header's {n_tracks} tracks and "
@@ -222,19 +234,34 @@ def read(path) -> tuple[Header, list[LatchSet]]:
         )
     if zlib.crc32(data[:-4]).to_bytes(4, "little") != data[-4:]:
         raise ValueError(f"{path}: the CRC does not fit the content: damaged")
+    dtype = set_dtype(n_tracks)
     tracks = np.frombuffer(data, dtype=TRACK, count=n_tracks, offset=HEADER.itemsize)
-    header = Header(
-        set_name=h["set"].decode(),
-        grid_ms=int(h["grid_ms"]),
-        warm=bool(h["warm"]),
-        fs_num=int(h["fs_num"]),
-        fs_den=int(h["fs_den"]),
-        clock_ms=int(h["clock_ms"]),
-        clock_sample=int(h["clock_sample"]),
-        free_first=int(h["free_first"]),
-        free_step=int(h["free_step"]),
-        tracks=tuple((t["name"].decode(), bytes(t["digest"]).hex()) for t in tracks),
-    )
+    for field in ("grid_ms", "fs_num", "fs_den", "free_step"):
+        if int(h[field]) == 0:
+            raise ValueError(f"{path}: a {field} of 0")
+    try:
+        names = [t["name"].decode() for t in tracks]
+        header = Header(
+            set_name=h["set"].decode(),
+            grid_ms=int(h["grid_ms"]),
+            warm=bool(h["warm"]),
+            fs_num=int(h["fs_num"]),
+            fs_den=int(h["fs_den"]),
+            clock_ms=int(h["clock_ms"]),
+            clock_sample=int(h["clock_sample"]),
+            free_first=int(h["free_first"]),
+            free_step=int(h["free_step"]),
+            tracks=tuple((n, bytes(t["digest"]).hex()) for n, t in zip(names, tracks, strict=True)),
+        )
+    except UnicodeDecodeError as e:
+        raise ValueError(f"{path}: a name is not UTF-8") from e
+    for name in names:
+        try:
+            known = parse(name)[0] in SIGNALS
+        except ValueError:
+            known = False
+        if not known:
+            raise ValueError(f"{path}: {name!r} names no track (<set>-<signal>-<PRN>)")
     sets = []
     for row in np.frombuffer(data, dtype=dtype, count=n_sets, offset=at):
         words = row["words"].tolist()
@@ -271,10 +298,24 @@ def run(
     warm: tuple[DataSet, ...] = (),
 ) -> list[tuple[int, object]]:
     """A session as a receiver's processor goes through it. Before each latch set every
-    slot the set holds is given its records up to the dump under way at the strobe. The
-    records of the log, in order, as (kind, content): `REC_BLOCK` with (slot, the block)
-    as the decode gives each, `REC_EVENT` with (code, slot or -1), `REC_EPOCH` with the
-    epoch, and after each epoch `REC_FIX` with its fix."""
+    slot the set holds, slots ascending, is given its records up to the dump under way at
+    the strobe; where that dump was lost, up to the next record, whose result serves it.
+    The records of the log, in order, as (kind, content): `REC_BLOCK` with (slot, the
+    block) as the decode gives each, `REC_EVENT` with (code, slot or -1), `REC_EPOCH`
+    with the epoch, and after each epoch `REC_FIX` with its fix.
+
+    A slot is given records only at the sets that hold it. What its stream holds after
+    its last set is no part of the log: a block decoded there is not logged, and a
+    track's end is told only when a set holds the slot at or after its last dump.
+
+    ValueError for data sets to start with where the header says there are none, or none
+    where it says there are; and for a set that holds a slot whose stream has no record
+    at or after the dump under way and no end."""
+    if bool(warm) != header.warm:
+        raise ValueError(
+            f"{header.set_name}: {len(warm)} data sets to start with, and the header says "
+            f"the store starts {'loaded' if header.warm else 'empty'}"
+        )
     return _run(header, sets, streams, warm)[1]
 
 
@@ -303,7 +344,7 @@ def _run(header, sets, streams, warm) -> tuple[Receiver, list[tuple[int, object]
     out: list[tuple[int, object]] = []
     for latch_set in sets:
         sample = samples.take(latch_set.sample)
-        sampled = {}
+        sampled, late = {}, False
         for slot in sorted(latch_set.slots):
             t, m = tracks[slot], latch_set.slots[slot]
             n = t.count.take(m.epoch) - t.skip  # the dump whose period is under way
@@ -315,9 +356,14 @@ def _run(header, sets, streams, warm) -> tuple[Receiver, list[tuple[int, object]
             if ended is not None and n > ended:
                 sampled[slot] = Sampled(n, code, 0.0, 0.0)  # its turns are counted no further
                 continue
-            adr, residual = t.turns.at(n, code / t.units, m.carr_phase, sample)
+            try:
+                adr, residual = t.turns.at(n, code / t.units, m.carr_phase, sample)
+            except ZeroDivisionError:
+                continue  # no count of turns over this strobe: no observation at it
+            except KeyError:
+                late, adr, residual = True, 0.0, 0.0  # its words are no longer kept
             sampled[slot] = Sampled(n, code, adr, residual)
-        epoch, events = rx.strobe(latch_set.seq, latch_set.sample, sampled)
+        epoch, events = rx.strobe(latch_set.seq, latch_set.sample, sampled, late)
         out += [(REC_EVENT, event) for event in events]
         if epoch is not None:
             out.append((REC_EPOCH, epoch))
@@ -326,11 +372,12 @@ def _run(header, sets, streams, warm) -> tuple[Receiver, list[tuple[int, object]
 
 
 def _feed(t: _Track, through: int, rx: Receiver, store: Store, out: list) -> None:
-    """Give a slot its records up to the result of the dump `through`."""
+    """Give a slot its records up to the result of the dump `through`, or, where that dump
+    was lost, up to the next result, which serves it."""
     while t.at < len(t.records):
         record = t.records[t.at]
         n = int(record["epoch"]) - 1
-        if n > through:
+        if n > through and t.last >= through:
             break
         t.at += 1
         result = stream.result_of(record)

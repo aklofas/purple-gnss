@@ -4,7 +4,7 @@
 
    The order is the one the model goes through a session in: before each latch set every
    slot the set holds, slots ascending, is given its dumps up to the one under way at the
-   strobe. */
+   strobe, and where that one was lost, the next. */
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -34,6 +34,7 @@ struct track {
     struct nav nav;
     struct obs_counter count; /* the channel's count of dumps, as the latch sets give it */
     struct loop_result next;  /* the result after those given, when has_next */
+    int64_t last;             /* the dump of the last result given, -1 before the first */
     size_t at;
     bool has_next;
 };
@@ -64,7 +65,8 @@ static void wrote(struct session *s, size_t n)
 #define LOG(s, function, ...) \
     wrote(s, (s)->full ? 0 : function((s)->out + (s)->used, (s)->room - (s)->used, __VA_ARGS__))
 
-/* Give a slot its dumps up to the result of the dump `through`. */
+/* Give a slot its dumps up to the result of the dump `through`, or, where that dump was
+   lost, up to the next result, which serves it. */
 static void feed(struct session *s, const struct session_track *in, unsigned slot, int64_t through)
 {
     struct track *t = &s->track[slot];
@@ -83,9 +85,11 @@ static void feed(struct session *s, const struct session_track *in, unsigned slo
             t->has_next = true;
         }
         n = (int64_t)t->next.epoch - 1;
-        if (n > through)
+        if (n > through && t->last >= through)
             return;
         t->has_next = false;
+        if (n >= 0)
+            t->last = n;
         if (n < 0 || in->slot.signal != LOOP_L1CA) {
             /* nothing to decode: a pilot's, or a first dump that is no whole one, of
                which the rules take only the end of a loop that ended on it */
@@ -127,6 +131,7 @@ static int start(struct session *s, const struct olog_header *head,
                 || obs_slot(&s->rx, (int)slot, &in->slot) != 0)
                 return -1;
             nav_init(&s->track[slot].nav, in->slot.prn);
+            s->track[slot].last = -1;
         }
     }
     return 0;

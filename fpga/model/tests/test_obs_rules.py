@@ -1186,6 +1186,18 @@ def test_a_strobe_whose_dump_has_not_been_served_is_refused():
     rig = rig_l1()
     with pytest.raises(ValueError, match="not been served"):
         rig.rx.strobe(rig.seq + 1, 13_000 * P, {0: Sampled(13_000, 0, 0.0)})
+    # and nothing of the set was taken: with the result there the same set gives its
+    # epoch, and the two sets skipped before it are counted once
+    early = (rig.seq + 3, 12_600 * P, {0: Sampled(12_600, 0, 100.0)})
+    with pytest.raises(ValueError, match="not been served"):
+        rig.rx.strobe(*early)
+    rig.feed(0, 12_600)
+    epoch, events = rig.rx.strobe(*early)
+    assert epoch.seq == rig.seq + 3 and events == [(EVT_SET_SKIPPED, -1)]
+    assert rig.rx.skipped == 2
+    # a set out of order is answered as one, whatever its dumps
+    again = (rig.seq + 3, 12_600 * P, {0: Sampled(13_000, 0, 100.0)})
+    assert rig.rx.strobe(*again) == (None, [(EVT_SEQ_REPEAT, -1)])
     # the dump before a slot's first is one whose state is not kept: such a set is late
     rx = Receiver(24_000_000, 1, 1, {0: ("L1CA", 4)}, {})
     assert rx.strobe(1, 0, {0: Sampled(-1, 0, 0.0)}) == (None, [(EVT_SET_LATE, -1)])

@@ -2415,12 +2415,17 @@ def made_session():
     that some sets do not hold, a set that latched a slot one dump before a block of its
     decodes, and three tracks whose loops end without a dump of their own while their
     channels count on: one on more lost dumps than a loop rides through, one on a sum
-    past the limit, one on its first dump. The changed tracks' records are the model's
-    loop's on what they are told. (Header, sets, streams, the model's log.)"""
+    past the limit, one on its first dump. And three sets: one whose strobe fell in a
+    lost dump of a slot, one that comes twice, and one that names a dump of a slot so far
+    back that the slot's carrier words are no longer kept while its state still is. The
+    changed tracks' records are the model's loop's on what they are told. (Header, sets,
+    streams, the model's log.)"""
     header, sets = session.read(record_sessions.session_file("parked-1s"))
     streams = dict(_streams(header.set_name))
     lost, late, absent, early, plain = 0, 1, 2, 3, len(header.tracks) - 1
     gone, big, never = 4, 13, 17
+    under, back = 5, 6  # the slots of the set in a lost dump and of the set that reaches back
+    UNDER, TWICE, BACK = 20, 22, 18  # those sets and the one that comes twice
 
     def again(slot: int, told: np.ndarray, **start) -> None:
         name = header.tracks[slot][0]
@@ -2451,6 +2456,22 @@ def made_session():
     told = streams[header.tracks[never][0]][1][:1].copy()
     told["sums"][-1, 2] = SUM_LIMIT + 1
     again(never, told)
+    # three dumps lost, the middle one under way at the set UNDER: a record's epoch is
+    # the count its channel latches
+    records = streams[header.tracks[under][0]][1]
+    i = int(np.flatnonzero(records["epoch"] == sets[UNDER].slots[under].epoch)[0])
+    told = np.concatenate([records[: i - 1], records[i + 2 :]])
+    told["lost"][i - 1] = 3
+    again(under, told)
+    # ten dumps lost that end sixteen results before the dump under way at the set
+    # before BACK: the state that serves them is the oldest one kept then, and the
+    # words of their periods, more than nineteen back, are gone
+    records = streams[header.tracks[back][0]][1]
+    i = int(np.flatnonzero(records["epoch"] == sets[BACK - 1].slots[back].epoch)[0])
+    told = np.concatenate([records[: i - 25], records[i - 15 :]])
+    told["lost"][i - 25] = 10
+    again(back, told)
+    reached = sets[BACK - 1].slots[back].epoch - 20
     for slot, reason in ((gone, ENDED_GAP), (big, ENDED_SUM), (never, ENDED_SUM)):
         ends = streams[header.tracks[slot][0]][1]
         assert ends["ended"][-1] == reason and not ends["ended"][:-1].any()
@@ -2473,14 +2494,29 @@ def made_session():
             del slots[absent]
         if i == k:
             slots[early] = replace(slots[early], epoch=decodes)  # the dump before is under way
+        if i == BACK:
+            slots[back] = replace(slots[back], epoch=reached)
         made.append(session.LatchSet(s.seq, s.sample, slots))
+        if i == TWICE:
+            made.append(made[-1])
+    assert k not in (UNDER, TWICE, BACK) and absent not in (under, back)
     run = session.run(header, made, streams)
     log = session.log(header, run)
     kinds = Counter(kind for _, kind, _ in obslog.split(log)[0])
-    assert kinds[obslog.REC_EPOCH] > 10 and kinds[obslog.REC_BLOCK] > 20, kinds
+    assert kinds[obslog.REC_EPOCH] >= 10 and kinds[obslog.REC_BLOCK] > 20, kinds
     events = [content for kind, content in run if kind == obslog.REC_EVENT]
     ended = [slot for code, slot in events if code == rules.EVT_TRACK_END]
     assert ended == [never, big, gone], ended
+    epochs = {content.seq: content for kind, content in run if kind == obslog.REC_EPOCH}
+    # the set in the lost dump has its epoch, with the slot's cell from the next result;
+    # the one that comes twice has one epoch; the one that reaches back has none
+    name = session.parse(header.tracks[under][0])
+    lossy = [(c.signal, c.prn) for c in epochs[sets[UNDER].seq].cells if c.lost]
+    assert lossy == [name], lossy
+    assert not any(c.lost for seq, e in epochs.items() for c in e.cells if seq != sets[UNDER].seq)
+    assert events.count((rules.EVT_SEQ_REPEAT, -1)) == 1 and sets[TWICE].seq in epochs
+    assert events.count((rules.EVT_SET_LATE, -1)) == 1 and sets[BACK].seq not in epochs
+    assert sets[BACK - 1].seq in epochs and sets[BACK + 1].seq in epochs
     return header, made, streams, log
 
 

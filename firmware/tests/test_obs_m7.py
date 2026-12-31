@@ -84,8 +84,8 @@ def qemu(directory, timeout=1800) -> subprocess.CompletedProcess:
 def steps_of(header: session.Header, sets, streams, warm=()) -> tuple[bytes, dict[str, int]]:
     """A session as the program's input, its steps in the order the model's `session.run`
     takes them: before each latch set every slot it holds, slots ascending, is given its
-    dumps up to the one under way at the strobe. With it how many times each counted thing
-    is done."""
+    dumps up to the one under way at the strobe and, where that one was lost, the next.
+    With it how many times each counted thing is done."""
     by_slot, partners = session.slots(header)
     start = np.zeros((), dtype=START)
     start["identity"], start["fs_num"], start["fs_den"] = (
@@ -131,7 +131,9 @@ def steps_of(header: session.Header, sets, streams, warm=()) -> tuple[bytes, dic
             n = counts[slot].take(m.epoch) - int(tracks[slot]["skip_first"])
             if n < 0:
                 continue
-            end = int(np.searchsorted(dumps[slot], n, side="right"))
+            end = max(at[slot], int(np.searchsorted(dumps[slot], n, side="right")))
+            if end < len(dumps[slot]) and (end == 0 or dumps[slot][end - 1] < n):
+                end += 1  # the dump under way was lost: the next result serves it
             parts.append(told[slot][at[slot] : end].tobytes())
             whole = int(np.count_nonzero(dumps[slot][at[slot] : end] >= 0))
             done["dump"] += whole
