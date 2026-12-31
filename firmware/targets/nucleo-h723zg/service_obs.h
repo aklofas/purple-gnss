@@ -44,9 +44,13 @@ struct obsx_report {
     uint32_t records;       /* records queued for the console */
     uint32_t dropped;       /* records the console had no room for */
     uint32_t restarts;      /* excerpts that ended and started over */
-    uint32_t lost, late;    /* lost dumps and late commits told to the core */
-    /* a dump's decode and its slot rules, by the link's owner; a set through its epoch
-       without the records, and a fix, by obsx_work, with whatever interrupted them */
+    uint32_t lost;          /* lost dumps told to the core */
+    uint32_t late;          /* results given to it with a late commit's flag: two commits
+                               of a slot that are late before one of its dumps count once */
+    /* a dump's decode and its slot rules, by the link's owner; by obsx_work a set through
+       its epoch, with the event records queued before it and without the epoch's own,
+       timed only for a set that gives an epoch, and a fix; each with whatever
+       interrupted it */
     struct obsx_times decode, rules, epoch, fix;
 };
 

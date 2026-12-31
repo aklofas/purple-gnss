@@ -309,13 +309,27 @@ Built with `OBS=1` (which needs `LOOPS=1` and `SET_READ=1`;
 `targets/nucleo-h723zg/service_obs.c`), the service program runs the chain beside the
 loops. As for the loops, the chain cannot run on the board's channels, whose samples are
 the pins' constant levels: it runs on an excerpt of a session of record kept in flash,
-ten tracks of the parked recordings over 30.3 s (five GPS L1 C/A slots, the GPS L5
+ten tracks of the parked recordings over 30.2 s (five GPS L1 C/A slots, the GPS L5
 pilots of four of those satellites and a Galileo E5a pilot) with the 303 latch sets the
 model took of them. `tools/gen_session.py` writes the excerpt, 794,544 bytes, and beside it the
 model's log of the same tracks at the rate asked for, `OBS_HZ` observations a second
-(`build/session_<hz>.olog`). The image with the chain takes 964,396 bytes of the
+(`build/session_<hz>.olog`). The image with the chain takes 966,396 bytes of the
 megabyte of flash, with the loops' excerpts cut to 1,000 dumps for it, and the chain's
-state, 159,960 bytes, lies in the AXI SRAM (the link's buffers stay in the DTCM).
+state, 164,320 bytes, lies in the AXI SRAM (the link's buffers stay in the DTCM).
+
+A board row of the chain shows the chain's own arithmetic on the processor and in time,
+beside the link's traffic: the decode, the store, the slot rules, the pseudorange and the
+phase, the fix with the processor's C library, and the log, all from recorded inputs.
+Three things it does not show. The loops' results do not reach the chain there: each
+result the chain is given is rebuilt from the excerpt (the carrier word, the events and
+a lock value of 1 or 0), while the loops run beside it on excerpts of their own and are
+held by their step words; slot 1's loop runs a GPS L5 track and its entry in the chain is
+a GPS L1 C/A one. An observation's Doppler and C/N0 are the excerpt's, the model's
+doubles kept in flash, so the comparison of those two on the board is of a value with
+itself, and the ones the processor's loops compute are compared nowhere. And the excerpt
+is of the parked recordings, in which nothing fades: compiled for the processor, the hold,
+the coast, the loss of a track and the flags that follow them have run in the emulator
+only ([The observation chain](#the-observation-chain)).
 
 What runs where:
 
@@ -357,9 +371,12 @@ At the excerpt's end the chain is set up anew and the excerpt starts over, as th
 does with a new header. Each second the program prints three lines, each beginning with
 the second's number: an `O` line (then, since the setup: the dumps given to the chain,
 the sets, the epochs, the fixes, the records queued and dropped, the excerpt's restarts,
-the lost dumps and late commits told), an `OT` line
-(for the decode's step, the observations' part of a dump, a set's epoch work and a fix:
-the timer counts spent, the calls and the longest call) and an `OS` line, which is of
+the lost dumps told, and the results given with a late commit's flag: two commits of a
+slot that are late before one of its dumps count once), an `OT` line
+(for the decode's step, the observations' part of a dump, a set's work through its epoch
+and a fix: the timer counts spent, the calls and the longest call; a set that gives no
+epoch is not timed, and one that gives one is timed with the event records queued before
+it) and an `OS` line, which is of
 the core's own latch sets, the ones the program reads at the strobes: how many came in
 the second and how late, as the sum, the least and the most. A set's lateness is counted
 in dumps: how many dumps past the one that was under way at the strobe a slot had been
@@ -840,6 +857,24 @@ both caches on, the timer at 260 MHz), SCK at 25 MHz with read data sampled half
 late, the data pins at their slowest, ten slots and the stand-in for a loop's arithmetic,
 and ran for 60 s, row G for 600.
 
+The three sections are three sittings, each on the program of its time: this one on the
+link service alone, [With the tracking loops](#with-the-tracking-loops) on the service with
+the loops' core, [With the observation chain](#with-the-observation-chain) on the service
+with the loops and the chain, which are the latest rows. For ten slots at a dump a
+millisecond with the loops and the chain, read row OG there; for the shortest period, row
+F5 of the loops' tables holds and row OGs, the same period with the chain, does not.
+
+The rows of the first two sittings were run again on the program of the latest rows,
+and each has the verdict it has in its table. In the rows that hold the link's share is
+within 0.6 % of the processor of its figure there. The loops take 2.68 to 2.76 us an
+update at the default period where their table has 2.53, and 2.74 to 2.82 % of the
+processor for 2.59 %. The boot clock's bare loop reads a link's share of 80 % and 79 %
+for the 77 % and 74 % below: a pass that sends a later frame of a long request has
+since counted as the link's work. The blocking mover, run with the stand-in at 13,000 and
+11,000 samples as well, holds at both, at 79 % and 90 % of the processor, where the DMA
+mover holds at the first and not at the second (11,000 samples is the shortest period
+the build takes for the pilots' 10,230 chips).
+
 | Row | Shell  | Mover    | Lanes | Period, samples | Beside the dumps            | Verdict       | Dumps     | Latency, us: median, 99 %, longest | Link's share |
 | --- | ------ | -------- | ----- | --------------- | --------------------------- | ------------- | --------- | ---------------------------------- | ------------ |
 | Z   | kernel | blocking | 4     | 150,000         |                             | holds         | 153,365   | 27, 78, 1,023                      | 9.4 %        |
@@ -855,7 +890,7 @@ and ran for 60 s, row G for 600.
 | F1  | kernel | DMA      | 4     | 30,000          | sets                        | holds         | 766,653   | 31, 156, 377                       | 30.5 %       |
 | F2  | kernel | DMA      | 4     | 25,000          | sets                        | holds         | 919,828   | 31, 156, 309                       | 35.5 %       |
 | F3  | kernel | DMA      | 4     | 20,000          | sets                        | holds         | 1,149,619 | 59, 156, 201                       | 42.3 %       |
-| F4  | kernel | DMA      | 4     | 16,000          | sets                        | holds         | 1,437,221 | 63, 156, 227                       | 49.9 %       |
+| F4  | kernel | DMA      | 4     | 16,000          | sets                        | holds         | 1,437,221 | 62, 156, 227                       | 49.9 %       |
 | F5  | kernel | DMA      | 4     | 13,000          | sets                        | holds         | 1,768,314 | 78, 180, 252                       | 57.0 %       |
 | F6  | kernel | DMA      | 4     | 11,000          | sets                        | does not hold | 2,090,083 | 86, 180, 335                       | 61.4 %       |
 | G   | kernel | DMA      | 4     | 37,500          | sets, ten minutes           | holds         | 6,131,365 | 31, 121, 403                       | 25.2 %       |
@@ -883,16 +918,16 @@ is followed by the next at once, and one later than that takes the number of the
 it ends in, so that the numbers between are missing from the console and the run gets no
 verdict.
 
-After these rows the pass, the guard on the clock ratio and the rule's margin changed (see
-the clock ratio below). Four rows on the code as it stands, under the kernel on four
-lanes, row D with each mover:
+The rows above ran before three changes to the pass, the guard on the clock ratio and the
+rule's margin (see the clock ratio below). Four rows with those changes, under the kernel
+on four lanes, row D with each mover:
 
 | Row | Mover    | Period, samples | Beside the dumps     | Verdict | Dumps     | Latency, us: median, 99 %, longest | Link's share |
 | --- | -------- | --------------- | -------------------- | ------- | --------- | ---------------------------------- | ------------ |
 | D   | DMA      | 37,500          | measurement sets     | holds   | 613,358   | 31, 121, 403                       | 25.3 %       |
 | D   | blocking | 37,500          | measurement sets     | holds   | 613,270   | 27, 90, 436                        | 32.4 %       |
 | E   | DMA      | 37,500          | sets and bulk writes | holds   | 613,320   | 31, 223, 367                       | 27.5 %       |
-| F5  | DMA      | 13,000          | sets                 | holds   | 1,769,166 | 63, 180, 253                       | 57.6 %       |
+| F5  | DMA      | 13,000          | sets                 | holds   | 1,769,166 | 62, 180, 253                       | 57.6 %       |
 
 - **Ten slots at a dump a millisecond hold** (rows A to E and G), on one lane and on four,
   in a bare loop and under the kernel, with either mover, with a measurement set read at
@@ -929,7 +964,7 @@ lanes, row D with each mover:
   out was not produced, and no frame in any row reached the slave with a clock edge too
   many; whether the FIFO ever stalled in those rows is not shown.
 - **The boot clock cannot serve ten slots.** At 64 MHz, in a bare loop at a period of
-  150,000 samples (2,563 dumps a second over the ten slots), the link's share was 77 % on
+  150,000 samples (2,556 dumps a second over the ten slots), the link's share was 77 % on
   one lane and 74 % on four, about 0.3 ms of the processor for each dump, and commits were
   marked in the first seconds. At the default period the slots' programming does not
   finish: every deadline is past, a request never has room, and the run ends with
@@ -1018,7 +1053,8 @@ updates compared are those whose step words were checked against the excerpt's.
   and each gave the words of the stream of record. An excerpt is 6,900 dumps, so at the
   default period a slot's loop was set up anew eight times a minute, 880 times over the
   ten slots in row G, and gave the stream's words from its first dump each time.
-- **Every row that holds with the stand-in holds with the loops.** Ten loops at a dump a
+- **Every row run with both holds with the loops where it holds with the stand-in** (D
+  with each mover, E, F1 to F5 and G). Ten loops at a dump a
   millisecond each leave row D with 27.5 % of the processor in the link's task where the
   stand-in leaves 25.3 % (34.7 % against 32.3 % with the blocking mover), and the service
   holds down to the same period of 13,000 samples, at 61.9 % against 57.6 %. At 11,000
@@ -1047,122 +1083,132 @@ updates compared are those whose step words were checked against the excerpt's.
 
 The rows O as they ran on the two boards, with the image and the settings of the rows
 above: the chain beside the ten loops at 1, 5 and 10 observations a second, with each
-mover (`b` the blocking one), on a console at 115,200 baud and at 230,400 (`-230`, the
-row built with `BAUD=230400`), for 120 s each; row OG for ten minutes; row OGs for ten
-minutes at 13,000 samples a period, the shortest that holds with the loops alone.
+mover (`b` the blocking one), on a console at 115,200 baud and at 230,400 (the rows built
+with `BAUD=230400`; give such a row a name of its own, as `O5-230`, since a row's files
+are named by it), for 120 s each; row OG for ten minutes; row OGs for ten minutes at
+13,000 samples a period, the shortest that holds with the loops alone.
 
 | Row  | Mover    | Observations a second | Console, baud | Period, samples | Seconds | Verdict       | Dumps      | Records sent | Records dropped | Records against the model's log | Latency, us: median, 99 %, longest | Link's share | Loops' share | Chain's share |
 | ---- | -------- | --------------------- | ------------- | --------------- | ------- | ------------- | ---------- | ------------ | --------------- | ------------------------------- | ---------------------------------- | ------------ | ------------ | ------------- |
-| O1   | DMA      | 1                     | 115,200       | 37,500          | 120     | holds         | 1,226,435  | 253          | 0               | equal                           | 39, 156, 756                       | 31.3 %       | 2.81 %       | 1.27 %        |
-| O5   | DMA      | 5                     | 115,200       | 37,500          | 120     | holds         | 1,226,443  | 795          | 58              | equal                           | 39, 156, 756                       | 31.3 %       | 2.81 %       | 1.30 %        |
-| O10  | DMA      | 10                    | 115,200       | 37,500          | 120     | holds         | 1,226,011  | 866          | 731             | equal                           | 39, 156, 741                       | 31.2 %       | 2.81 %       | 1.34 %        |
-| O1b  | blocking | 1                     | 115,200       | 37,500          | 120     | holds         | 1,226,270  | 253          | 0               | equal                           | 31, 129, 553                       | 38.1 %       | 2.73 %       | 1.15 %        |
-| O5b  | blocking | 5                     | 115,200       | 37,500          | 120     | holds         | 1,226,603  | 797          | 56              | equal                           | 31, 129, 562                       | 38.1 %       | 2.73 %       | 1.19 %        |
-| O10b | blocking | 10                    | 115,200       | 37,500          | 120     | holds         | 1,226,696  | 861          | 736             | equal                           | 31, 129, 562                       | 38.1 %       | 2.73 %       | 1.23 %        |
-| O5   | DMA      | 5                     | 230,400       | 37,500          | 120     | holds         | 1,226,704  | 853          | 0               | equal                           | 39, 156, 741                       | 31.3 %       | 2.81 %       | 1.30 %        |
-| O10  | DMA      | 10                    | 230,400       | 37,500          | 120     | holds         | 1,226,505  | 1,597        | 0               | equal                           | 39, 156, 755                       | 31.2 %       | 2.81 %       | 1.34 %        |
-| O5b  | blocking | 5                     | 230,400       | 37,500          | 120     | holds         | 1,226,810  | 853          | 0               | equal                           | 31, 129, 552                       | 38.1 %       | 2.73 %       | 1.19 %        |
-| O10b | blocking | 10                    | 230,400       | 37,500          | 120     | holds         | 1,226,483  | 1,597        | 0               | equal                           | 31, 129, 552                       | 38.1 %       | 2.73 %       | 1.23 %        |
-| OG   | DMA      | 10                    | 230,400       | 37,500          | 600     | holds         | 6,131,562  | 7,981        | 0               | equal                           | 39, 156, 755                       | 31.2 %       | 2.83 %       | 1.34 %        |
-| OGs  | DMA      | 10                    | 230,400       | 13,000          | 600     | does not hold | 17,691,152 | 16,959       | 5,785           | equal                           | 98, 246, 1,437                     | 67.0 %       | 8.11 %       | 4.00 %        |
+| O1   | DMA      | 1                     | 115,200       | 37,500          | 120     | holds         | 1,225,726  | 253          | 0               | equal                           | 39, 183, 588                       | 31.3 %       | 2.76 %       | 1.07 %        |
+| O5   | DMA      | 5                     | 115,200       | 37,500          | 120     | holds         | 1,225,813  | 793          | 60              | equal                           | 39, 183, 646                       | 31.4 %       | 2.76 %       | 1.10 %        |
+| O10  | DMA      | 10                    | 115,200       | 37,500          | 120     | holds         | 1,225,538  | 853          | 744             | equal                           | 39, 199, 601                       | 31.4 %       | 2.77 %       | 1.14 %        |
+| O1b  | blocking | 1                     | 115,200       | 37,500          | 120     | holds         | 1,225,657  | 253          | 0               | equal                           | 31, 121, 713                       | 39.7 %       | 2.79 %       | 1.08 %        |
+| O5b  | blocking | 5                     | 115,200       | 37,500          | 120     | holds         | 1,225,822  | 787          | 66              | equal                           | 31, 121, 643                       | 39.7 %       | 2.79 %       | 1.12 %        |
+| O10b | blocking | 10                    | 115,200       | 37,500          | 120     | holds         | 1,225,977  | 862          | 735             | equal                           | 31, 121, 703                       | 39.7 %       | 2.80 %       | 1.16 %        |
+| O5   | DMA      | 5                     | 230,400       | 37,500          | 120     | holds         | 1,225,908  | 853          | 0               | equal                           | 39, 195, 644                       | 31.3 %       | 2.76 %       | 1.10 %        |
+| O10  | DMA      | 10                    | 230,400       | 37,500          | 120     | holds         | 1,226,024  | 1,597        | 0               | equal                           | 39, 183, 602                       | 31.4 %       | 2.76 %       | 1.15 %        |
+| O5b  | blocking | 5                     | 230,400       | 37,500          | 120     | holds         | 1,225,877  | 853          | 0               | equal                           | 31, 133, 714                       | 39.7 %       | 2.79 %       | 1.12 %        |
+| O10b | blocking | 10                    | 230,400       | 37,500          | 120     | holds         | 1,225,699  | 1,597        | 0               | equal                           | 31, 121, 577                       | 39.7 %       | 2.79 %       | 1.16 %        |
+| OG   | DMA      | 10                    | 230,400       | 37,500          | 600     | holds         | 6,129,353  | 7,981        | 0               | equal                           | 39, 195, 792                       | 31.4 %       | 2.77 %       | 1.17 %        |
+| OGs  | DMA      | 10                    | 230,400       | 13,000          | 600     | does not hold | 17,679,704 | 16,975       | 5,769           | equal                           | 105, 262, 1,496                    | 66.0 %       | 7.96 %       | 3.83 %        |
 
-The records sent are those the console's queue took, and each of them reached the
-capture whole; the records dropped are those the queue had no room for. The chain's
-share is the part of the run spent in its four parts, timed as an update of a loop is:
+The records sent are those the console's queue took, and each of them reached the capture
+whole; the records dropped are those the queue had no room for. The chain's share is the
+part of the run spent in its four parts, timed as an update of a loop is:
 
 | Row  | Console, baud | The decode's step, us: mean, longest | The rules on a dump, us: mean, longest | A set's epoch, us: mean, longest | A fix, us: mean, longest | Epochs |
 | ---- | ------------- | ------------------------------------ | -------------------------------------- | -------------------------------- | ------------------------ | ------ |
-| O1   | 115,200       | 0.68, 125.1                          | 0.89, 2.0                              | 77.60, 183.7                     | 44.73, 769.6             | 72     |
-| O5   | 115,200       | 0.68, 125.1                          | 0.89, 2.0                              | 70.13, 288.5                     | 67.35, 926.2             | 372    |
-| O10  | 115,200       | 0.68, 125.4                          | 0.89, 2.0                              | 73.50, 232.7                     | 64.47, 901.6             | 744    |
-| O1b  | 115,200       | 0.68, 125.3                          | 0.78, 2.0                              | 81.21, 295.1                     | 44.27, 1,034.2           | 72     |
-| O5b  | 115,200       | 0.68, 125.4                          | 0.78, 2.1                              | 71.10, 328.8                     | 66.69, 939.9             | 372    |
-| O10b | 115,200       | 0.68, 125.4                          | 0.78, 2.0                              | 70.56, 363.1                     | 64.81, 785.1             | 744    |
-| O5   | 230,400       | 0.68, 125.2                          | 0.89, 2.0                              | 71.34, 273.1                     | 67.50, 874.5             | 372    |
-| O10  | 230,400       | 0.68, 125.0                          | 0.89, 2.0                              | 72.87, 291.3                     | 64.27, 898.1             | 744    |
-| O5b  | 230,400       | 0.68, 125.1                          | 0.78, 2.1                              | 68.37, 201.3                     | 66.96, 933.5             | 372    |
-| O10b | 230,400       | 0.68, 125.2                          | 0.78, 2.1                              | 70.86, 353.1                     | 65.78, 961.3             | 744    |
-| OG   | 230,400       | 0.68, 125.5                          | 0.89, 2.1                              | 72.82, 305.0                     | 65.06, 964.1             | 3,720  |
-| OGs  | 230,400       | 0.68, 125.4                          | 0.76, 2.2                              | 288.81, 333.5                    | 184.70, 2,237.2          | 10,602 |
+| O1   | 115,200       | 0.68, 125.3                          | 0.70, 2.2                              | 80.75, 211.0                     | 47.12, 937.5             | 72     |
+| O5   | 115,200       | 0.68, 125.0                          | 0.70, 2.2                              | 75.44, 277.4                     | 70.17, 901.0             | 372    |
+| O10  | 115,200       | 0.68, 125.2                          | 0.70, 2.2                              | 75.82, 283.8                     | 68.09, 903.6             | 744    |
+| O1b  | 115,200       | 0.71, 125.0                          | 0.70, 2.0                              | 82.94, 360.4                     | 43.73, 810.9             | 72     |
+| O5b  | 115,200       | 0.71, 125.0                          | 0.70, 2.0                              | 73.71, 326.1                     | 74.02, 1,001.8           | 372    |
+| O10b | 115,200       | 0.71, 125.4                          | 0.70, 2.0                              | 73.38, 354.1                     | 69.35, 1,027.9           | 744    |
+| O5   | 230,400       | 0.68, 125.2                          | 0.70, 2.2                              | 75.61, 264.1                     | 70.50, 988.3             | 372    |
+| O10  | 230,400       | 0.68, 125.2                          | 0.70, 2.2                              | 75.96, 276.5                     | 69.53, 908.0             | 744    |
+| O5b  | 230,400       | 0.71, 125.0                          | 0.70, 2.0                              | 73.77, 332.5                     | 70.97, 1,023.9           | 372    |
+| O10b | 230,400       | 0.71, 125.1                          | 0.70, 2.0                              | 71.49, 348.8                     | 66.49, 961.3             | 744    |
+| OG   | 230,400       | 0.68, 125.5                          | 0.72, 2.1                              | 75.82, 296.3                     | 66.40, 956.0             | 3,720  |
+| OGs  | 230,400       | 0.68, 125.3                          | 0.71, 2.2                              | 283.62, 332.4                    | 178.52, 2,196.6          | 10,602 |
 
-The decode's step and the rules run where a dump is served, in the link's task; a
-set's epoch and its fix run in the task below it, so their times have in them the dumps
-served meanwhile.
+The decode's step and the rules run where a dump is served, in the link's task; a set's
+epoch and its fix run in the task below it, so their times have in them the dumps served
+meanwhile.
 
 | Row  | Console, baud | Records, bytes a second | Text, bytes a second | The line carries | Of it used | All tasks' share | Sets of the core's own | Dumps late: mean, least, most |
 | ---- | ------------- | ----------------------- | -------------------- | ---------------- | ---------- | ---------------- | ---------------------- | ----------------------------- |
-| O1   | 115,200       | 346                     | 9,600                | 11,520           | 86.3 %     | 31.7 %           | 1,226                  | 4.5, -1, 10                   |
-| O5   | 115,200       | 1,490                   | 9,600                | 11,520           | 96.3 %     | 34.7 %           | 1,226                  | 4.5, -1, 10                   |
-| O10  | 115,200       | 1,628                   | 9,600                | 11,520           | 97.5 %     | 53.0 %           | 1,226                  | 4.4, -1, 10                   |
-| O1b  | 115,200       | 346                     | 9,600                | 11,520           | 86.3 %     | 38.5 %           | 1,226                  | 4.5, -1, 10                   |
-| O5b  | 115,200       | 1,491                   | 9,600                | 11,520           | 96.3 %     | 41.3 %           | 1,226                  | 4.5, -1, 10                   |
-| O10b | 115,200       | 1,629                   | 9,600                | 11,520           | 97.5 %     | 57.9 %           | 1,226                  | 4.5, -1, 10                   |
-| O5   | 230,400       | 1,611                   | 9,600                | 23,040           | 48.7 %     | 31.7 %           | 1,226                  | 4.5, -1, 10                   |
-| O10  | 230,400       | 3,180                   | 9,600                | 23,040           | 55.5 %     | 31.7 %           | 1,226                  | 4.4, -1, 10                   |
-| O5b  | 230,400       | 1,611                   | 9,600                | 23,040           | 48.7 %     | 38.5 %           | 1,226                  | 4.5, -1, 10                   |
-| O10b | 230,400       | 3,180                   | 9,600                | 23,040           | 55.5 %     | 38.5 %           | 1,226                  | 4.5, -1, 10                   |
-| OG   | 230,400       | 3,179                   | 9,594                | 23,040           | 55.4 %     | 31.7 %           | 6,132                  | 4.5, -1, 10                   |
-| OGs  | 230,400       | 6,630                   | 9,594                | 23,040           | 70.4 %     | 73.4 %           | 17,693                 | 14.1, 1, 33                   |
+| O1   | 115,200       | 346                     | 9,622                | 11,520           | 86.5 %     | 31.9 %           | 1,225                  | 2.3, 0, 6                     |
+| O5   | 115,200       | 1,481                   | 9,622                | 11,520           | 96.4 %     | 35.3 %           | 1,225                  | 2.3, 0, 6                     |
+| O10  | 115,200       | 1,615                   | 9,622                | 11,520           | 97.5 %     | 53.4 %           | 1,225                  | 2.3, 0, 6                     |
+| O1b  | 115,200       | 346                     | 9,622                | 11,520           | 86.5 %     | 40.1 %           | 1,225                  | 2.2, -1, 6                    |
+| O5b  | 115,200       | 1,478                   | 9,622                | 11,520           | 96.4 %     | 42.9 %           | 1,225                  | 2.2, -1, 6                    |
+| O10b | 115,200       | 1,620                   | 9,622                | 11,520           | 97.6 %     | 59.0 %           | 1,226                  | 2.2, -1, 6                    |
+| O5   | 230,400       | 1,611                   | 9,622                | 23,040           | 48.8 %     | 31.9 %           | 1,226                  | 2.3, 0, 6                     |
+| O10  | 230,400       | 3,180                   | 9,622                | 23,040           | 55.6 %     | 32.0 %           | 1,226                  | 2.4, 0, 6                     |
+| O5b  | 230,400       | 1,611                   | 9,622                | 23,040           | 48.8 %     | 40.1 %           | 1,226                  | 2.4, -1, 6                    |
+| O10b | 230,400       | 3,180                   | 9,622                | 23,040           | 55.6 %     | 40.2 %           | 1,225                  | 2.3, -1, 6                    |
+| OG   | 230,400       | 3,179                   | 9,615                | 23,040           | 55.5 %     | 32.1 %           | 6,130                  | 2.3, 0, 6                     |
+| OGs  | 230,400       | 6,611                   | 9,615                | 23,040           | 70.4 %     | 72.8 %           | 17,682                 | 8.1, 1, 19                    |
 
-- **No record differed.** 33,665 records reached the captures, 7,981 of them in the ten
+The records' bytes a second are the excerpt's mean and no steady rate: a round of the
+excerpt forms no epoch until the receiver clock is set, so a 120 s row at 10 observations
+a second formed 744 epochs, 6.2 a second, and sent 3,180 bytes of records a second. A
+receiver that forms ten epochs a second of ten cells, each with a fix, writes 10 x (8 + 23
++ 10 x 38 + 8 + 87) = 5,060 bytes a second by the record sizes, and the records of its
+navigation blocks beside them.
+
+- **No record differed.** 33,657 records reached the captures, 7,981 of them in the ten
   minutes of row OG, and each was the model's record of the excerpt in the model's order,
-  by the rule of [In the service program](#in-the-service-program). An excerpt is 30.3 s
+  by the rule of [In the service program](#in-the-service-program). An excerpt is 30.2 s
   of ten tracks, so a 120 s row went through it four times and row OG 20 times. Records
   were missing only where the program counted them as dropped.
-- **No word differed in the loops beside the chain.** 35,809,864 updates were compared
-  with their excerpts' words in these rows. Row D with the loops alone, built from the
-  same sources, holds as before with each mover: 613,258 and 613,398 updates
-  compared, the loops at 2.74 % of the processor and 2.68 us an update (2.59 % and
-  2.53 us in the table above, whose loop had no check of a sum past the channel's limit,
-  the one difference between the two). With the chain the loops' excerpts are
-  1,000 dumps and the loops take 2.73 to 2.83 %.
-- **The chain's time.** At a dump a millisecond the chain takes 1.15 to 1.34 % of the
-  processor at every rate, nearly all of it where the dumps are served: the decode's
-  step 0.68 us for each dump of an L1 slot, the rules 0.78 to 0.89 us for each
-  dump of a slot. A set's epoch takes 68 to 81 us in the mean and 184 to 363 us at
-  the longest of a row. Its fix takes 44 to 68 us in the mean over all epochs and
-  770 to 1,034 us at the longest: 800 of the 8,328 epochs gave a position, the excerpt
-  having the data sets a position needs only in its last seconds.
-- **The decode's longest step is 125 to 126 us**, the one that commits a slot's bit
-  phase: it takes the 2,000 prompts kept of the window at once. The excerpt's five L1
-  tracks commit at the same dump, so one pass of the link's task can carry up to five
-  such steps. Each row's longest latency is of a second with that dump, 741 to 756
-  us with the DMA mover and 552 to 562 us with the blocking one, of the 0.98 ms
-  allowed; in the other seconds it is at most 441 us. No dump was lost in any of
-  these rows. Each further L1 slot that commits at the same dump adds a step: by that
-  arithmetic, which no row has tried, the default period has room for one more with
-  the DMA mover and for three more with the blocking one.
+- **No word differed in the loops beside the chain.** 35,791,140 updates were compared
+  with their excerpts' words in these rows (275,958 fewer than the rows' dumps, all of
+  them row OGs': a lost dump is no update, and after one the slot's comparison rests until
+  its excerpt starts over). Row D with the loops alone, built from the same sources, holds
+  as before with each mover: 613,211 and 613,350 updates compared, the loops at 2.74 to
+  2.82 % of the processor and 2.68 to 2.76 us an update (2.59 % and 2.53 us in the table
+  above, whose loop had no check of a sum past the channel's limit). With the chain the
+  loops' excerpts are 1,000 dumps and the loops take 2.76 to 2.80 %.
+- **The chain's time.** At a dump a millisecond the chain takes 1.07 to 1.17 % of the
+  processor at every rate, nearly all of it where the dumps are served: the decode's step
+  0.68 to 0.71 us for each dump of an L1 slot, the rules 0.70 to 0.72 us for each dump of
+  a slot. A set's epoch takes 71 to 83 us in the mean and 211 to 360 us at the longest of
+  a row. Its fix takes 44 to 74 us in the mean over all epochs and 811 to 1,028 us at the
+  longest: 800 of the 8,328 epochs gave a position, the excerpt having the data sets a
+  position needs only in its last seconds.
+- **The decode's longest step is 125 to 126 us**, the one that commits a slot's bit phase:
+  it takes the 2,000 prompts kept of the window at once. The excerpt's five L1 tracks
+  commit at the same dump, so one pass of the link's task can carry up to five such steps.
+  At the default period each row's longest latency is of a second with that dump, 588 to
+  792 us with the DMA mover and 577 to 714 us with the blocking one, of the 0.98 ms
+  allowed; in the other seconds it is at most 471 us. No dump was lost in any row at the
+  default period. Each further L1 slot that commits at the same dump adds a step: by that
+  arithmetic, which no row has tried, the default period has room for one more with the
+  DMA mover and for two more with the blocking one.
 - **Row OGs does not hold.** At 13,000 samples a period is 0.34 ms, of which the link's
-  task leaves 33 % in the mean, 112 us: one such step is longer than that, and the
-  five together take 0.6 ms. Once in every round of the excerpt commits came late
-  there and dumps were lost, 814 lost dumps and 626 late commits told to the chain in
-  the ten minutes, and 7 dumps were torn and read again. Every slot was marked, so the
-  row's dumps are judged through their first marks only. The records were still the
-  model's, 16,959 of them: the chain is told of each lost dump and each late commit
-  as the loops are, and these fell where the slots commit, 1.2 s into a round and
-  long before a slot's first tag, where they change no record. Told of the same after
-  the tags, the model gives one record of the round another content, so a loss there
-  would fail the comparison with the excerpt's log for a program that is right. The
-  loops alone held at this period (row F5 above).
-- **The console.** The text lines are 9,600 bytes a second, of the 11,520 a line at
-  115,200 baud carries. A row at 1 observation a second sent every record
-  (253 in 120 s); at 5 a second 56 to 58 of the records were dropped and at 10 a
-  second 731 to 736, the queue full and the report task waiting for the port: all tasks
-  together took up to 57.9 % of the processor in those rows. At 230,400 baud no
-  record was dropped at 5 or at 10 a second (853 and 1,597 in 120 s), and the tasks
-  took 31.7 to 38.5 %. Row OGs goes through the excerpt 57 times in its ten minutes where
-  row OG goes through it 20 times, and the text and the records it sent came to 16,224
-  bytes a second. That is about what the port is given, sixteen characters at a tick
-  of a millisecond as a rule, at any rate above 160,000 baud (at 115,200 the line itself
-  carries 11,520 bytes a second): 5,785 of the row's records were dropped.
+  task leaves 34 % in the mean, 115 us: one such step is longer than that, and the five
+  together take 0.6 ms. Once in every round of the excerpt commits came late there and
+  dumps were lost: in the ten minutes the chain was told of 815 lost dumps and was given
+  652 results with a late commit's flag, and 4 dumps were torn and read again. Every slot
+  was marked, so the row's dumps are judged through their first marks only. The records
+  were still the model's, 16,975 of them: the chain is told of each lost dump and each
+  late commit as the loops are, and these fell where the slots commit, 1.2 s into a round
+  and long before a slot's first tag, where they change no record. A lost dump or a late
+  commit after the tags changes a record, in the model as in the program, and the checker
+  compares with the log of the excerpt without losses: in a row whose `O` lines count lost
+  dumps or late commits, `DIFFERS` therefore does not show a defect. The loops alone held
+  at this period (row F5 above).
+- **The console.** The text lines are 9,622 bytes a second, of the 11,520 a line at
+  115,200 baud carries. A row at 1 observation a second sent every record (253 in 120 s);
+  at 5 a second 60 to 66 of the records were dropped and at 10 a second 735 to 744, the
+  queue full and the report task waiting for the port: all tasks together took up to
+  59.0 % of the processor in those rows. At 230,400 baud no record was dropped at 5 or at
+  10 a second (853 and 1,597 in 120 s), and the tasks took 31.9 to 40.2 %. Row OGs goes
+  through the excerpt 57 times in its ten minutes where row OG goes through it 20 times,
+  and the text and the records it sent came to 16,226 bytes a second. That is about what
+  the port is given, sixteen characters at a tick of a millisecond as a rule, at any rate
+  above 160,000 baud (at 115,200 the line itself carries 11,520 bytes a second): 5,769 of
+  the row's records were dropped.
 - **A latch set in hand.** The program asks for the core's own set every 5 ms. At the
-  default period the rows' 18,392 sets were in hand -1 to 10 dumps after the dump that
-  was under way at their strobe (below zero: before every slot's dump of the strobe
-  had been served), inside the sixteen dumps the chain keeps a slot's state for.
-  Asked for every 50 ms, the sets of the same rows had come up to 61 dumps late. In
-  row OGs 5 ms is nearly fifteen periods, and its sets came 1 to 33 dumps late, past
-  the sixteen in all but 1 of its 600 seconds: a receiver at that period has to
-  ask oftener. No record of a row depends on it, the rows' sets being the excerpt's.
+  default period the rows' 18,384 sets were in hand -1 to 6 dumps after the dump that was
+  under way at their strobe (below zero: before every slot's dump of the strobe had been
+  served), inside the sixteen dumps the chain keeps a slot's state for. Asked for every 50
+  ms, the sets of the same rows had come up to 61 dumps late. In row OGs 5 ms is nearly
+  fifteen periods, and its sets came 1 to 19 dumps late, past the sixteen in all but 173
+  of its 600 seconds: a receiver at that period has to ask oftener. No record of a row
+  depends on it, the rows' sets being the excerpt's.
 
 ## Third-party sources
 
