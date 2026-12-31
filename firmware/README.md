@@ -11,7 +11,8 @@ core's measurement latches the navigation data, the observations of every channe
 epochs of one receiver clock, a standalone fix of each epoch and a log of all of it.
 There is no acquisition here, and the loops do not steer a channel: the service
 program commits steps from a fixed schedule where a loop would commit its own, so every
-dump the core must return is known from the model, and a run is judged dump for dump.
+dump the core must return is known from the model, and a run is judged by every dump (a
+CRC-32 over each slot's dumps, compared with the model's once a second).
 Built with `LOOPS=1` it runs the loops beside that schedule, on recorded dumps kept in
 flash, and with `OBS=1` the observation chain as well, on a recorded session.
 
@@ -119,7 +120,9 @@ describes the loop, [what an update returns](../fpga/README.md#what-an-update-re
 and [the arithmetic](../fpga/README.md#the-arithmetic) both keep to. The signals' constants and
 secondary codes are pyrx's, in a generated header that is committed (`core/loop_codes.h`
 from `tools/gen_loop_codes.py`; `test_loop_codes.py` generates it again and compares).
-Two things differ from the model, both at an edge: for a pilot the core has the secondary
+Three things differ from the model, each at an edge: the model takes each dump with its
+count and raises an error for one that is not the last one's plus one plus the dumps
+lost, where the core is told only how many were lost; for a pilot the core has the secondary
 codes of GPS PRNs 1 to 32 and Galileo PRNs 1 to 36 and refuses a start on another; and
 where the model raises an error for a frequency no step word says (a carrier at or past
 the sample rate, a chip rate that is negative, reaches it or rounds to the whole turn of
@@ -189,10 +192,10 @@ in C and gives the model's answers; the rules themselves, with their reasons, ar
 A program gives the chain three things: every result of a slot's loop (`nav_dump` with the
 dump's prompt for a GPS L1 C/A slot, then `obs_dump` with the result and the decode's
 step), every block the decode completes (`eph_block`), and every measurement set it reads
-from the core (`obs_set`). A slot's results come in the order of their dumps, and one that
-is not after the slot's last is not taken; a set may come before the results of its dumps,
-between them or after them. `obs_epoch_ready` then gives the events and the epochs that
-are ready: a set's epoch once every slot the set holds has had the result of the dump that
+from the core (`obs_set`: the latch set of the model and of the rules). A slot's results
+come in the order of their dumps, and one that is not after the slot's last is not taken;
+a set may come before the results of its dumps, between them or after them.
+`obs_epoch_ready` then gives the events and the epochs that are ready: a set's epoch once every slot the set holds has had the result of the dump that
 was under way at the strobe, or has ended. A loop that ends on lost dumps or on a sum past
 the limit gives its end under the number of its last dump (0 before its first whole one):
 `obs_dump` takes the end from that result too, the track ends at that dump, and the sets
@@ -218,10 +221,11 @@ What holds the chain to the model:
 | the Cortex-M7's objects in a session program on QEMU's `mps2-an500` (`make session-m7`) | four of the five sessions of record (the drive at ten epochs a second is left out: it adds minutes of emulation and no rule) and one made by hand with lost dumps, late commits and a clock set again: the same records in the same order, every integer, flag and cause, and every pseudorange and phase bit for bit; the Doppler and the C/N0 within a millionth of a hertz and of a decibel, a fix within a millimeter (3 mm for a clock, 1 mm/s for the velocity and the drift) | `test_obs_m7.py` |
 | the service program with `OBS=1`, on the host and in the co-simulation | on the host, the chain behind the service's own handlers writes the model's log of the session excerpt byte for byte at each rate, and so does a session made by hand that holds what the parked one does not (fades, a sum near the wrap, a window without lock, a dropped sync); a lost dump, dumps lost past the excerpt's end and a late commit reach it; a record that finds the console full is dropped whole and counted. Beside the simulated core the run ends before its first epoch, and its records are the log's header, once for each start of the excerpt | `test_service_obs.py`, a case of `test_cosim.py` |
 
-On the Cortex-M7 a pseudorange and a phase are made of integers and of sums and products
-that every binary64 rounds alike, so they are compared by their bits. The Doppler and the
-C/N0 are the loops' doubles and a fix rests on the library's sines, so those are held
-within limits (the loops' other doubles are held by the words they make:
+On the Cortex-M7 a pseudorange and a phase are made of integers and of sums, products,
+quotients and one rounding to an integer, which every binary64 rounds alike, so they are
+compared by their bits. The Doppler and the C/N0 are the loops' doubles and a fix rests
+on the library's sines, so those are held within limits (the loops' other doubles are held
+by the words they make:
 [the tracking loops' core](#the-tracking-loops-core)). That a fix there has the model's
 status and satellites is what these runs showed, and no more: a test that falls within
 a last place of its limit, an elevation at the mask, may fall the other way on another
@@ -252,14 +256,15 @@ and the count of bytes that went with it.
 
 | Type | Record | Payload, bytes | Fields |
 | --- | --- | --- | --- |
-| 1 | header | 17 | the format's version (1), the identity word of the core's image, the sample rate as a fraction of two 32-bit integers, the interval of the epochs in ms, the count of slots |
-| 2 | epoch | 23 and 38 a cell | the latch set's sequence number and sample count in 64 bits each, receiver time in ms of the week, the week (`0xFFFF` while unknown), the count of cells; then each cell |
-| 3 | block | 51 | the slot, the PRN, the block's first dump in 64 bits, the two bits before the block, its ten words of 30 bits with the data polarity applied |
-| 4 | fix | 87 | receiver time and week, the status, the satellites used as a 32-bit mask for GPS and for Galileo (bit PRN - 1), the position (ECEF, m), the receiver clock's error against each of the two systems' time (m), the velocity (m/s) and the clock's drift (m/s), binary64, zeros where the fix has none |
-| 5 | event | 2 | the code and the slot (`0xFF` when it is no slot's) |
+| 1 | header | 17 | the format's version (1) in 16 bits, the identity word of the core's image in 32, the sample rate as a fraction of two 32-bit integers, the interval of the epochs in ms in 16 bits, the count of slots in 8 |
+| 2 | epoch | 23 and 38 a cell | the latch set's sequence number and sample count in 64 bits each, receiver time in ms of the week in 32 bits, the week in 16 (`0xFFFF` while unknown), the count of cells in 8; then each cell |
+| 3 | block | 51 | the slot and the PRN in 8 bits each, the block's first dump in 64 bits, a byte with the two bits before the block (bit 1 the earlier one, bit 0 the last), its ten words of 30 bits with the data polarity applied, each in 32 bits with the word's first bit as bit 29 |
+| 4 | fix | 87 | receiver time in 32 bits and the week in 16 as in an epoch, the status in 8, the satellites used as two 32-bit masks, GPS then Galileo (bit PRN - 1), then as binary64 the position (ECEF, m; three), the receiver clock's error against the time of GPS and of Galileo (m), the velocity (m/s; three) and the clock's drift (m/s), zeros where the fix has none |
+| 5 | event | 2 | the code and the slot in 8 bits each (`0xFF` when it is no slot's) |
 
-A cell of an epoch is one channel's observation: the system's letter, the PRN, the signal
-(0 GPS L1 C/A, 1 GPS L5, 2 Galileo E5a, 3 Galileo E1), a byte of flags (bits 0 and 1 the
+A cell of an epoch is one channel's observation: a byte each for the system's letter, the
+PRN and the signal (0 GPS L1 C/A, 1 GPS L5, 2 Galileo E5a, 3 Galileo E1), a byte of flags
+(bits 0 and 1 the
 lost-lock and half-cycle bits of the RINEX indicator, bit 2 a phase is given, bit 3 the
 dump under way at the strobe was lost), the causes of the lost-lock bit in 16 bits, and
 the pseudorange (m), the carrier phase (cycles, 0 when none is given), the Doppler (Hz)
@@ -285,8 +290,9 @@ records: every epoch through `pyrx`'s writer, a phase left blank where the recei
 none, and the GPS data sets the log's blocks complete. On the logs of record its files
 are byte for byte the ones `pyrx`'s writers give for the model's epochs and store, and
 `pyrx-pvt` and `pyrx-rtk` read them (`test_log2rinex.py`). A file that holds more than one
-log is refused: the service program's console begins one each time its excerpt starts
-over. The two files are written whole or not at all, and never as the files of two
+log is refused, with one line and status 2: the service program's console begins one each
+time its excerpt starts over, so a capture that runs past the excerpt's end is not
+converted. The two files are written whole or not at all, and never as the files of two
 logs: a log that completes no data set has no navigation file, and a file at the `--nav`
 path is then removed. Frames the capture damaged are left out and named with the bytes
 dropped, with status 0.
@@ -348,9 +354,10 @@ excerpt the generator makes from a session of record meets any of them, and a ru
 ends so has no verdict.
 
 At the excerpt's end the chain is set up anew and the excerpt starts over, as the log
-does with a new header. Each second the program prints an `O` line (since the setup: the
-dumps given to the chain, the sets, the epochs, the fixes, the records queued and
-dropped, the excerpt's restarts, the lost dumps and late commits told), an `OT` line
+does with a new header. Each second the program prints three lines, each beginning with
+the second's number: an `O` line (then, since the setup: the dumps given to the chain,
+the sets, the epochs, the fixes, the records queued and dropped, the excerpt's restarts,
+the lost dumps and late commits told), an `OT` line
 (for the decode's step, the observations' part of a dump, a set's epoch work and a fix:
 the timer counts spent, the calls and the longest call) and an `OS` line, which is of
 the core's own latch sets, the ones the program reads at the strobes: how many came in
@@ -418,7 +425,7 @@ built with an excerpt of one session. Without the recordings, the streams, the s
 the cross compiler, the emulator, the submodules, `ruff` or a sanitizer runtime the tests
 that need them skip, and with
 `PYRX_REQUIRE_CAPTURES=1` they fail instead, so a gate run cannot pass by skipping. The run
-takes about twenty-seven minutes, most of them the co-simulation (`tests/test_cosim.py`) and
+takes about twenty-six minutes, most of them the co-simulation (`tests/test_cosim.py`) and
 the builds for the board (`tests/test_target_builds.py`).
 
 [`environment.txt`](environment.txt) is the record of the tools the tests' counts and the
@@ -462,7 +469,7 @@ make CMSIS_CORE=<dir> CMSIS_DEVICE=<dir> FREERTOS_KERNEL=<dir>
 | `IOSPEED`        | 1          | the data pins' `OSPEEDR` setting, 1 medium; the service rows take 0, the slowest        |
 | `HEADER_ALT`     | 0          | 1: the header's count and check byte go out as two alternate bytes                      |
 | `MOVER`          | `blocking` | `blocking` or `dma`                                                                     |
-| `BAUD`           | 115200     | the console's rate in baud; the bench tools open the port at the `BAUD` of their environment; the program gives the port sixteen characters a tick of a millisecond, so no rate carries more than about 16,000 bytes a second |
+| `BAUD`           | 115200     | the console's rate in baud; the bench tools open the port at the `BAUD` of their environment; under the kernel the service program gives the port sixteen characters a tick of a millisecond, so no rate carries more than about 16,000 bytes a second there (the bare loop gives it sixteen at each of its turns) |
 | `PILOT`          | `l5`       | the pilot signal of `playback_l5`, `l5` or `e5a`                                        |
 | `KERNEL`         | 0          | `service`: 0 the bare loop, 1 under FreeRTOS                                            |
 | `PERIOD_SAMPLES` | 37500      | `service`: the slots' code period in samples, a millisecond at a 37.5 MHz fabric clock  |
@@ -645,7 +652,9 @@ printf '1 7 0\n1 7 1\n' | CLOCK=pll MOVER=dma BENCH=tools/bench_l5.sh tools/matr
 (the table above; each left out has its default), begins the record of its console, starts
 the program again, records for the run's seconds and ten more from the banner the program
 prints at its start, and judges the record with `check_service.py`,
-which replays the run through the model. It prints one line, the row, its variables and
+which replays the run through the model and compares, for each slot and second, the
+CRC-32 the program prints over all the slot's dumps so far with the same CRC over the
+model's. It prints one line, the row, its variables and
 the verdict, and exits 0, 1 or 2:
 
 | Verdict             | Exit | Meaning                                                                                     |
@@ -757,6 +766,32 @@ BENCH=tools/service_row.sh tools/matrix.sh n10-service < rows.txt
 Rows B and C take the link settings of row A (B3 and C3 are the rows on one lane); row F
 goes on to shorter periods until a run no longer holds (the generator refuses a period
 under 11,000 samples); rows D to G take the DMA mover, which did better in B and C.
+
+### What a program prints when it cannot go on
+
+A line of its own: a word, then numbers in hexadecimal. A status among them is the
+link's (`link/link_transport.h`): 1 nobody answered (a read's closing byte), 2 a read's
+CRC-16 was wrong, 3 a frame outlasted its bound, 4 a call refused before any frame, 5 a
+dump whose head and tail disagree, 6 the last dump again, 7 a dump after lost ones, 8 a
+counter or a sequence that moved, 9 the FPGA stopped answering, 10 its identity never
+came, 11 a register did not read back as written, 12 a stepped request with frames to
+go.
+
+| Line | Printed by | After the word | What it says |
+| --- | --- | --- | --- |
+| `CLOCK_FAILED` | every program, in place of its banner, again and again | the step of the clock setup that did not come about | 1 the regulator's scale 0 was not ready; 2 the PLLs did not stop to be set, 3 did not lock; 4 the flash's wait states did not read back; 5 the switch to the PLL did not come and the boot clock runs; 6 nor did the way back, and which clock runs is not known |
+| `OPEN_FAILED` | every program | the status | the session could not be opened: the FPGA is not configured, in reset or not wired (10), or its reset did not read back (11) |
+| `READ_FAILED`, `WRITE_FAILED` | the identity, playback and damaged-frame programs | the register's address and the status | a read or a write at that address failed |
+| `DUMP_FAILED` | the playback programs | the pass and the status | a dump's burst or its acknowledgment failed in that pass; the dump comes again at the next round |
+| `RAW_FAILED` | the damaged-frame program | the frame's command byte and the status | a frame sent as its bytes could not be moved: the transfer failed, which is not the damage the program puts in |
+| `RATIO_FAILED` | `service` | the number of the event last read | no two stamps of the event input came, or the ratio of the two clocks they give is not one the program can use; no slot is programmed |
+| `SLOT_FAILED` | `service` | the slot and the status | the slot's programming failed |
+| `SETUP_FAILED` | `service` | where the setup was (1: programming a slot) and the slot it had come to | the setup did not end in its five seconds: the dumps of the slots that run leave the next slot's programming no room (the boot clock), or the link gives the requests no answer |
+| `SET_FAILED` | `service` with `OBS=1` | the number of the excerpt's set | the chain's core refused that set; the run is cut |
+| `KERNEL_FAILED` | `service` under the kernel, again and again | `stack` and a task's name, `assert`, or `chain` | a task's stack overflowed; an assertion of the kernel failed; the chain's task did not end a set's work within a second of a run's end |
+| `REFUSED` | `service` | a name and a value | the setup is refused before a slot is programmed. `N_CHANNELS`, `N_SUMS`, `N_INPUTS`, `CODE_LEN_MAX`: the image's count of channels, of sums a channel, of inputs or its longest code is not what the program needs, and the value is the image's. `WRITE`, `INPUT_FMT`: [Service rows](#service-rows). `OBS_SLOTS`, `OBS_INIT`, `OBS_SLOT`, `KERNEL`: [In the service program](#in-the-service-program) |
+| `SESSION_OVER` | `service` | the session's number | the FPGA stopped answering during the run: it was reset or loaded anew |
+| `FAULT` | every program, once a second | six words | a fault of the processor ([Service rows](#service-rows)) |
 
 ### Measured times
 
@@ -1083,8 +1118,8 @@ served meanwhile.
   took 31.7 to 38.5 %. Row OGs goes through the excerpt 57 times in its ten minutes where
   row OG goes through it 20 times, and the text and the records it sent came to 16,224
   bytes a second. That is about what the port is given, sixteen characters at a tick
-  of a millisecond as a rule, whatever its rate: 5,785 of the row's records were
-  dropped.
+  of a millisecond as a rule, at any rate above 160,000 baud (at 115,200 the line itself
+  carries 11,520 bytes a second): 5,785 of the row's records were dropped.
 - **A latch set in hand.** The program asks for the core's own set every 5 ms. At the
   default period the rows' 18,392 sets were in hand -1 to 10 dumps after the dump that
   was under way at their strobe (below zero: before every slot's dump of the strobe
