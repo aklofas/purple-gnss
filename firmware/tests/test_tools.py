@@ -547,6 +547,45 @@ def test_an_identity_console_passes():
     assert console.judge("\n".join(id_console()), 3.0, ID_ROW)
 
 
+def test_what_the_adapter_kept_of_an_earlier_program_is_read_away(monkeypatch):
+    # the adapter gives a new reader what it kept first: passes of the program that ran
+    # before, cut in a line where its room ended, and then the row's program from the
+    # middle of a pass
+    other = (*ROW[:4], 1 - ROW[4], *ROW[5:])
+    kept = "\r\n".join(id_console(2, other)[1:-3]).encode()[:-9]
+    live = "\r\n".join(id_console(40)).encode() + b"\r\n"
+    # judged as it comes, the cut pass has a pass line on each side and fails the row
+    assert not console.judge(console.text_of(kept + live), 3.0, ID_ROW)
+
+    class Port:
+        """Gives what was kept at the first read, then the program's bytes, 400 in each
+        read of 0.2 s."""
+
+        def __init__(self):
+            self.now, self.kept, self.live, self.reads = 100.0, kept, live, 0
+
+        def reset_input_buffer(self):
+            pass  # the adapter's bytes are out of its reach
+
+        def read(self, n):
+            self.now += 0.2
+            self.reads += 1
+            out, self.kept = self.kept, b""
+            if not out:
+                out, self.live = self.live[:400], self.live[400:]
+            return out
+
+    port = Port()
+    monkeypatch.setattr(console, "time", types.SimpleNamespace(time=lambda: port.now))
+    got = console.reading(port, 3.0)
+    # a second is thrown away, what was kept with it, and the reading is the three
+    # seconds after it without a byte missing between its reads
+    assert port.reads == 5 + 15
+    assert len(got) == 15 * 400 and got == live[4 * 400 :][: len(got)]
+    assert check.options_line(console.PROGRAM, other).encode() in kept and b"HEADER_ALT 0x00000001" not in got
+    assert console.judge(console.text_of(got), 3.0, ID_ROW)
+
+
 def test_an_identity_console_is_held_to_the_row_and_the_image_asked_for(capsys, monkeypatch):
     def judged(lines, row=ID_ROW):
         return console.judge("\n".join(lines), 3.0, row)

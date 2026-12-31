@@ -8,7 +8,8 @@ shape of the image asked for, then its seven report lines, each ok. The row is t
 options of the environment (QUAD PRESCALER SSHIFT IOSPEED HEADER_ALT CLOCK MOVER, each
 make's default when the environment names none), the image the one load.sh loaded last, or
 CHANNELS and BUILD_ID of the environment. The pass under way when the reading begins and
-the one its end cuts are not judged. A reading with a damaged record of the receiver's log in it fails: the lines up to
+the one its end cuts are not judged. The first second read from the port is thrown away
+before the SECONDS begin (see `reading`). A reading with a damaged record of the receiver's log in it fails: the lines up to
 the next whole record went with it, and the passes left need not be all there were."""
 import collections
 import itertools
@@ -22,6 +23,7 @@ from paths import console_baud, console_port, image_asked, named_baud, row_optio
 PROGRAM = "nucleo-evn-id"
 SESSION = ("SESSION", "N_CHANNELS", "N_SUMS", "N_INPUTS", "CODE_LEN_MAX", "BUILD_ID")
 REPORTS = ("ID      ", "VERSION ", "ID again", "PB_ADDR ", "LINK_STATUS", "LINK_STATUS2", "READ_FAILURES")
+AWAY = 1.0  # seconds read and thrown away before a reading
 
 
 def split(capture: bytes) -> tuple[str, list[tuple[int, str, int]]]:
@@ -38,6 +40,23 @@ def split(capture: bytes) -> tuple[str, list[tuple[int, str, int]]]:
 def text_of(capture: bytes) -> str:
     """The text of a console capture, whatever was dropped from it."""
     return split(capture)[0]
+
+
+def reading(port, secs: float) -> bytes:
+    """The console's bytes of `secs` seconds, after AWAY seconds read and thrown away.
+    While nobody reads, the ST-LINK keeps the first bytes the board sends (about 850),
+    through a flash and a restart, and gives them to the next reader before anything
+    else: lines of the program that ran before, cut where its room ended, which would
+    be judged as a pass of the row. `reset_input_buffer` does not reach them. The port
+    stays open from the bytes thrown away to the reading, so nothing is kept between."""
+    port.reset_input_buffer()
+    end = time.time() + AWAY
+    while time.time() < end:
+        port.read(4096)
+    buf, end = bytearray(), time.time() + secs
+    while time.time() < end:
+        buf += port.read(4096)
+    return bytes(buf)
 
 
 def whole_passes(lines):
@@ -101,10 +120,7 @@ if __name__ == "__main__":
     secs = float(sys.argv[1])
     row = row_asked()
     with serial.Serial(console_port(), console_baud(), timeout=0.2) as s:
-        s.reset_input_buffer()
-        buf, end = bytearray(), time.time() + secs
-        while time.time() < end:
-            buf += s.read(4096)
+        buf = reading(s, secs)
     shown = int(sys.argv[2]) if len(sys.argv) > 2 else 0
-    text, dropped = split(bytes(buf))
+    text, dropped = split(buf)
     sys.exit(0 if judge(text, secs, row, shown, dropped) else 1)

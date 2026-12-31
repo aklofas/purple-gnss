@@ -642,6 +642,10 @@ program built with other options, or on an image with another channel count or
 without the data code: six sums a dump where a full image has eight) and its `BUILD_ID`;
 `CHANNELS`, `BUILD_ID` and `KIND` of the environment name another. `console.py` takes
 the row's make options from the environment as make does, each with make's default.
+It throws the first second it reads away, as `bench.sh` does before its passes: while
+nobody reads, the ST-LINK keeps the first bytes the board sends, through a flash, and
+gives them to the next reader first, so a reading would begin with lines of the
+program that ran before.
 The checkers read a pass strictly: a word is `0x` and eight digits, a value is named
 once where it belongs, and a line that is none of the program's forms fails the pass it
 is in, a cut line and a counter that lost a digit among them. In a saved log, a pass
