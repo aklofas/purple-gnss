@@ -143,8 +143,10 @@ beside the lanes, does not serve: of the timers it reaches only TIM1's external 
 input, which captures nothing.
 
 Three rules: join the grounds with two wires, not one (JP5 pins 25 and 20 to CN10 pins 17
-and 22); set the MCU's four data pins to medium speed (`OSPEEDR` 01; the clock and chip
-select pins can stay at the fastest); and do not join the two boards' 3.3 V supplies. The
+and 22); set the MCU's four data pins to medium speed (`OSPEEDR` 01) for the link alone
+and to their slowest (00) for a master that uses the event stamps on four lanes, as the
+firmware's service does (the clock and chip select pins can stay at the fastest); and do
+not join the two boards' 3.3 V supplies. The
 first two come from the runs that follow. On jumper wires, four lanes switching together put
 nanosecond pulses on chip select at the FPGA, more with a single ground wire and with the MCU's
 pins at their fastest drive setting; the slave ignores pulses shorter than a fabric clock, and
@@ -366,9 +368,11 @@ builds, is in
 [Master timing and settings](../../README.md#master-timing-and-settings). The dump
 interrupt and the event input have run with the firmware's service program, ten channels
 on the pins' samples served for ten minutes with every dump the model's
-([measured times](../../../firmware/README.md#measured-times)); in a minute of it the
-timer captured 477,653 rises of `DUMP_IRQ` for 613,340 dumps, the line not moving for a
-dump that lands while it is high. The capture input saw no edge the line did not make: of
+([measured times](../../../firmware/README.md#measured-times)); in a separate run of 60 s
+the timer captured 477,653 rises of `DUMP_IRQ` for 613,340 dumps, the line not moving for a
+dump that lands while it is high. Two checks of the capture input found no coupled edge,
+each in a run of its own, and neither pairs a capture with the edge that made it: of
 254,289 captured rises with the data pins at their slowest the closest two were 17 us
-apart, and with the pins at medium speed, where the event wire counts hundreds of coupled
-edges a second, the idle line gave none in 35 s of the program's reads.
+apart and none was captured over another, and with the pins at medium speed, where the
+event wire counts hundreds of coupled edges a second, the idle line gave none in 35 s of
+the program's reads.
