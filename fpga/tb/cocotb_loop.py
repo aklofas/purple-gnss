@@ -39,7 +39,6 @@ from fpgamodel import regmap as R
 from fpgamodel.channel import Channel
 from fpgamodel.compare import start_phase
 from fpgamodel.loop import (
-    EV_COAST,
     Epoch,
     Tracker,
     compare_with_pyrx,
@@ -57,6 +56,7 @@ from tb.support import (
     assert_dumps_equal,
     ca_data_words,
     captures_dir,
+    count_coasts,
     frozen_track,
     pilot_handover,
     program_channel,
@@ -236,7 +236,7 @@ async def closed_loop_rtl_pilot(dut):
             steps = result.steps
             assert steps[1] >> 32 == step_hi
             await spi.write_words(R.ch(0, R.CARR_STEP), [steps[0], steps[1] & 0xFFFF_FFFF])
-            coasted += bool(result.events & EV_COAST)
+            coasted = count_coasts(coasted, result)
             dumps.append(d)
             schedule.append(steps)
         if not tracker.locked:
@@ -386,7 +386,7 @@ async def common_latch_rtl(dut):
                 await spi.write_words(R.ch(k, R.CARR_STEP), [steps[0], steps[1] & 0xFFFF_FFFF])
                 dumps[k].append(d)
                 schedule[k].append(steps)
-                coasted += bool(result.events & EV_COAST)
+                coasted = count_coasts(coasted, result)
         now = await spi.read(R.MEAS_SEQ)
         if now != seq:
             assert now == seq + 1, "a strobe went by unread"

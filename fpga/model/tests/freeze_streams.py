@@ -12,7 +12,7 @@ track 2,000 epochs after its secondary sync, on a channel started where pyrx's N
 The loop no longer has that start, and this script does not make those streams.
 
 PYRX_CAPTURES names the recordings' directory. The quantized samples go to `OUT/work/` and
-are removed at the end. Two runs of one commit give the same bytes.
+are removed at the end. Two runs of one commit gave the same bytes.
 """
 
 import argparse

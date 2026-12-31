@@ -221,6 +221,22 @@ def a_window_at_the_lock_limit_is_locked():
     return header(), sums, None, shows
 
 
+# 624 in phase and 376 across: 0.248, bad on phase. Two such windows in a row end the track
+@case
+def a_window_under_the_lock_limit_is_bad_on_phase():
+    sums = prompts(3002)
+    for first in (1000, 2000, 3000):
+        sums[first + 624 : first + 1000, 2:4] = (0, 1000)
+
+    def shows(got):
+        closes = np.flatnonzero(got["events"] & EV_WINDOW)
+        assert closes.tolist() == [999, 1999, 2999]
+        assert got["phase_lock"][closes].tolist() == [1.0, 0.248, 0.248]
+        assert np.flatnonzero(got["ended"]).tolist() == [2999, 3000, 3001] and got["ended"][2999] == ENDED_LOCK
+
+    return header(), sums, None, shows
+
+
 # prompts in phase and across by turns have a lock value of 0 in a window of a thousand
 # and of 1 / 995 in one of 995: bad on phase. Eleven dumps lost before record 994 put it
 # at epoch 1006, where the first window closes on its 995 prompts: it is still the
@@ -396,12 +412,31 @@ def a_search_waits_for_a_ring_of_prompts_after_a_gap():
 # The 20 ms sums count from the record after the sync: records 1500 to 1519 are the first.
 # A sum is taken from four times its prompts' power on. Fourteen prompts of 1, four of -1,
 # and (1, 2) and (1, 5): the sum (12, 7) has the power 193 against four times 49, three
-# counts under, and the loop coasts
+# counts under, and the loop coasts. (One count under is no sum's: four times a power less
+# one is 3 modulo 4, and no sum of two squares is.) Four prompts of 1 and sixteen of
+# nothing: the sum (4, 0) has the power 16 against four times 4, on the limit, and is taken
 UNDER_COAST = [(1, 0)] * 14 + [(-1, 0)] * 4 + [(1, 2), (1, 5)]
+AT_COAST = [(1, 0)] * 4 + [(0, 0)] * 16
 
 
 @case
-def a_sum_a_count_under_the_coherence_limit_coasts():
+def a_sum_at_the_coherence_limit_is_taken():
+    sums = coded(1700)
+    for n, (ip, qp) in enumerate(AT_COAST):
+        record = 1520 + n
+        sums[record, 2:4] = (ip * L5_CODE[record % 20], qp * L5_CODE[record % 20])
+
+    def shows(got):
+        done = np.flatnonzero(got["events"] & EV_SUM)
+        assert done[:3].tolist() == [1519, 1539, 1559]
+        assert not (got["events"] & EV_COAST).any() and not got["coasting"].any()
+        assert got["phase_valid"][done[:3]].all()
+
+    return l5_header(), sums, None, shows
+
+
+@case
+def a_sum_three_counts_under_the_coherence_limit_coasts():
     sums = coded(1700)
     for n, (ip, qp) in enumerate(UNDER_COAST):
         record = 1520 + n

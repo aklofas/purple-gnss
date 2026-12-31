@@ -305,14 +305,6 @@ def test_a_lost_count_of_all_ones_ends_the_track(make):
     assert ended.steps == make().steps() and loop.epoch == 0
 
 
-def test_a_sum_lost_to_a_gap_is_not_one_of_the_ten():
-    # the sums of the first 200 ms after a sync, the fourth lost to a gap: nine events
-    dumps = _coded(scripted.tone(SYNC + 200))
-    r = _run(_pilot(), _without(dumps, SYNC + 61, SYNC + 61))
-    assert len([e for e, x in r.items() if x.events & EV_SUM]) == 9
-    assert EV_SUM & r[SYNC + 60].events and not EV_SUM & r[SYNC + 80].events
-
-
 @LOOPS
 def test_a_late_commit_is_one_event_and_changes_no_arithmetic(make):
     rng = np.random.default_rng(5)

@@ -1,9 +1,9 @@
 """Shared pieces of the cocotb benches (imported inside the simulator process)."""
 
-import itertools
 import os
 import random
 import sys
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
@@ -33,7 +33,7 @@ from fpgamodel import frame
 from fpgamodel import regmap as R
 from fpgamodel.channel import Channel, Dump, Measurement, code_step, nco_step
 from fpgamodel.compare import start_phase
-from fpgamodel.loop import EV_SYNC, PilotTracker
+from fpgamodel.loop import EV_COAST, EV_SYNC, EV_SYNC_DROPPED, PilotTracker, StepResult
 from fpgamodel.quantize import code_bits, pack_words, to_iq_sign
 
 RECORDING = "L1_20211226_082401_24MHz_I.bin"
@@ -98,7 +98,8 @@ class Handover:
 
 def pilot_handover(path: Path, spec: SignalSpec, prn: int, after_sync: int) -> Handover:
     """Run the model's pilot loop on the model channel from an acquisition at the start of
-    the I/Q recording `path` to the dump `after_sync` epochs after the secondary code's sync.
+    the I/Q recording `path` to the dump `after_sync` epochs after the secondary code's sync,
+    the one that stands (`SyncWait`).
 
     A channel started at `first` with `phase` and the loop's words is the model channel at
     that sample but for one thing: it runs its first period on the loop's newest words,
@@ -117,10 +118,51 @@ def pilot_handover(path: Path, spec: SignalSpec, prn: int, after_sync: int) -> H
     ch.set_steps(*tracker.steps())
     ch.set_phase(0, frac, chip_q)
     ch.enabled = True
-    sync = None
-    for block in itertools.count():
-        codes = to_iq_sign(read_samples(path, FS, True, block * 0.25, 0.25))
-        assert len(codes), "the recording ended before the hand-over"
+    return run_to_handover(tracker, ch, sample_blocks(path, round(0.25 * FS)), after_sync)
+
+
+def count_coasts(coasted: int, result: StepResult) -> int:
+    """The count of a pilot loop's coasted sums with one more result: the event of the dump
+    that completes such a sum. Not the level `coasting`, which stays up for the dumps to
+    the next sum and is down again on the sum that drops a sync."""
+    return coasted + bool(result.events & EV_COAST)
+
+
+class SyncWait:
+    """Where a pilot loop is handed over: at the dump `after_sync` epochs after its secondary
+    sync, of a sync that still stands. A dropped sync ends the wait and the next sync starts
+    another: the loop handed over has its secondary code, origin and polarity."""
+
+    def __init__(self, after_sync: int):
+        self.after_sync = after_sync
+        self.sync: int | None = None  # the epoch of the sync that stands
+
+    def over(self, result: StepResult) -> bool:
+        """Take the result of one more dump; True at the dump of the hand-over."""
+        if result.events & EV_SYNC_DROPPED:
+            self.sync = None
+        if result.events & EV_SYNC:
+            self.sync = result.epoch
+        if self.sync is None or result.epoch != self.sync + self.after_sync:
+            return False
+        assert result.sync_polarity != 0, "a loop that is handed over has its secondary code"
+        return True
+
+
+def sample_blocks(path: Path, n: int) -> Iterator[np.ndarray]:
+    """An I/Q recording's whole samples as a channel's 2-bit codes, `n` at a time, and what
+    is left of them in a last, shorter block."""
+    total = os.path.getsize(path) // 2
+    for start in range(0, total, n):
+        yield to_iq_sign(read_samples(path, FS, True, start / FS, min(n, total - start) / FS))
+
+
+def run_to_handover(tracker, ch: Channel, blocks: Iterable[np.ndarray], after_sync: int) -> Handover:
+    """Close `tracker` around the model channel `ch` over the blocks of codes, to the dump
+    `after_sync` epochs after the secondary sync that stands (`SyncWait`). AssertionError
+    where the loop ends its track or the blocks end first."""
+    wait = SyncWait(after_sync)
+    for codes in blocks:
         pos = 0
         while pos < len(codes):
             before = ch.sample_count
@@ -130,11 +172,10 @@ def pilot_handover(path: Path, spec: SignalSpec, prn: int, after_sync: int) -> H
                 result = tracker.update(d)
                 assert not result.ended, "the model's loop lost the pilot before the hand-over"
                 ch.set_steps(*result.steps)
-                if result.events & EV_SYNC:
-                    sync = result.epoch
-                if sync is not None and result.epoch == sync + after_sync:
+                if wait.over(result):
                     phase = (ch.carr_acc, ch.code_acc, ch.chip_q)
                     return Handover(tracker, ch.sample_count, phase, d.epoch)
+    raise AssertionError("the recording ended before the hand-over")
 
 
 def channel_steps(doppler: float, fs: float = FS, f_if: float = F_IF) -> tuple[int, int]:

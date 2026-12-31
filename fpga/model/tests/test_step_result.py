@@ -89,7 +89,7 @@ def test_a_window_s_close_is_one_dump_s_event():
     for close in (1000, 2000):
         at = results[close]
         assert at.lock_valid and at.phase_lock == pytest.approx((1 - 0.01) / (1 + 0.01), rel=1e-3)
-        assert at.cn0 > 41.0 and at.cn0 == tracker.cn0 or close == 1000
+        assert at.cn0 > 41.0 and (close == 1000 or at.cn0 == tracker.cn0)
         for k in range(close, min(close + 1000, 2501)):
             r = results[k]
             assert (r.cn0, r.phase_lock, r.lock_valid) == (at.cn0, at.phase_lock, at.lock_valid)
@@ -297,13 +297,17 @@ def test_an_ended_loop_stays_ended(reason):
     assert tracker.update(_dump(1)) == dataclasses.replace(r, events=0)
 
 
-def test_no_result_field_is_ever_nan():
+def test_a_result_s_fields_are_plain_numbers():
+    # every field an int, a float or a bool, and no float a not-a-number, on noise with
+    # dumps of nothing among it. These inputs reach no lost dump, no late commit, no
+    # dropped sync and no window without a lock value: the edge vectors do, and
+    # `test_vectors.py` holds every double of theirs to be a number
     rng = np.random.default_rng(8)
     trackers = [Tracker(FS, F_IF, 0.0), _pilot(), Tracker(FS, F_IF, 0.0, skip_first=True)]
     for tracker in trackers:
         for n in range(3500):
             if rng.random() < 0.2 or 1500 <= n < 2600:
-                sums = [0] * 6  # zeros, single and for more than a window
+                sums = [0] * 6  # zeros: single, and for 1,100 dumps across a close
             else:
                 sums = [int(x) for x in rng.integers(-2000, 2000, 6)]
             k = tracker._last_epoch + 1 if tracker._last_epoch else (tracker.epoch + 1)
@@ -424,3 +428,11 @@ def test_a_result_goes_through_a_record_unchanged():
     for field in dataclasses.fields(StepResult):
         assert type(getattr(back[0], field.name)) is type(getattr(results[0], field.name))
     assert stream.RECORD_V2.itemsize == 145 and stream.RECORDS[2] is stream.RECORD_V2
+    # the layout a reader in another language is written against: every field's offset
+    assert {name: stream.RECORD_V2.fields[name][1] for name in stream.RECORD_V2.names} == {
+        "count": 0, "sample": 8, "chip_q": 16, "code_frac": 20, "sums": 24, "lost": 56, "late": 60,
+        "epoch": 61, "carr_step": 65, "code_lo": 69, "code_hi": 73, "ended": 74, "events": 75,
+        "sync_origin": 77, "sync_polarity": 81, "phase_valid": 82, "fading": 83, "coasting": 84,
+        "lock_valid": 85, "pad": 86, "gap": 89, "no_power": 93, "doppler": 97, "rate_offset": 105,
+        "phase_error": 113, "cn0": 121, "phase_lock": 129, "symbol": 137,
+    }  # fmt: skip

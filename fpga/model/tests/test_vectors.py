@@ -4,10 +4,11 @@ to them as to the streams of record; they reach what the recordings do not: the 
 boundaries, undefined angles, lost dumps, a sync on a wrong alignment, sums at the limit of
 coherence and of the channel, a dead input, noise alone.
 
-The events each vector must show were worked out by hand and written here before the
-vectors were filled: the record (counted from 0) at which a lock window closes, a sum is
-completed, coasted, and so on. A vector that shows other events is a defect of the loop or
-of this table, and is never settled by filling the vector again.
+The events each vector must show are worked out by hand, never read off a vector: the
+record (counted from 0) at which a lock window closes, a sum is completed, coasted, and so
+on. A vector that shows other events is a defect of the loop or of this table, and is
+never settled by filling the vector again. The vectors' bytes are those of the C library
+that filled them (`make_vectors.py` names it).
 """
 
 import math

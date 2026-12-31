@@ -23,7 +23,8 @@ def skip_or_fail(reason: str) -> None:
 
 
 def capture_file(captures: Path, name: str) -> Path:
-    """Path of a recording in the captures directory; skip the test if it is missing."""
+    """Path of a recording in the captures directory; where it is missing the test is
+    skipped, or fails in a gate run (`skip_or_fail`)."""
     path = captures / name
     if not path.is_file():
         skip_or_fail(f"recording {name} not found in {captures}")

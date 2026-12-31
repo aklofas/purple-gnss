@@ -48,6 +48,7 @@ def test_regmap_names_the_link_and_the_dump_burst():
     assert R.DUMP_BURST == R.DUMP_HEAD and R.IE - R.DUMP_HEAD == 1
     assert (R.CMD_READ, R.CMD_WRITE, R.CMD_INCR, R.CMD_QUAD) == (0x01, 0x81, 0x40, 0x20)
     assert (R.CMD_SIGNATURE, R.CMD_SIGNATURE_MASK) == (0b00001, 0x1F)
+    assert (R.CMD_WRITE_FLAG, R.CMD_INCR_FLAG, R.CMD_QUAD_FLAG) == (0x80, 0x40, 0x20)
     assert (R.LINK_STATUS, R.EVT_CTRL, R.EVT_MISSED) == (0x0F, 0x200, 0x204)
     assert (R.CH_INTEG, R.CODE_STEP_HI) == (0x0D, 0x0E)
 
