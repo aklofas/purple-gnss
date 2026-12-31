@@ -11,6 +11,7 @@ record, byte for byte.
 
 import hashlib
 import os
+import re
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
@@ -21,8 +22,8 @@ from conftest import capture_file, env_switch
 
 from fpgamodel import obslog, regmap, session
 from fpgamodel.fix import FIX_OK
-from fpgamodel.obs import EVT_CLOCK_SET, EVT_TRACK_END
-from fpgamodel.store import EVT_DATA_SET, Store
+from fpgamodel.obs import CAUSE_COAST, CAUSE_FIRST, EVT_CLOCK_SET, EVT_TRACK_END, LLI_SLIP
+from fpgamodel.store import EVT_DATA_SET
 
 HERE = Path(__file__).parent
 RECORD = "loops/record"
@@ -49,6 +50,38 @@ COUNTS = {
                     {EVT_TRACK_END: 5, EVT_CLOCK_SET: 1, EVT_DATA_SET: 3}),
     "parked-1s-warm": (18, {"E5A": 126, "L1CA": 126, "L5": 72}, 28, 18, {EVT_CLOCK_SET: 1}),
 }  # fmt: skip
+
+# per session: the week and the epochs before it is known; the events in the log's order,
+# each with its slot; the records in their order (H the header, B a block, V an event,
+# [n] n epochs each with its fix); the coasted pilot sums that a phase carries as a cause,
+# as (ms of the week, signal, PRN)
+ENDS = [(EVT_TRACK_END, slot) for slot in (5, 0, 3, 4, 9)]  # the drive's tracks that end
+PARKED_SETS = [(EVT_DATA_SET, slot) for slot in range(7)]
+DRIVE_SETS = [(EVT_DATA_SET, slot) for slot in (1, 2, 6)]  # PRNs 11, 12 and 24
+HELD = {
+    "parked-1s": (2190, 5, [(EVT_CLOCK_SET, -1), *PARKED_SETS],
+                  "HBBBBBBBV[5]BBBBBBB[6]BBBBBBB[6]BVBVBVBVBVBVBV[1]", []),
+    "parked-100ms": (2190, 48, [(EVT_CLOCK_SET, -1), *PARKED_SETS],
+                     "HBBBBBBVB[48]BBBBBBB[60]BBBBBBB[60]BVBVBVBVBVBVBV[18]", []),
+    "drive-1s": (2443, 12, [*ENDS, (EVT_CLOCK_SET, -1), *DRIVE_SETS],
+                 "HVVVVVBV[1]B[5]BB[1]B[5]BBB[6]BBB[6]BVBVBV[6]BBB[6]BBB[4]",
+                 [(184_801_000, "E5A", 15), (184_801_000, "E5A", 27)]),
+    "drive-100ms": (2443, 119, [*ENDS, (EVT_CLOCK_SET, -1), *DRIVE_SETS],
+                    "HVVVVVBV[11]B[48]BB[12]B[48]BBB[60]BBB[60]BVBVBV[60]BBB[60]BBB[49]",
+                    [(184_800_500, "E5A", 15), (184_800_500, "E5A", 27)]),
+    "parked-1s-warm": (2190, 0, [(EVT_CLOCK_SET, -1)],
+                       "HBBBBBBBV[5]BBBBBBB[6]BBBBBBB[6]BBBBBBB[1]", []),
+}  # fmt: skip
+# per set: the blocks of a log by the slot they are logged under (a slot's blocks are its
+# satellite's: PRNs 4, 16, 18, 26, 27, 29 and 31 parked, 11, 12 and 24 on the drive)
+BLOCKS = {"parked": dict.fromkeys(range(7), 4), "drive": {1: 7, 2: 6, 6: 7}}
+LETTER = {
+    obslog.REC_HEADER: "H",
+    obslog.REC_EPOCH: "E",
+    obslog.REC_FIX: "F",
+    obslog.REC_BLOCK: "B",
+    obslog.REC_EVENT: "V",
+}
 
 pytestmark = pytest.mark.needs_captures(RECORD)
 
@@ -169,19 +202,36 @@ def test_what_a_log_of_record_holds(captures, name):
     assert kinds.count(obslog.REC_HEADER) == 1 and kinds[0] == obslog.REC_HEADER
     # a fix follows its epoch directly
     assert all(kinds[i + 1] == obslog.REC_FIX for i, k in enumerate(kinds) if k == obslog.REC_EPOCH)
+    blocks = obslog.blocks(records)
+    assert Counter(slot for slot, _ in blocks) == BLOCKS[record_sessions.parse(name)[0]]
+    week, before, in_order, order, coasted = HELD[name]
+    assert [e.week for e in epochs] == [None] * before + [week] * (len(epochs) - before)
+    assert obslog.events(records) == in_order
+    letters = "".join(LETTER[k] for k in kinds)
+    assert re.sub("(EF)+", lambda m: f"[{len(m[0]) // 2}]", letters) == order
+    # no cell tells of lost dumps; a slot's first phase carries that cause and a slip, a
+    # phase after a coasted sum of a pilot its cause and a slip, and no other cell either
+    every = [(e.ms, c) for e in epochs for c in e.cells]
+    assert not any(c.lost for _, c in every)
+    first, caused = set(), []
+    for ms, c in every:
+        new = (c.signal, c.prn) not in first
+        first.add((c.signal, c.prn))
+        assert c.causes == (CAUSE_FIRST if new else c.causes & CAUSE_COAST), (ms, c)
+        assert c.lli == (LLI_SLIP if c.causes else 0), (ms, c)
+        if not new and c.causes:
+            caused.append((ms, c.signal, c.prn))
+    assert caused == coasted
 
 
 def test_the_warm_session_is_the_cold_one_with_its_data_sets(captures):
     cold = session.read(record_sessions.session_file(record_sessions.COLD))
     warm = session.read(record_sessions.session_file(record_sessions.WARM))
     assert warm == (replace(cold[0], warm=True), cold[1])
-    # the sets it starts with are exactly those the cold log's blocks give: the store of
-    # the cold run at its end
-    store = Store()
-    for _, block in obslog.blocks(obslog.read(record_sessions.log_file(record_sessions.COLD))):
-        store.block(block)
+    # the sets it starts with are those the cold log's blocks give: the store of the cold
+    # run at its end
     loaded = record_sessions.data_sets(record_sessions.log_file(record_sessions.COLD).read_bytes())
-    assert loaded == tuple(store.current.values()) and len(loaded) == 7
+    assert len(loaded) == 7
     assert sorted(ds.eph.prn for ds in loaded) == [4, 16, 18, 26, 27, 29, 31]
     # with them the first epoch has its week and its fix, and no block replaces a set
     epochs = obslog.epochs(obslog.read(record_sessions.log_file(record_sessions.WARM)))

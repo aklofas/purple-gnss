@@ -7,7 +7,8 @@ pseudorange and phase equal bit for bit, since they are made of integers and of 
 and sums that any binary64 rounds alike. The Doppler and the C/N0 are the loops' doubles,
 which rest on the processor's C library: they are held to the log's within a millionth of
 a hertz and of a decibel. A fix rests on them and on that library's sines, and is held to
-the log's within a millimeter.
+the log's within a millimeter in position, three in the clocks, and a millimeter a second
+in velocity and drift.
 
 The program reads `session.in` and writes `session.out` and `session.counts` in the
 directory QEMU runs in, through semihosting (`targets/qemu-mps2-an500/session.c` has the

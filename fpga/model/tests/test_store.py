@@ -21,6 +21,7 @@ from fpgamodel.store import EVT_DATA_SET, DataSet, Store
 
 FROZEN = "loops/frozen"
 WEEK = full_week(SF1["wn"])
+assert WEEK == 2190  # the week of 2021-12-26, by a number the store has no part in
 COUNT = 4801  # the HOW's count of a subframe that begins at 28,800 s of the week
 
 

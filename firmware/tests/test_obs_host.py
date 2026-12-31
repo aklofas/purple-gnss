@@ -77,7 +77,7 @@ SESSIONS = ("parked-1s", "drive-100ms") if os.environ.get("OBS_LIB") else record
 NAV_BYTES = 8200  # sizeof(struct nav)
 STORE_BYTES = 20808  # sizeof(struct eph_store)
 RX_BYTES = 93064  # sizeof(struct obs_rx) with its 32 slots
-RULES, LATCHES = 88, 17  # the model's cases on the observations and on the latches
+RULES, LATCHES = 89, 17  # the model's cases on the observations and on the latches
 FIX_BYTES = 4896  # sizeof(struct fix_state) with its 32 satellites
 FIXES = 41  # the model's cases on the fix that need no recording
 FROZEN = "loops/frozen"
@@ -184,7 +184,8 @@ class Store:
 
 
 def same_epoch(got, want) -> bool:
-    """Whether two epochs are one in every field, a double by its bits."""
+    """Whether two epochs are one in every field, a double by its value and its zero's
+    sign (`float.hex`: one not-a-number is like another)."""
     if got is None or want is None:
         return got is None and want is None
     if (got.seq, got.sample, got.ms, got.week) != (want.seq, want.sample, want.ms, want.week):
@@ -467,7 +468,7 @@ globals().update(DECODE_CASES | STORE_CASES | RULES_CASES | LATCH_CASES | FIX_CA
 
 
 def test_the_model_s_cases_are_run():
-    # by number, so that a case renamed or marked in the model's files is missed here
+    # by number, so that a case renamed or marked in the model's files is noticed here
     assert len(DECODE_CASES) == 42 and len(STORE_CASES) == 28
     assert not set(DECODE_CASES) & set(STORE_CASES)
     # and a case run from here goes through the core: its dumps and its blocks are counted
@@ -1586,6 +1587,37 @@ def test_the_queue_holds_four_sets(obs):
     assert same_records(core.rx.ready(), want) and core.rx.skipped == 1
 
 
+def test_every_slot_started_and_a_set_that_waits_for_the_last(obs):
+    slots = {slot: ("L1CA", 32 - slot) for slot in range(obs.slots)}
+    assert len(slots) == 32
+
+    def channels() -> Channels:
+        ch = Channels(slots)
+        for slot, (_, prn) in slots.items():
+            ch.load(slot, *R.l1(prn), start=750 * slot, doppler=100.0 * slot - 1_500.0)
+        return ch
+
+    ref, core, waited, seen = ByTheModel(channels()), ByTheCore(obs, channels()), 0, []
+    for i, s in enumerate(STROBES[:60]):
+        new = core.ch.under_way(31, s) >= core.fed[31]
+        core.served(s, only=range(31))
+        core.rx.set(i, s, core.ch.latches(s))
+        if new:  # every result is there but the last slot's
+            assert core.rx.ready() == []
+            waited += 1
+        core.served(s)
+        want = ref.set(i, s, ref.ch.latches(s))
+        got = core.rx.ready()
+        assert same_records(got, want), i
+        seen += got
+    assert waited == 60
+    assert [r[1] for r in seen if r[0] == obslib.OBS_EVENT] == [(rules.EVT_CLOCK_SET, -1)]
+    epochs = [r[1] for r in seen if r[0] == obslib.OBS_EPOCH]
+    assert len(epochs) == 48  # a strobe in five is off the grid
+    assert all([c.prn for c in e.cells] == list(range(1, 33)) for e in epochs)
+    assert all(c.phase is not None for c in epochs[-1].cells)
+
+
 def test_a_latch_set_that_cannot_be_and_slots_it_leaves_out(obs):
     ref, core = ByTheModel(four_channels()), ByTheCore(obs, four_channels())
 
@@ -2325,6 +2357,32 @@ def test_an_epoch_with_more_cells_than_slots_has_no_frame(obs):
         assert set(out) == {obslib.GUARD}
     e.count = obs.slots
     assert obs.lib.olog_epoch(out, room, byref(e)) == obs.log_max
+
+
+def test_what_the_core_writes_of_an_epoch_the_model_would_not(obs):
+    # the model's writer refuses a value that is no number and a week of 65,535; the core
+    # writes what it is given, and the reader gives the value back and reads no week
+    cell = rules.Cell("G", 4, "L1CA", 21_234_567.125, -1234.5, 1500.25, 44.5, 1, 0x21, False)
+    room = 1 << 12
+    for bad in (nan, inf, -inf):
+        for field in ("pseudorange", "phase", "doppler", "cn0"):
+            given = rules.EpochRecord(1, 2, 3, 2400, (replace(cell, **{field: bad}),))
+            with pytest.raises(ValueError, match="not a number"):
+                obslog.encode(obslog.REC_EPOCH, given)
+            e = obslib.epoch_c(obs, given)
+            out = (ctypes.c_uint8 * room)()
+            n = obs.lib.olog_epoch(out, room, byref(e))
+            records, text, dropped = obslog.parse(bytes(out[:n]))
+            (back,) = obslog.epochs(records)
+            assert (text, dropped) == (b"", []) and same_epoch(back, given), (field, bad)
+    e = obslib.epoch_c(obs, rules.EpochRecord(1, 2, 3, 2400, (cell,)))
+    e.week = 0xFFFF
+    with pytest.raises(ValueError, match="week"):
+        obslog.encode(obslog.REC_EPOCH, rules.EpochRecord(1, 2, 3, 0xFFFF, (cell,)))
+    out = (ctypes.c_uint8 * room)()
+    n = obs.lib.olog_epoch(out, room, byref(e))
+    (back,) = obslog.epochs(obslog.parse(bytes(out[:n]))[0])
+    assert same_epoch(back, rules.EpochRecord(1, 2, 3, None, (cell,)))
 
 
 def test_the_library_s_sincos_is_its_sin_and_cos():

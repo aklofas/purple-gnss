@@ -8,7 +8,9 @@ differ in what they give, the cell falls in a named class, and the count of each
 pinned:
 
 - `before`: `pyrx` gives an observation before the receiver's clock is set or the slot has
-  its time (it carries a time back to a track's first epochs);
+  its time (it carries a time back to a track's first epochs). The receiver is asked at
+  every such strobe which of the two it lacked, and a cell it withheld with both is no
+  cell of this class;
 - `window-start`, `window-shift`, `window-tail`: `pyrx` judges an epoch by the lock window
   it lies in, the receiver by the last one that closed (none has in a track's first
   second; the last window of a track never closes for `pyrx`);
@@ -22,10 +24,18 @@ pinned:
 - `first-phase`: the receiver's first phase of a slot carries the bit, `pyrx`'s first
   came earlier;
 - `other`, which is empty.
+
+A cell is of a class only when it has the shape the class's rule gives it: in a window
+class each side gives the phase by its own window and by nothing else, and in `half-cycle`
+the receiver's cell without a phase says so. The recordings have cells of `before`,
+`window-tail` and `first-phase` in every session that has a second window, of `half-cycle`
+and `fade-flag` on the drive at 100 ms alone, and none of `window-start` or
+`window-shift`, which cells made by hand hold.
 """
 
 from collections import Counter
 from functools import cache
+from typing import ClassVar
 
 import freeze_set
 import numpy as np
@@ -36,7 +46,7 @@ from pyrx.gpstime import C_LIGHT
 from pyrx.observables import PLI_LOCKED, code_starts
 
 from fpgamodel import session
-from fpgamodel.obs import CAUSE_FIRST, LLI_HALF_CYCLE, LLI_SLIP, WEEK_MS
+from fpgamodel.obs import CAUSE_FIRST, LLI_HALF_CYCLE, LLI_SLIP, WEEK_MS, Clock, Receiver
 
 pytestmark = pytest.mark.needs_captures
 
@@ -67,31 +77,71 @@ TABLE = {
         "E5A": {"cells": 2863, "phases": 2863, "same": 2796, "before": 1232, "window-tail": 60, "first-phase": 7},
     },
 }  # fmt: skip
+# Of the cells of `before`, those at a strobe where the clock was set and the slot had not
+# its time; every other one came before the clock
+UNTIMED = {"drive-1s": {"L1CA": 8, "L5": 1}, "drive-100ms": {"L1CA": 84, "L5": 12}}
+
+
+class Watched(Receiver):
+    """A receiver that notes, for every strobe on a whole millisecond and every slot the
+    strobe holds, what the slot lacked for a cell once the strobe was taken: "clock" (the
+    clock is not set), "time" (an L1 slot that no tag has reached, a pilot that has had no
+    time) or "" (neither)."""
+
+    by: ClassVar[Clock | None] = None  # the clock that names the strobes: the header's
+    lacked: ClassVar[dict] = {}  # (slot, ms of the week) to what it lacked
+
+    def strobe(self, seq, sample, sampled, late=False):
+        out = super().strobe(seq, sample, sampled, late)
+        ms, part = self.by.at(sample)
+        if part == 0:
+            for slot, sm in sampled.items():
+                x = self.slots[slot]
+                if self.clock is None:
+                    lacks = "clock"
+                elif x.signal == "L1CA":
+                    lacks = "" if x.rules.state(sm.n).tags else "time"
+                else:
+                    lacks = "" if x.was_named else "time"
+                self.lacked[slot, ms % WEEK_MS] = lacks
+        return out
 
 
 def classify(
-    a, c, lock: np.ndarray, k: int, earlier_differs: bool, started: bool, flag: bool = False
+    a,
+    c,
+    lock: np.ndarray,
+    k: int,
+    earlier_differs: bool,
+    started: bool,
+    flag: bool = False,
+    lacks: str | None = "clock",
 ) -> str:
     """The class of a cell the two sides do not give alike. `a` is `pyrx`'s (pseudorange,
     phase, Doppler, C/N0, indicator) or None, `c` the rules' cell or None, `lock` the
     track's lock value by epoch, `k` the epoch under way; `earlier_differs` says that
     the phases before this one were not given at the same epochs, `started` that the
     rules have given a cell of this slot before, `flag` that `pyrx`'s fade flag was up at
-    an epoch from its phase before to this one."""
+    an epoch from its phase before to this one, `lacks` what the receiver's slot lacked
+    at the strobe (`Watched`; None when no strobe held the slot)."""
     if a is None or (c is None and started):
         return "other"
     if c is None:
-        return "before"
+        return "before" if lacks else "other"
     closed = k // WINDOW * WINDOW - 1  # the last epoch of the last window that has closed
     in_window = bool(lock[k] >= PLI_LOCKED)
     by_closed = closed >= 0 and bool(lock[closed] >= PLI_LOCKED)
+    a_phase, a_lli = not np.isnan(a[1]), int(a[4])
     if in_window != by_closed:
+        # each side gives the phase by its own window, and by nothing else
+        if a_phase != in_window or (c.phase is not None) != by_closed:
+            return "other"
         if closed < 0:
             return "window-start"
         return "window-tail" if np.isnan(lock[k]) else "window-shift"
-    a_phase, a_lli = not np.isnan(a[1]), int(a[4])
     if c.lli & LLI_HALF_CYCLE:
-        return "half-cycle"
+        # the receiver withholds the phase and says so, where `pyrx` gives it
+        return "half-cycle" if c.phase is None and a_phase else "other"
     if a_lli & LLI_HALF_CYCLE:
         return "other" if c.phase is not None else "half-cycle"
     if a_phase and c.phase is not None and (a_lli ^ c.lli) == LLI_SLIP:
@@ -107,13 +157,21 @@ def classify(
 @cache
 def compared(name: str):
     """(The counts by signal, the cells in `other`, the largest pseudorange difference in
-    units of the rounding of `pyrx`'s time, the epochs) of a session's comparison."""
+    units of the rounding of `pyrx`'s time, the header and the epochs, the cells of
+    `before` whose slot lacked its time alone by signal) of a session's comparison."""
     set_name, grid = record_sessions.parse(name)
     rx0_ms, cells = record_sessions.baseline_cells(name)
     tracks = record_sessions.frozen_tracks(set_name)
     first = freeze_set.first_sample(set_name) + grid * P
     header = record_sessions.header_of(name, rx0_ms + first // P, first, {})
-    epochs = session.from_tracks(header, tracks)
+    Watched.by, Watched.lacked = header.clock, {}
+    real, session.Receiver = session.Receiver, Watched
+    try:
+        epochs = session.from_tracks(header, tracks)
+    finally:
+        session.Receiver = real
+    lacked, slot_of = Watched.lacked, {t: slot for slot, (t, _) in enumerate(header.tracks)}
+    untimed = Counter()
     mine = {}
     for e in epochs:
         for c in e.cells:
@@ -153,8 +211,10 @@ def compared(name: str):
                 count["same"] += 1
             else:
                 flag = faded is not None and bool(faded[a_last_k:k].any())
-                kind = classify(a, c, tr.phase_lock, k, a_last != c_last, started, flag)
+                lacks = lacked.get((slot_of[track], ms))
+                kind = classify(a, c, tr.phase_lock, k, a_last != c_last, started, flag, lacks)
                 count[kind] += 1
+                untimed[signal] += kind == "before" and lacks == "time"
                 if kind == "other":
                     other.append((track, ms, a, c))
             if a is not None and not np.isnan(a[1]):
@@ -162,26 +222,26 @@ def compared(name: str):
             if c is not None and c.phase is not None:
                 c_last = ms
             started = started or c is not None
-    return counts, other, worst, (header, epochs)
+    return counts, other, worst, (header, epochs), +untimed
 
 
 @pytest.mark.parametrize("name", record_sessions.NAMES)
 def test_every_cell_is_the_same_or_of_a_named_class(captures, name):
-    counts, other, worst, _ = compared(name)
+    counts, other, worst, _, untimed = compared(name)
     for signal, count in counts.items():
         print(f"{name} {signal}: " + ", ".join(f"{k} {v}" for k, v in sorted(count.items())))
     print(f"{name}: pseudoranges apart by at most {worst:.2f} roundings of pyrx's time")
     assert other == []
     assert {signal: dict(count) for signal, count in counts.items()} == TABLE[name]
+    assert dict(untimed) == UNTIMED.get(name, {})
     assert worst <= 3.0
 
 
 @pytest.mark.parametrize("name", record_sessions.NAMES)
 def test_the_clock_the_rules_set_is_pyrx_s(captures, name):
     # every epoch's time is the header's clock at its strobe, and the header's is pyrx's
-    rx0_ms, _ = record_sessions.baseline_cells(name)
+    # (`compared` makes the header from `pyrx`'s clock at sample 0)
     header, epochs = compared(name)[3]
-    assert header.clock.ms_at(0) == rx0_ms
     assert epochs and all(e.ms == header.clock.at(e.sample)[0] % WEEK_MS for e in epochs)
     assert all(e.ms % header.grid_ms == 0 for e in epochs)
 
@@ -195,14 +255,27 @@ def test_the_classes_by_made_cells():
 
     given, held = (1.0, 2.0, 3.0, 4.0, 0), (1.0, np.nan, 3.0, 4.0, 1)
     assert classify(given, None, lock, 500, False, False) == "before"
+    assert classify(given, None, lock, 500, False, False, lacks="time") == "before"
+    # withheld with the clock set and the slot's time there, or at no strobe: no class
+    assert classify(given, None, lock, 500, False, False, lacks="") == "other"
+    assert classify(given, None, lock, 500, False, False, lacks=None) == "other"
     assert classify(given, None, lock, 500, False, True) == "other"
     assert classify(None, Cell(2.0, 0), lock, 500, False, False) == "other"
     assert classify(given, Cell(None, 0), lock, 500, False, False) == "window-start"
     assert classify(held, Cell(2.0, 0), lock, 1500, False, False) == "window-shift"
     assert classify(given, Cell(None, 0), lock, 2500, False, False) == "window-shift"
     assert classify(held, Cell(2.0, 0), lock, 3200, False, False) == "window-tail"
+    # in a window class each side gives its phase by its own window: not both, not
+    # neither, not the other way about
+    assert classify(given, Cell(2.0, 0), lock, 500, False, False) == "other"
+    assert classify(held, Cell(None, 0), lock, 1500, False, False) == "other"
+    assert classify(given, Cell(None, 0), lock, 1500, False, False) == "other"
+    assert classify(given, Cell(2.0, LLI_SLIP), lock, 3200, False, False) == "other"
     lock[:] = 0.9
     assert classify(given, Cell(None, LLI_HALF_CYCLE), lock, 1500, False, False) == "half-cycle"
+    # the half-cycle bit on a phase that is given, or where `pyrx` gives none: no class
+    assert classify(given, Cell(2.0, LLI_HALF_CYCLE), lock, 1500, False, False) == "other"
+    assert classify(held, Cell(None, LLI_HALF_CYCLE), lock, 1500, False, False) == "other"
     assert (
         classify((1.0, np.nan, 3.0, 4.0, 2), Cell(None, 0), lock, 1500, False, False)
         == "half-cycle"

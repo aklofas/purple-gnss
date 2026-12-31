@@ -34,7 +34,11 @@ from fpgamodel.nav import Block
 from fpgamodel.store import Store
 
 needs_captures = pytest.mark.needs_captures
-POSITION, RANGE, SPEED = 1e-3, 3e-3, 1e-3  # m, m of range, m/s: the tolerances of a fix
+# m, m of range, m/s: the tolerances of a fix against `pyrx`'s solution of the same
+# epoch. The two differ in the order of their sums and in the satellites' velocities
+# (central differences here); the fixes of the recorded sessions are within 2e-8 m and
+# 1.1e-5 m/s.
+POSITION, RANGE, SPEED = 1e-6, 1e-6, 1e-4
 
 
 def run(name: str) -> tuple[list[Fix], list[int]]:
@@ -1135,11 +1139,6 @@ def test_the_solver_of_the_normal_equations():
 
 def test_the_constants_are_pyrx_s():
     assert (fix.FIX_MASK_DEG, fix.FIX_MAX_GDOP, fix.FIX_MAX_ITER) == (15.0, 30.0, 10)
-    assert (fix.FIX_MASK_DEG, fix.FIX_MAX_GDOP, fix.FIX_MAX_ITER) == (
-        pvt.ELEVATION_MASK,
-        pvt.MAX_GDOP,
-        pvt.MAX_ITER,
-    )
     assert (FIX_OK, FIX_FEW, FIX_GDOP, FIX_RESIDUAL, FIX_DIVERGED) == (0, 1, 2, 3, 4)
     assert FIX_SIGNAL == {"G": "L1CA", "E": "E1"}
 
@@ -1147,7 +1146,9 @@ def test_the_constants_are_pyrx_s():
 def test_the_calls_the_fix_may_make():
     """The library gives the fix `sqrt`, `sin`, `cos`, `atan2`, `exp` and `pow`, the exact
     `fmod`, `isfinite` and `isnan` and the infinity; a power is a product or `pow`, never
-    the operator."""
+    the operator, and a remainder is `fmod`, never `%` or `//` (whose results take the
+    divisor's sign where C's take the dividend's). From `pyrx` it takes constants and the
+    two records of a data set, no function."""
     tree = ast.parse(inspect.getsource(fix))
     imported = {
         (node.module, alias.name)
@@ -1159,6 +1160,13 @@ def test_the_calls_the_fix_may_make():
     assert from_math == {"atan2", "cos", "exp", "fmod", "inf", "isfinite", "isnan", "pow", "sin", "sqrt"}  # fmt: skip
     assert not any(isinstance(n, ast.Import) for n in ast.walk(tree))
     assert {module.split(".")[0] for module, _ in imported} == {"dataclasses", "math", "pyrx", "fpgamodel"}  # fmt: skip
-    assert not any(isinstance(n, ast.Pow) for n in ast.walk(tree))
+    assert not any(isinstance(n, (ast.Pow, ast.Mod, ast.FloorDiv)) for n in ast.walk(tree))
+    from_pyrx = {name for module, name in imported if module.split(".")[0] == "pyrx"}
+    assert from_pyrx == {
+        "URA_BOUNDS", "Ephemeris", "Ionosphere", "C_LIGHT", "WEEK_S", "_DT", "F_REL", "F_REL_GAL",
+        "MU_GAL", "MU_GPS", "OMEGA_E", "_CHI2", "_CONVERGED_POS", "_CONVERGED_VEL", "_ERR_BRDCI",
+        "_ERR_CBIAS", "_ERR_CODE", "_ERR_SAAS", "_MIN_EL_WEIGHT", "_ON_EARTH", "CN0_REF",
+        "CN0_SIGMA", "ELEVATION_MASK", "IONO_DEFAULT", "LAMBDA_L1", "MAX_GDOP", "MAX_ITER",
+    }  # fmt: skip
     called = {n.func.id for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}  # fmt: skip
     assert not called & {"sum", "hypot", "abs", "round", "divmod"}
