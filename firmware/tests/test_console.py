@@ -10,6 +10,7 @@ import pytest
 from conftest import FIRMWARE
 
 from hostcc import host_cc
+from linklib import BAD_CRC, NOT_READY
 
 sys.path.insert(0, str(FIRMWARE / "tools"))
 
@@ -191,18 +192,26 @@ def test_two_contexts_write_and_send_and_every_byte_goes_out_once_in_order(conso
     assert len(given) > 150 and len(own) > 50 and len(told) > KEPT
 
 
+def _bare_shell(tmp_path) -> list[str]:
+    """The object of the service program's shell without a kernel, built with the chain as
+    bare.o, and the compiler's include options for what is linked with it. The board is
+    the host simulation's, which ends a program at its first pause and sends a frame as a
+    line on the standard output."""
+    gen_service.BUILD = tmp_path
+    gen_service.main(["2000", "--short", "2", "--long", "1", "--short-len", "64", "--long-len", "128"])
+    include = [f"-I{TARGET}", f"-I{FIRMWARE / 'link'}", f"-I{FIRMWARE / 'core'}", f"-I{tmp_path}"]
+    host_cc("-c", "-DSERVICE_OBS=1", *include, "-o", tmp_path / "bare.o", TARGET / "service_bare.c")
+    return include
+
+
 @pytest.mark.parametrize("waits", [1, 0])
 def test_the_bare_shell_refuses_the_chain_on_a_board_whose_console_waits(tmp_path, waits):
     # With the chain a second's text is more than the port carries, and text without room
     # waits for the port: in the loop without a kernel that wait would be between two dumps.
     # On a board whose console waits the program says so and opens no session; on one that
-    # takes everything at once it runs. The board here is the host simulation's, which
-    # ends a program at its first pause and sends a frame as a line on the standard output.
-    gen_service.BUILD = tmp_path
-    gen_service.main(["2000", "--short", "2", "--long", "1", "--short-len", "64", "--long-len", "128"])
+    # takes everything at once it runs.
+    include = _bare_shell(tmp_path)
     (tmp_path / "chain.c").write_text("int obsx_work(void) { return 0; }\n")
-    include = [f"-I{TARGET}", f"-I{FIRMWARE / 'link'}", f"-I{FIRMWARE / 'core'}", f"-I{tmp_path}"]
-    host_cc("-c", "-DSERVICE_OBS=1", *include, "-o", tmp_path / "bare.o", TARGET / "service_bare.c")
     host_cc(f"-DCOSIM_CONSOLE_WAITS={waits}", *include, "-o", tmp_path / "service", tmp_path / "bare.o",
             tmp_path / "chain.c", TARGET / "service.c", FIRMWARE / "tests" / "cosim" / "board_cosim.c",
             *sorted((FIRMWARE / "link").glob("*.c")), "-lm")  # fmt: skip
@@ -216,3 +225,50 @@ def test_the_bare_shell_refuses_the_chain_on_a_board_whose_console_waits(tmp_pat
     else:
         # the session's first frame, which nothing here answers
         assert run.returncode == 3 and run.stdout.startswith("R ") and "REFUSED" not in " ".join(lines)
+
+
+# the link and the service of a shell whose session does not open: nothing but the
+# opening may be called, and a call of anything else ends the program with 9
+NO_SESSION = """
+#include <stdlib.h>
+#include "board.h"
+#include "service.h"
+const struct link_config LINK_CONFIG_DEFAULT;
+int link_init(const struct link_transport *transport, uint8_t *frame, int quad, const struct link_config *config)
+{
+    (void)transport, (void)frame, (void)quad, (void)config;
+    return LINK_OK;
+}
+int link_open(struct link_session *s) { (void)s; return OPEN_STATUS; }
+int service_setup(const struct link_session *s, int (*irq_level)(void), int (*irq_capture)(link_ticks *t),
+                  uint32_t ticks_per_edge)
+{
+    (void)s, (void)irq_level, (void)irq_capture, (void)ticks_per_edge;
+    exit(9);
+}
+int service_pass(void) { exit(9); }
+int service_second(void) { exit(9); }
+void service_print(void) { exit(9); }
+int service_done(void) { exit(9); }
+void link_service_stop(void) { exit(9); }
+int obsx_work(void) { exit(9); }
+"""
+
+
+@pytest.mark.parametrize("status", [NOT_READY, BAD_CRC])
+def test_the_bare_shell_says_that_no_session_opened(tmp_path, status):
+    # a core that does not answer, or answers with another identity: the shell names the
+    # status the opening ended with, sets nothing up and tries again after its pause, at
+    # which the host's board ends the program
+    include = _bare_shell(tmp_path)
+    (tmp_path / "none.c").write_text(NO_SESSION)
+    host_cc(f"-DOPEN_STATUS={status}", *include, "-o", tmp_path / "service", tmp_path / "bare.o",
+            tmp_path / "none.c", FIRMWARE / "tests" / "cosim" / "board_cosim.c")  # fmt: skip
+    console = tmp_path / "console"
+    run = subprocess.run([tmp_path / "service"], env={"COSIM_CONSOLE": str(console)}, stdin=subprocess.DEVNULL,
+                         capture_output=True, text=True, check=False)  # fmt: skip
+    assert (run.returncode, run.stdout) == (0, "")
+    assert console.read_text().splitlines()[1:] == [
+        "OPTIONS nucleo-evn-service host simulation KERNEL 0x00000000",
+        f"OPEN_FAILED 0x{status:08X}",
+    ]

@@ -277,10 +277,18 @@ int link_service_pass(void)
     return LINK_OK;
 }
 
+static int counters_status_;
+
+/* how the reads of the link's counters end from now on */
+void service_host_counters(int status)
+{
+    counters_status_ = status;
+}
+
 int link_counters(struct link_counters *out)
 {
     memset(out, 0, sizeof *out);
-    return LINK_OK;
+    return counters_status_;
 }
 
 static uint32_t read_failures_;

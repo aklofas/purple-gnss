@@ -307,6 +307,28 @@ SECONDS = 6  # of a run of the program on the host
 SANITIZE = bool(os.environ.get("HOST_SANITIZE"))
 
 
+def excerpts() -> list:
+    """The streams of the loops' excerpts as the generator reads them: (header, records)
+    of each, in the excerpts' order."""
+    import gen_excerpt
+    from fpgamodel import stream
+
+    record = Path(os.environ["PYRX_CAPTURES"]) / "loops" / "record"
+    return [stream.read(record / f"{name}.stream") for name in gen_excerpt.STREAMS]
+
+
+def excerpt_session(hz: int, dumps: int | None = None, tracks=None) -> tuple:
+    """What the generator makes the observation chain's excerpt from: the session's
+    header, its latch sets and the tracks' streams by name."""
+    import gen_session
+    from fpgamodel import session, stream
+
+    record = Path(os.environ["PYRX_CAPTURES"]) / "loops" / "record"
+    header, sets = session.read(record / "sessions" / "parked-100ms.session")
+    header, sets = gen_session.excerpt(header, sets, hz, dumps, tracks or gen_session.TRACKS)
+    return header, sets, {name: stream.read(record / f"{name}.stream") for name, _ in header.tracks}
+
+
 class Program:
     """The service program on the host without a link (`service_host.c` stands in for the
     board and for the link): its slots and, with the loops, its excerpts are generated into
@@ -316,12 +338,13 @@ class Program:
 
     The slots are two with a short code and one with a long code, so that with the loops
     slot 0 runs the L1 C/A excerpt, slot 1 the L5 one and slot 2 the E5a one. `damage`
-    changes the generated excerpts' text before the build. The clock moves `step` ticks
-    each time the program reads it.
+    is given the excerpts' streams (`excerpts`) and returns the ones the program is built
+    with instead. The clock moves `step` ticks each time the program reads it.
 
     With `obs`, observations a second, the program has ten slots and runs the observation
     chain on the session excerpt of `obs_tracks`, cut at `obs_dumps` (the generator's own
-    when None); `obs_damage` changes the generated session's text before the build.
+    when None); `obs_damage` is given the excerpt's session (the three of
+    `excerpt_session`) and returns the one the program is built with instead.
     With `set_read` the program asks for the latch sets as well. With `edge`, the ticks
     between two edges of the event input, the program measures the clocks' ratio from the
     core's stamps, which `stamps` answers: an edge a stamp read and `sample_hz` samples a
@@ -364,16 +387,15 @@ class Program:
                 gen_excerpt.BUILD = directory
                 gen_excerpt.main([str(excerpt_dumps)])
                 if damage:
-                    header = directory / "excerpt.h"
-                    header.write_text(damage(header.read_text()))
+                    (directory / "excerpt.h").write_text(gen_excerpt.header(excerpt_dumps, damage(excerpts())))
                 sources += [TARGET / "service_loops.c", FIRMWARE / "core" / "loop.c"]
             if obs:
                 record = Path(os.environ["PYRX_CAPTURES"]) / "loops" / "record" / "sessions"
                 gen_session.BUILD = directory
                 gen_session.generate(record / "parked-100ms.session", obs, obs_dumps, obs_tracks or gen_session.TRACKS)
                 if obs_damage:
-                    header = directory / "session.h"
-                    header.write_text(obs_damage(header.read_text()))
+                    text, _ = gen_session.header_text(*obs_damage(*excerpt_session(obs, obs_dumps, obs_tracks)))
+                    (directory / "session.h").write_text(text)
                 core = sorted((FIRMWARE / "core").glob("*.c"))
                 sources += [TARGET / "service_obs.c", *(c for c in core if c not in sources)]
             host_cc(

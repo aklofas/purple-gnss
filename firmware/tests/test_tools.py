@@ -22,6 +22,8 @@ import pytest
 from conftest import FIRMWARE
 
 from hostcc import host_cc
+from linklib import OK, TIMEOUT
+from servicelib import Program
 
 sys.path.insert(0, str(FIRMWARE / "tools"))
 
@@ -1331,6 +1333,24 @@ def test_a_marked_slot_is_compared_up_to_its_mark():
     late = marked(service_console(), 3, 9)
     late = replaced(late, s_line(1, 3, crc=0xDEADBEEF, marks=1), s_line(1, 3, crc=0xDEADBEEF))
     assert judge_service(late).status == 1
+
+
+def test_the_program_s_line_of_counters_it_could_not_read_does_not_hold(tmp_path):
+    # the line as the program itself prints it, on the host, in a second whose read of the
+    # link's counters failed: both words all ones
+    p = Program(tmp_path / "counters", loops=0)
+    p.lib.service_host_counters(TIMEOUT)
+    (unread,) = (line for line in p.second() if line.startswith("L "))
+    p.lib.service_host_counters(OK)
+    (read,) = (line for line in p.second() if line.startswith("L "))
+    assert unread.split()[:4] == ["L", word(1), word(M32), word(M32)]
+    assert read.split()[:4] == ["L", word(2), word(0), word(0)]
+    good = service_console()
+    v = judge_service(replaced(replaced(good, l_line(1), unread), l_line(2), read))
+    assert (v.holds, v.no_verdict) == (False, False)
+    assert v.reasons == ["second 1: LINK_STATUS 0xFFFFFFFF", "second 1: LINK_STATUS2 0xFFFFFFFF"]
+    # and the same console with the line of a second it could read holds
+    assert judge_service(replaced(good, l_line(2), read)).holds
 
 
 def test_a_gap_a_mark_an_overload_or_a_moved_counter_does_not_hold():
