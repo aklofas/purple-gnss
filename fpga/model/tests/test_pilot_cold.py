@@ -100,6 +100,29 @@ def test_the_search_opens_at_1500_on_a_ring_of_100(spec, prn, polarity):
     assert (results[-1].sync_origin, results[-1].sync_polarity) == (SYNC - length, polarity)
 
 
+@pytest.mark.parametrize("lost", [None, 1437])
+def test_the_search_s_lock_sums_run_in_the_order_of_the_dumps(lost):
+    # real prompts, as pyrx's: the oldest four of the hundred are three of size one in
+    # phase and one in quadrature, the 96 after them are small with twice the size in
+    # quadrature. Summed in the dumps' order no small term moves the sums of 2 and 4, and
+    # I^2 - Q^2 is half the power exactly; summed newest first the small terms add up
+    # before the large ones and it is under half. The ring is full at 1500, or 100 dumps
+    # after a lost one, with its oldest prompt then in the middle of the list.
+    first = 1401 if lost is None else lost + 1
+    code = L5.secondary(18)
+    dumps = scripted.tone(first + 99)
+    for n in range(100):
+        ip, qp = ((1.0, 0.0), (1.0, 0.0), (1.0, 0.0), (0.0, 1.0))[n] if n < 4 else (2.0**-28, 2.0**-27)
+        if n >= 80:
+            ip *= int(code[n - 80])
+        dumps[first - 1 + n] = Dump(first + n, 0, 0, ip, qp, 0, 0, 0)
+    loop = _loop()
+    results = [loop.update(d, int(d.epoch == first and lost is not None)) for d in dumps if d.epoch != lost]
+    assert [r.epoch for r in results if r.events & EV_SYNC] == [first + 99]
+    assert (results[-1].sync_origin, results[-1].sync_polarity) == (first + 79, 1)
+    assert loop._ring_at == (0 if lost is None else (first + 99 - 1) % 100)
+
+
 def test_the_search_asks_phase_lock_of_the_last_100_prompts():
     # the prompts of the epochs 1401 to 1486 in quadrature, but for 1461: the code matches
     # at 1520 and 1540, but of the last 100 prompts 35 and 55 are in phase, so that
@@ -230,6 +253,11 @@ def test_a_start_the_loop_cannot_take_is_refused():
             Tracker(FS, 6e6, doppler, cn0)
         with pytest.raises(ValueError, match="finite"):
             PilotTracker(L5, 18, FS, 0.0, doppler, cn0)
+    # a sample rate without end, under which every carrier would be inside the half
+    with pytest.raises(ValueError, match="finite sample rate"):
+        Tracker(inf, 6e6, 100.0)
+    with pytest.raises(ValueError, match="finite sample rate"):
+        PilotTracker(L5, 18, inf, 0.0, 100.0)
     # a carrier at or past half the sample rate, either way
     for f_if, doppler in ((12e6, 0.0), (11.9e6, 0.2e6), (-11.9e6, -0.1e6)):
         with pytest.raises(ValueError, match="half the sample rate"):

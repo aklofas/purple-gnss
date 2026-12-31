@@ -375,7 +375,7 @@ int loop_init(struct loop *l, const struct loop_config *c)
         return -1;
     if (LOOP_CODES[c->signal].n_sec && loop_secondary(&LOOP_CODES[c->signal], c->prn) == NULL)
         return -1;
-    if (!isfinite(c->doppler) || !isfinite(c->cn0))
+    if (!isfinite(c->doppler) || !isfinite(c->cn0) || !isfinite(c->fs))
         return -1;
     if (!(fabs(c->f_if + c->doppler) < 0.5 * c->fs))
         return -1;

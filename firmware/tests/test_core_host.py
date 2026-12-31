@@ -450,6 +450,8 @@ def test_a_start_the_loop_cannot_take_is_refused(core):
         (FS, 12e6, 0.0, 45.0), (FS, 11.9e6, 0.2e6, 45.0), (FS, -11.9e6, -0.1e6, 45.0),
         # an IF or a sample rate that is no number, or no rate
         (FS, nan, 0.0, 45.0), (nan, F_IF, 0.0, 45.0), (0.0, 0.0, 0.0, 45.0), (-FS, F_IF, 0.0, 45.0),
+        # a sample rate without end, under which every carrier would be inside the half
+        (inf, F_IF, 0.0, 45.0), (inf, 0.0, 0.0, 45.0), (-inf, F_IF, 0.0, 45.0),
         # a chip rate the sample rate cannot step
         (CA_CHIP_RATE, 0.0, 0.0, 45.0), (0.9e6, 0.0, 0.0, 45.0),
         # one whose word rounds to the whole turn (the sample rate is 2^-36 of it above)

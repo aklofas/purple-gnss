@@ -220,8 +220,13 @@ def write(path, header: Header, records: np.ndarray) -> None:
         raise ValueError(f"no stream of version {header.version}")
     if records.dtype != RECORDS[header.version]:
         raise ValueError(f"the records are not those of version {header.version}")
+    if records.ndim != 1:
+        raise ValueError(
+            f"the records are a list, one after the other, not an array of shape {records.shape}"
+        )
     signal, tools = header.signal.encode(), header.tools.encode()
-    if not 0 < len(signal) <= 8 or len(tools) > 64:
+    # a field is padded with zero bytes: text that ends in one would read back shorter
+    if not 0 < len(signal) <= 8 or len(tools) > 64 or signal.endswith(b"\0") or tools.endswith(b"\0"):
         raise ValueError("the signal's name or the tools' text does not fit the header")
     sources = [bytes.fromhex(s) for s in header.sources]
     if len(sources) != 2 or any(len(s) != 32 for s in sources):
@@ -257,9 +262,15 @@ def read(path) -> tuple[Header, np.ndarray]:
         )
     if crc(data[:-4]) != data[-4:]:
         raise ValueError(f"{path}: the CRC does not fit the content: damaged")
+    text = {}
+    for field, what in (("signal", "signal's name"), ("tools", "tools' text")):
+        try:
+            text[field] = h[field].decode()
+        except UnicodeDecodeError as e:
+            raise ValueError(f"{path}: the {what} is not UTF-8") from e
     header = Header(
         version=version,
-        signal=h["signal"].decode(),
+        signal=text["signal"],
         prn=int(h["prn"]),
         fs=float(h["fs"]),
         f_if=float(h["f_if"]),
@@ -267,7 +278,7 @@ def read(path) -> tuple[Header, np.ndarray]:
         cn0_0=float(h["cn0_0"]),
         skip_first=bool(h["skip_first"]),
         sources=tuple(bytes(s).hex() for s in h["sources"]),
-        tools=h["tools"].decode(),
+        tools=text["tools"],
     )
     records = np.frombuffer(data, dtype=dtype, count=int(h["records"]), offset=HEADER.itemsize)
     return header, records.copy()
