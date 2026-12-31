@@ -38,10 +38,11 @@ struct link_transport {
        closing byte). `head` and `data` stay valid until finish returns. */
     void (*start)(const uint8_t head[5], uint8_t *data, uint32_t n_bytes, int write);
     /* Wait for the frame begun last: LINK_OK, or LINK_TIMEOUT after the frame was aborted
-       and the transport made ready for the next one. `timeout`, in ticks, bounds each wait
-       of the transport for its device, not the frame: a transport that moves the bytes
-       itself and is kept from the processor in mid-frame returns LINK_OK for a frame as
-       long as its absence, when it finds the bytes there on its return. */
+       and the transport made ready for the next one, or LINK_BAD_ARG for a frame the
+       board's device cannot carry, of which nothing went out. `timeout`, in ticks, bounds
+       each wait of the transport for its device, not the frame: a transport that moves
+       the bytes itself and is kept from the processor in mid-frame returns LINK_OK for a
+       frame as long as its absence, when it finds the bytes there on its return. */
     int (*finish)(link_ticks timeout);
     link_ticks (*now)(void);
     uint32_t ticks_per_ms;

@@ -48,13 +48,37 @@
 #ifndef OSPI_HEADER_ALT
 #define OSPI_HEADER_ALT 0
 #endif
-/* Drive strength of the data lanes, the GPIO speed setting 0 (slowest edges) to 3 (fastest). */
+/* Drive strength of the data lanes, the GPIO speed setting 0 (slowest edges) to 3
+   (fastest). Setting 0 is for a bench of jumper wires, where faster edges couple into
+   the wires beside them: the data sheet rates it for 12 MHz into 30 or 50 pF and 16 MHz
+   into 10 pF, with edges of up to 13.3 ns into 30 pF (Table 54, 2.7 V and above). A lane
+   at 25 Mbit/s carries 12.5 MHz, so a 25 MHz link at setting 0 is at the table's edge
+   and has no margin of the document's; setting 1 is rated for 60 MHz and more. */
 #ifndef LINK_IO_SPEED
 #define LINK_IO_SPEED 1
 #endif
 
+/* The ticks from `now` to `deadline`, and 0 at the deadline and past it. One reading of
+   the clock gives a wait both its end and its length: the difference of two later
+   readings can be nearly a turn of the counter. */
+static inline link_ticks ospi_ticks_left(link_ticks deadline, link_ticks now)
+{
+    const int32_t left = (int32_t)(deadline - now);
+
+    return left > 0 ? (link_ticks)left : 0u;
+}
+
+/* 1 when the peripheral takes a frame of `n_bytes` data bytes whose address phase is
+   `addr`: the two together may not pass its device size, which is set to 2^32. */
+static inline int ospi_frame_fits(uint32_t addr, uint32_t n_bytes)
+{
+    return (uint64_t)addr + n_bytes <= ((uint64_t)1 << 32);
+}
+
 void ospi_init(int quad);
-/* the transport's start and finish */
+/* the transport's start and finish. The finish is LINK_BAD_ARG, with no frame sent, for
+   a frame the peripheral would refuse (ospi_frame_fits), and LINK_TIMEOUT for one that
+   ended with the peripheral's error flag up: it is given up as one that timed out is. */
 void ospi_start(const uint8_t head[5], uint8_t *data, uint32_t n_bytes, int write);
 int ospi_finish(link_ticks timeout);
 /* How the DMA mover waits for a frame's end. Without a hook it polls a flag against the

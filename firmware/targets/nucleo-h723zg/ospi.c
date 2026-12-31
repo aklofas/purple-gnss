@@ -62,8 +62,10 @@ void ospi_init(int quad)
     OCTOSPI1->CR = 0;
     /* Clock idle low (mode 0), delay block bypassed, 8 CLK of NCS high between commands (the
        slave wants five fabric clocks, 143 ns at the slowest: 250 ns at 32 MHz, 320 ns at
-       25 MHz), device size 2^32 so the byte-based address check never binds on a word
-       index. */
+       25 MHz), device size 2^32 so the byte-based address check does not bind on a word
+       index. One case is left: the address and the data length together past 2^32,
+       which a frame's last header bytes as the low half of the address can reach from
+       register 0xFFFF; ospi_finish refuses it. */
     OCTOSPI1->DCR1 = (31u << OCTOSPI_DCR1_DEVSIZE_Pos) | (7u << OCTOSPI_DCR1_CSHT_Pos)
                    | OCTOSPI_DCR1_DLYBYP;
     OCTOSPI1->DCR2 = (uint32_t)OSPI_PRESCALER << OCTOSPI_DCR2_PRESCALER_Pos;
@@ -92,7 +94,7 @@ static link_ticks deadline_;
 
 static int expired(void)
 {
-    return (int32_t)(board_now() - deadline_) >= 0;
+    return !ospi_ticks_left(deadline_, board_now());
 }
 
 #if OSPI_MOVER_DMA
@@ -167,6 +169,9 @@ static int give_up(void)
     MDMA_Channel0->CCR = 0;
     MDMA_Channel0->CIFCR = CHANNEL_FLAGS;
 #endif
+    /* the reference manual asks for a barrier here: what was written to the peripheral
+       before is finished when the abort is set */
+    __DSB();
     OCTOSPI1->CR |= OCTOSPI_CR_ABORT;
     while (OCTOSPI1->SR & OCTOSPI_SR_BUSY) {
         if (expired()) {
@@ -232,15 +237,18 @@ static int move_by_dma(uint8_t *data, uint32_t n_bytes, uint32_t addr)
     OCTOSPI1->CR |= OCTOSPI_CR_DMAEN;
     __set_PRIMASK(primask);
     while (!done_) {
-        if (expired()) {
+        const link_ticks left = ospi_ticks_left(deadline_, board_now());
+
+        if (!left) {
             return give_up();
         }
         if (wait_) {
-            wait_(deadline_ - board_now());
+            wait_(left);
         }
     }
     OCTOSPI1->CR &= ~OCTOSPI_CR_DMAEN;          /* the channel is at rest */
-    if (failed_ || !(OCTOSPI1->SR & OCTOSPI_SR_TCF)) {
+    /* complete, and without the peripheral's error flag */
+    if (failed_ || (OCTOSPI1->SR & (OCTOSPI_SR_TCF | OCTOSPI_SR_TEF)) != OCTOSPI_SR_TCF) {
         return give_up();
     }
     OCTOSPI1->FCR = OCTOSPI_FCR_CTCF;
@@ -278,6 +286,9 @@ int ospi_finish(link_ticks timeout)
     uint32_t header = OCTOSPI_CCR_ADMODE_0 | OCTOSPI_CCR_ADSIZE_0 | OCTOSPI_CCR_ADSIZE_1;  /* 32 bits, one line */
 #endif
 
+    if (!ospi_frame_fits(addr, n_bytes)) {
+        return LINK_BAD_ARG;                    /* the peripheral would raise its error flag */
+    }
     deadline_ = board_now() + timeout;
     while (OCTOSPI1->SR & OCTOSPI_SR_BUSY) {
         if (expired()) {
@@ -339,6 +350,9 @@ int ospi_finish(link_ticks timeout)
         if (expired()) {
             return give_up();
         }
+    }
+    if (OCTOSPI1->SR & OCTOSPI_SR_TEF) {
+        return give_up();
     }
     OCTOSPI1->FCR = OCTOSPI_FCR_CTCF;
     return LINK_OK;
