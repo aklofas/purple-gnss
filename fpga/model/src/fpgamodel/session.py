@@ -423,7 +423,7 @@ def from_tracks(header: Header, tracks: dict) -> list[EpochRecord]:
         for slot, (name, _) in enumerate(header.tracks)
         if name in tracks
     ]
-    end = max(int(f.starts[-1] * fs) for f in feeds)
+    end = max((int(f.starts[-1] * fs) for f in feeds), default=0)  # no track: no strobe
     epochs = []
     for seq, sample in enumerate(strobes(header, end)):
         ms, part = clock.at(sample)

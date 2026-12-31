@@ -2,15 +2,21 @@
 taken the way firmware takes them) against the same rules on `pyrx`'s reference tracks,
 cell by cell on the same strobes.
 
-Parked, from 5 s into a track, every track is held to a budget: the pseudoranges within
-1 m (L1 C/A) and 0.5 m (the pilots), the phase difference constant within 0.05 cycle and
+Parked, every track that gives a cell is held to a budget: the pseudoranges within 1 m
+(L1 C/A) and 0.5 m (the pilots), the phase difference constant within 0.05 cycle and
 within 0.01 cycle of a whole number of cycles, each side's data or secondary polarity
 applied, the Dopplers within 5 cm/s RMS and the C/N0 within 3 dB. Each track's own limit
-is pinned at one and a half times what it measures, where that is inside the budget.
+is pinned at one and a half times what it measures, where that is inside the budget. The
+budget is said to hold from 5 s into a track; on these sets a slot's first cell comes
+11.7 s in (the clock waits for the first tag), so every cell is under it, a slot's first
+ones too. One track of the parked set gives no cell on either side and is in no table:
+`parked-L5-08`, whose satellite has no L1 slot to take its time from.
 
 On the drive the two sets of loops do not see the same fades: what is pinned there, track
 by track, is what each side gives, the slips each side takes and the cells whose flags
-differ; the model's loop loses PRN 22, which `pyrx`'s holds.
+differ; the model's loop loses PRN 22, which `pyrx`'s holds. The values of the cells both
+sides give are held to limits by signal, the phase difference within each stretch between
+two slips of either side: one and a half times what the drive measures.
 """
 
 from functools import cache
@@ -27,6 +33,9 @@ pytestmark = pytest.mark.needs_captures
 
 C_LIGHT = M_PER_MS * 1000
 FROM_S = 5  # seconds into a track from which the budget holds
+# The budgets are limits chosen before the comparison was run, for what two sets of loops
+# on one parked signal may differ by; they are not what these tracks gave. The pins below
+# are: one and a half times each track's measurement.
 BUDGET_RANGE = {"L1CA": 1.0, "L5": 0.5, "E5A": 0.5}  # m
 BUDGET_PHASE = 0.05  # cycles, the spread of the difference
 BUDGET_ORIGIN = 0.01  # cycles from a whole number
@@ -123,6 +132,17 @@ DRIVE = {
     },
 }
 
+# Drive, per signal, over the cells both sides give: the limits of (pseudorange in m, the
+# spread of the phase difference within a stretch in cycles, Doppler in m/s RMS of a
+# track, C/N0 in dB), one and a half times the largest a track of the two sessions
+# measures. The drive has no budget: in motion the C/N0 of two sets of loops is further
+# apart than the parked 3 dB.
+DRIVE_PINS = {
+    "L1CA": (0.33, 0.023, 0.023, 4.8),
+    "L5": (0.14, 0.013, 0.013, 6.5),
+    "E5A": (0.19, 0.017, 0.027, 5.8),
+}
+
 # Drive: the slots whose track ends within the session, by track
 ENDED = {
     "drive-1s": ["drive-L1CA-06", "drive-L1CA-13", "drive-L1CA-19", "drive-L1CA-22", "drive-L5-13"],
@@ -198,6 +218,36 @@ def measured(name: str) -> dict:
             abs(mean - round(mean)),
             float(np.sqrt(np.mean(dopplers**2))),
             float(np.abs(cn0).max()),
+        )
+    return out
+
+
+def stretched(name: str) -> dict:
+    """Per track of a drive session of which both sides give cells: (pseudoranges apart
+    at most, m; the largest spread of the phase difference within a stretch between two
+    slips of either side, cycles; the largest distance of a stretch's mean from a whole
+    number of cycles; the Dopplers' difference, m/s RMS; the C/N0 apart at most, dB)."""
+    out = {}
+    for track, (run, ref) in by_track(name).items():
+        at = sorted(set(run) & set(ref))
+        if not at:
+            continue
+        signal, _ = session.parse(track)
+        assert all(c[s].phase is not None for s in at for c in (run, ref)), track
+        stretches = [[]]
+        for s in at:
+            if (run[s].lli | ref[s].lli) & LLI_SLIP and stretches[-1]:
+                stretches.append([])
+            stretches[-1].append(s)
+        phases = [np.array([run[s].phase - ref[s].phase for s in st]) for st in stretches]
+        dopplers = np.array([run[s].doppler - ref[s].doppler for s in at])
+        dopplers *= C_LIGHT / SIGNALS[signal].carrier
+        out[track] = (
+            max(abs(run[s].pseudorange - ref[s].pseudorange) for s in at),
+            max(float(p.max() - p.min()) for p in phases),
+            max(abs(float(p.mean()) - round(float(p.mean()))) for p in phases),
+            float(np.sqrt(np.mean(dopplers**2))),
+            max(abs(run[s].cn0 - ref[s].cn0) for s in at),
         )
     return out
 
@@ -278,6 +328,23 @@ def test_an_l5_slot_is_given_the_time_the_second_driver_names(captures, name):
 def test_what_each_side_gives_on_the_drive(captures, name):
     got = counted(name)
     assert got == DRIVE[name]
+
+
+def test_a_drive_track_s_values_are_inside_the_signal_s_pin(captures):
+    worst = {signal: [0.0] * 4 for signal in DRIVE_PINS}
+    for name in DRIVES:
+        got = stretched(name)
+        both_give = {t for t, counts in DRIVE[name].items() if counts[0] and counts[1]}
+        assert set(got) == both_give and len(got) == 12
+        for track, (rng, phase, origin, doppler, cn0) in got.items():
+            signal, _ = session.parse(track)
+            values = (rng, phase, doppler, cn0)
+            assert all(v <= p for v, p in zip(values, DRIVE_PINS[signal], strict=True)), track
+            assert origin <= BUDGET_ORIGIN, track
+            worst[signal] = [max(w, v) for w, v in zip(worst[signal], values, strict=True)]
+    # and a pin is no looser than one and a half times the worst track needs, rounded up
+    for signal, pin in DRIVE_PINS.items():
+        assert all(p <= 1.6 * w for p, w in zip(pin, worst[signal], strict=True)), signal
 
 
 @pytest.mark.parametrize("name", DRIVES)

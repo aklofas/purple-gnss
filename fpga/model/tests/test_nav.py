@@ -533,6 +533,11 @@ def test_lost_dumps_count_as_prompts_of_zero():
     ]
 
 
+# No loop gives a decoder a gap past the limit: a loop ends on it, and the record that
+# says so is not fed. The three cases below hold the decoder's own bound, for a caller
+# that feeds it such a gap all the same.
+
+
 @pytest.mark.parametrize("start", [START, START - PHASE])
 def test_a_longer_gap_starts_the_decoder_over(start):
     # with the bit edges at phase 7 and on the windows' own count, where the committed

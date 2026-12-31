@@ -304,6 +304,12 @@ def made_session(base: int):
     return header, sets, streams
 
 
+def test_the_rules_on_none_of_the_header_s_tracks_give_no_epoch():
+    header, tracks = made_tracks(0.0)
+    assert session.from_tracks(header, {}) == []
+    assert session.from_tracks(header, {"made-L1CA-11": next(iter(tracks.values()))}) == []
+
+
 @pytest.mark.parametrize("base", [0, PASSES])
 def test_a_session_made_by_hand_through_the_rules(base):
     header, sets, streams = made_session(base)

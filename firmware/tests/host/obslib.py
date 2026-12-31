@@ -182,9 +182,9 @@ OBS_NONE, OBS_EVENT, OBS_EPOCH = 0, 1, 2
 
 
 def bits_of(eph: Ephemeris) -> tuple:
-    """A record's fields as values that are equal only when the fields are bit for bit: a
-    field the core holds as a double by its bits, whichever number type the record has it
-    in."""
+    """A record's fields as values that are equal only when the fields are: a field the
+    core holds as a double by its exact value and its zero's sign (`float.hex`: one
+    not-a-number is like another), whichever number type the record has it in."""
     return tuple(
         float(getattr(eph, f.name)).hex() if f.name in DOUBLES else getattr(eph, f.name)
         for f in fields(Ephemeris)

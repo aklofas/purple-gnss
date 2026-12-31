@@ -10,7 +10,6 @@ import pytest
 from pyrx.ephemeris import Ephemeris
 from pyrx.observables import NEAR_WRAP
 
-from fpgamodel import obs
 from fpgamodel.loop import ENDED_GAP, ENDED_SUM, EV_COAST, EV_SUM, EV_WINDOW
 from fpgamodel.obs import (
     AGREE_MS,
@@ -126,7 +125,9 @@ def rig_l1(interval=1, **marks):
     there, and the slot's travel time is 68 ms to the unit."""
     rig = Rig({0: ("L1CA", 4)}, interval=interval)
     rig.load(0, *l1(**marks))
-    assert rig.strobe(12_500 * P) is not None or interval > 1
+    # the clock is set there; off a grid of more than a millisecond there is no epoch
+    assert (rig.strobe(12_500 * P) is not None) == (interval == 1)
+    assert rig.rx.clock is not None
     return rig
 
 
@@ -450,7 +451,7 @@ def test_two_slots_on_one_satellite_come_in_the_slots_order():
     rig.load(1, *l1(), start=3_750)
     rig.load(0, *l1())
     ranges = [c.pseudorange for c in rig.strobe(12_500 * P + 3_750).cells]
-    assert ranges == pytest.approx([(TRAVEL_MS + x) * M_PER_MS for x in (-0.15625, 0)])
+    assert ranges == [(TRAVEL_MS + x) * M_PER_MS for x in (-0.15625, 0)]
 
 
 def test_the_clock_is_the_latest_transmit_time_and_the_travel_time():
@@ -465,8 +466,7 @@ def test_the_clock_is_the_latest_transmit_time_and_the_travel_time():
     assert epoch.ms == rig.rx.clock.ms and epoch.sample == s
     ranges = [cell(epoch, prn=prn).pseudorange for prn in (4, 9, 16)]
     into = (0.625, 0.46875, 0.3125)
-    assert ranges == pytest.approx([(TRAVEL_MS + 1 - x) * M_PER_MS for x in into])
-    assert ranges[0] == obs.pseudorange(TRAVEL_MS + 1, 0, P, 15_000 * U1 // P, U1)
+    assert ranges == [(TRAVEL_MS + 1 - x) * M_PER_MS for x in into]
 
 
 def test_the_rounding_of_the_clock():
@@ -484,7 +484,7 @@ def test_the_clock_is_not_moved_by_a_later_strobe():
     clock = rig.rx.clock
     epoch = rig.strobe(13_500 * P)
     assert rig.rx.clock == clock and rig.events == [(EVT_CLOCK_SET, -1)]
-    assert cell(epoch, prn=9).pseudorange == pytest.approx((TRAVEL_MS - 12 + 0.15625) * M_PER_MS)
+    assert cell(epoch, prn=9).pseudorange == (TRAVEL_MS - 12 + 0.15625) * M_PER_MS
 
 
 def test_an_epoch_is_a_strobe_on_the_grid():
@@ -1150,8 +1150,10 @@ def test_a_sum_near_the_wrap():
 def test_a_pilots_window_and_its_lost_dumps():
     rig = with_pilot("L5", unlocked={12_999}, gaps={14_010: 2}, late={14_020})
     assert cell(at_dump(rig, 12_999), "L5").causes == CAUSE_FIRST
+    # a pilot has no half cycle to leave open, and an observation without a phase
+    # carries neither bit and no cause
     c = cell(at_dump(rig, 13_000), "L5")
-    assert c.phase is None and c.lli == 0  # a pilot has no half cycle to leave open
+    assert c.phase is None and c.lli == 0 and c.causes == 0
     assert cell(at_dump(rig, 14_000), "L5").causes == CAUSE_WINDOW
     assert cell(at_dump(rig, 14_011), "L5").causes == CAUSE_GAP
     assert cell(at_dump(rig, 14_021), "L5").causes == CAUSE_LATE
@@ -1343,6 +1345,28 @@ def test_thirty_two_slots_that_agree():
         assert [c.prn for c in cells] == list(range(1, 33))
         assert all((c.phase is not None) == (k > 1) for c in cells)
     assert rig.events == [(EVT_CLOCK_SET, -1)] and rig.rx.clock_slot == 2
+
+
+def test_the_events_of_one_set_at_their_most():
+    # every track ends with the dump after the one under way, a set was skipped, three
+    # slots agree against twenty-nine that each name a time of their own, and the clock
+    # is set
+    slots = {slot: ("L1CA", 32 - slot) for slot in range(32)}
+    rig = Rig(slots)
+    for slot, (_, prn) in slots.items():
+        results = handmade.results(40, ended=2)
+        results[1] = replace(results[1], events=EV_WINDOW, phase_lock=0.9, lock_valid=True)
+        tag = TAG_MS + (0 if slot < 3 else 1000 * slot)
+        rig.load(slot, results, handmade.nav_steps(40, [(0, 0, tag)], prn=prn))
+    assert at_dump(rig, 0) is None and rig.events == []
+    epoch = at_dump(rig, 1, more=1, seq=rig.seq + 2)
+    assert rig.events == [
+        *((EVT_TRACK_END, slot) for slot in range(32)),
+        (EVT_SET_SKIPPED, -1),
+        *((EVT_TAG_DROPPED, slot) for slot in range(3, 32)),
+        (EVT_CLOCK_SET, -1),
+    ]
+    assert len(rig.events) == 63 and [c.prn for c in epoch.cells] == [30, 31, 32]
 
 
 # What a receiver refuses
