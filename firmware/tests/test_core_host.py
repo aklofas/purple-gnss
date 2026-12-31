@@ -571,6 +571,8 @@ def test_the_lock_lost_on_a_dump_whose_code_word_cannot_go_out_ends_the_track_fo
     header = _header(fs=fs, f_if=0.0, cn0=4.0)
     sums = _prompts(2002, ip=1)
     sums[1999, 0] = 1
+    if words == "last":
+        sums[1999, 3] = 3  # the PLL moves the Doppler too: the carrier's word would be another
     records = _told(sums)
     model = _model(header)
     want = stream.replay(model, records)
@@ -580,7 +582,7 @@ def test_the_lock_lost_on_a_dump_whose_code_word_cannot_go_out_ends_the_track_fo
     assert (end["epoch"], end["ended"], before["ended"]) == (2000, ENDED_LOCK, 0)
     assert 0.5 <= end["rate_offset"] < 0.51 and before["rate_offset"] == 0.0
     if words == "last":
-        assert CA_CHIP_RATE + end["rate_offset"] >= fs
+        assert CA_CHIP_RATE + end["rate_offset"] >= fs and end["doppler"] != before["doppler"]
         assert [end[name] for name in WORDS] == [before[name] for name in WORDS]
     else:
         assert (before["code_hi"], end["code_hi"]) == (0, 1)
