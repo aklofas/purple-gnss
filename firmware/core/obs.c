@@ -243,18 +243,32 @@ static void pilot(struct obs_slot *x, const struct loop_result *r, int64_t n)
     }
 }
 
+/* The slot's track has ended, at the dump `n`. */
+static void end(struct obs_rx *rx, int slot, int64_t n)
+{
+    rx->slot[slot].over = true;
+    rx->slot[slot].ended = n;
+    rx->ended[rx->n_ended++] = (uint8_t)slot;
+}
+
 void obs_dump(struct obs_rx *rx, int slot, const struct loop_result *r, const struct nav_step *nav)
 {
     const int64_t n = (int64_t)r->epoch - 1;
     struct obs_slot *x;
     struct obs_state *s;
 
-    if (slot < 0 || slot >= OBS_SLOTS || !rx->slot[slot].started || n < 0)
+    if (slot < 0 || slot >= OBS_SLOTS || !rx->slot[slot].started)
         return;
     x = &rx->slot[slot];
-    obs_turns_word(&x->carrier, n, r->carr_step);
-    if (x->ended >= 0 || n <= x->last)
+    if (n >= 0)
+        obs_turns_word(&x->carrier, n, r->carr_step);
+    if (x->over)
         return;
+    if (n <= x->last) {
+        if (r->ended && n == x->last) /* a loop that ended without a dump of its own */
+            end(rx, slot, n);
+        return;
+    }
     /* the state before this result, with its Doppler and its C/N0 */
     s = &x->history[x->at];
     x->at = (uint8_t)((x->at + 1u) % OBS_HISTORY);
@@ -291,10 +305,8 @@ void obs_dump(struct obs_rx *rx, int slot, const struct loop_result *r, const st
         }
     }
     x->last = n;
-    if (r->ended) {
-        x->ended = n;
-        rx->ended[rx->n_ended++] = (uint8_t)slot;
-    }
+    if (r->ended)
+        end(rx, slot, n);
 }
 
 /* The state an epoch in the period of dump `n` is formed from; NULL when it is no longer
@@ -675,7 +687,7 @@ static int strobe(struct obs_rx *rx, int64_t seq, int64_t sample, uint32_t mask,
         const struct obs_slot *x = &rx->slot[i];
 
         state[i] = NULL;
-        if (!(mask >> i & 1u) || (x->ended >= 0 && sampled[i].n > x->ended))
+        if (!(mask >> i & 1u) || (x->over && sampled[i].n > x->ended))
             continue; /* the slot's observations ended with its loop */
         state[i] = state_of(x, sampled[i].n);
         late = late || state[i] == NULL;
@@ -755,7 +767,7 @@ int obs_strobe(struct obs_rx *rx, uint32_t seq, uint64_t sample, uint32_t mask,
                 continue;
             if (!x->started || sampled[i].code >= x->units)
                 return -1;
-            if (sampled[i].n > x->last && !(x->ended >= 0 && sampled[i].n > x->ended))
+            if (sampled[i].n > x->last && !(x->over && sampled[i].n > x->ended))
                 return -1;
         }
     }
@@ -818,7 +830,7 @@ static bool unqueue(struct obs_rx *rx)
     unsigned i;
 
     for (i = 0; i < OBS_SLOTS; i++)
-        if (mask >> i & 1u && rx->slot[i].last < q->slot[i].n && rx->slot[i].ended < 0)
+        if (mask >> i & 1u && rx->slot[i].last < q->slot[i].n && !rx->slot[i].over)
             return false;
     seq = obs_extend(&rx->seq, 32, q->seq_raw);
     sample = obs_extend(&rx->samples, 48, q->sample_raw);
@@ -831,7 +843,7 @@ static bool unqueue(struct obs_rx *rx)
         sampled[i].n = q->slot[i].n;
         sampled[i].code = q->slot[i].code;
         sampled[i].adr = sampled[i].residual = 0.0;
-        if (x->ended >= 0 && sampled[i].n > x->ended)
+        if (x->over && sampled[i].n > x->ended)
             continue;
         found = obs_turns_at(&x->carrier, sampled[i].n, (double)sampled[i].code / (double)x->units,
                              q->slot[i].carr_phase, sample, &sampled[i].adr, &sampled[i].residual);

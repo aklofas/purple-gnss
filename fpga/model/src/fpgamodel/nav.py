@@ -145,22 +145,27 @@ class Decoder:
 
     def dump(self, n: int, prompt_i) -> NavStep:
         """Take the in-phase prompt of dump `n` (a channel's integer sum, or a real one of
-        a track of pyrx's) and say what the decoder holds after it."""
-        if self.last is not None and n <= self.last:
+        a track of pyrx's) and say what the decoder holds after it. The last dump's
+        number again (a loop that has ended gives its last result again) is not taken:
+        the answer is what the decoder holds, with no event and no block."""
+        if self.last is not None and n < self.last:
             raise ValueError(f"dump {n} after dump {self.last}: dumps are taken in order")
         events = 0
         self.block = None
-        if n >= self.start:
-            first = self.start if self.last is None or self.last < self.start else self.last + 1
-            if n - first > GAP_LIMIT:
-                if self.phase is not None:
-                    events |= NAV_EV_RESTART
-                self._start_over(n)
-            else:
-                for lost in range(first, n):
-                    events |= self._take(lost, 0)
-            events |= self._take(n, prompt_i)
-        self.last = n
+        if n != self.last:
+            if n >= self.start:
+                first = (
+                    self.start if self.last is None or self.last < self.start else self.last + 1
+                )
+                if n - first > GAP_LIMIT:
+                    if self.phase is not None:
+                        events |= NAV_EV_RESTART
+                    self._start_over(n)
+                else:
+                    for lost in range(first, n):
+                        events |= self._take(lost, 0)
+                events |= self._take(n, prompt_i)
+            self.last = n
         phase = None if self.phase is None else self.bit0 % EPOCHS_PER_BIT
         return NavStep(
             events,

@@ -187,13 +187,16 @@ loop (`nav_dump` with the dump's prompt for a GPS L1 C/A slot, then `obs_dump` w
 result and the decode's step), every block the decode completes (`eph_block`), and every
 measurement set it reads from the core (`obs_set`). `obs_epoch_ready` then gives the
 events and the epochs that are ready: a set's epoch once every slot the set holds has had
-the result of the dump that was under way at the strobe. A slot keeps the state of its
-last 16 results for that, so the same set gives the same epoch whenever it comes, and
-none, with an event, when it comes later. `fix_solve` takes an epoch and the store. None
-of it allocates, waits or calls a kernel. The receiver has room for 32 slots. It takes
-a sample rate as p samples in q milliseconds in lowest terms and refuses one with p over
-52,480 or q over 32,767: 38.4 MHz is 38,400 samples in one millisecond and 24 MHz 24,000,
-while 16.3676 MHz, 81,838 in five, is refused.
+the result of the dump that was under way at the strobe, or has ended. A loop that ends on
+lost dumps or on a sum past the limit gives its end under the number of its last dump (0
+before its first whole one): `obs_dump` takes the end from that result too, the track ends
+at that dump, and the sets that waited for the slot go on without it. A slot keeps the
+state of its last 16 results for that, so the same set gives the same epoch whenever it
+comes, and none, with an event, when it comes later. `fix_solve` takes an epoch and the
+store. None of it allocates, waits or calls a kernel. The receiver has room for 32 slots.
+It takes a sample rate as p samples in q milliseconds in lowest terms and refuses one with
+p over 52,480 or q over 32,767: 38.4 MHz is 38,400 samples in one millisecond and 24 MHz
+24,000, while 16.3676 MHz, 81,838 in five, is refused.
 
 What holds the chain to the model:
 

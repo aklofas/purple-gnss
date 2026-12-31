@@ -308,12 +308,22 @@ class SlotRules:
         self.held: deque[int] = deque()  # the held dumps of the last FADE_SPAN_DUMPS
         self.sums = 0  # coherent sums since the sync
         self.synced = False
-        self.ended: int | None = None  # the dump whose result ended the track
+        # the dump whose result ended the track; of a loop that ended without a dump of
+        # its own, its last one, which is -1 where it had none
+        self.ended: int | None = None
 
     def dump(self, r: StepResult, nav: NavStep | None = None) -> None:
-        """Take the result of a dump and, of an L1 slot, the decode's step at it."""
+        """Take the result of a dump and, of an L1 slot, the decode's step at it. A loop
+        that ends on lost dumps or on a sum past the limit gives its end under the number
+        of its last dump: the track ends at that dump and nothing else of the result is
+        taken."""
         n = r.epoch - 1
-        if n < 0 or self.ended is not None:
+        if self.ended is not None:
+            return
+        if r.ended and n == self.last:
+            self.ended = n
+            return
+        if n < 0:
             return
         if n <= self.last:
             raise ValueError(f"the result of dump {n} after that of dump {self.last}")

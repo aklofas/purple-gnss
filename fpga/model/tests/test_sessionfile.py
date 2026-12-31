@@ -13,8 +13,17 @@ import pytest
 
 from fpgamodel import session, stream
 from fpgamodel.channel import Measurement
-from fpgamodel.loop import EV_WINDOW
-from fpgamodel.obs import CAUSE_FIRST, CAUSE_WRAP, LLI_SLIP, M_PER_MS, TRAVEL_MS, Clock
+from fpgamodel.loop import ENDED_GAP, ENDED_SUM, EV_WINDOW
+from fpgamodel.obs import (
+    CAUSE_FIRST,
+    CAUSE_WRAP,
+    EVT_CLOCK_SET,
+    EVT_TRACK_END,
+    LLI_SLIP,
+    M_PER_MS,
+    TRAVEL_MS,
+    Clock,
+)
 
 TRACKS = (
     ("parked-L1CA-04", "11" * 32),
@@ -268,6 +277,32 @@ def test_a_session_made_by_hand_through_the_rules(base):
         assert second.phase == 73 - sample / 2**15
         told = (LLI_SLIP, CAUSE_FIRST) if e.seq == 88 else (0, 0)
         assert [(c.lli, c.causes) for c in e.cells] == [told, told]
+
+
+@pytest.mark.parametrize("reason", [ENDED_GAP, ENDED_SUM])
+@pytest.mark.parametrize("last", [9_540, -1])
+def test_a_stream_that_ends_with_its_loop_s_end_without_a_dump_of_its_own(reason, last):
+    # the ending record carries the number of the one before (0 where there is none); the
+    # slot's channel counts on, and the sets that hold it are formed without it
+    header, sets, streams = made_session(0)
+    name = header.tracks[0][0]
+    h, r = streams[name]
+    end = np.concatenate([r[: last + 1], r[max(last, 0) :][:1]])
+    end["ended"][-1], end["epoch"][-1] = reason, last + 1
+    records = session.run(header, sets, {**streams, name: (h, end)})
+    epochs = [content for kind, content in records if kind == session.REC_EPOCH]
+    assert [e.seq for e in epochs] == list(range(88, 103))
+    # set 95 has the dump 9,500 under way, set 96 the dump 9,600
+    assert [[c.prn for c in e.cells] for e in epochs] == [
+        [7, 9] if 100 * e.seq <= last else [9] for e in epochs
+    ]
+    events = [content for kind, content in records if kind == session.REC_EVENT]
+    end_told = (EVT_TRACK_END, 0)
+    assert sorted(events) == sorted([(EVT_CLOCK_SET, -1), end_told])
+    # told at the first set after it
+    told = next(i for i, (kind, content) in enumerate(records) if content == end_told)
+    before = [c.seq for kind, c in records[:told] if kind == session.REC_EPOCH]
+    assert before == (list(range(88, 96)) if last >= 0 else [])
 
 
 def made_track(signal: str, prn: int, dumps: int, start: float, **marks):

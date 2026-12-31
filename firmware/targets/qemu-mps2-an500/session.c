@@ -114,11 +114,11 @@ static void dump(const struct step *s)
         loop_late_commit(&loop_[s->slot]);
     loop_update(&loop_[s->slot], s->sums, s->lost, &r);
     n = (int64_t)r.epoch - 1;
-    if (n < 0)
+    if (n < 0 && !r.ended)
         return; /* a first dump that is no whole one */
     t0 = timer_now();
     count(NOTHING, t0, 1);
-    if (!decodes_[s->slot]) {
+    if (n < 0 || !decodes_[s->slot]) { /* of a loop that ended on its first dump, the end */
         t0 = timer_now();
         obs_dump(&rx_, s->slot, &r, NULL);
         count(DUMP, t0, 1);

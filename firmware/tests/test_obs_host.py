@@ -48,7 +48,17 @@ import obslib
 from fpgamodel import fix, nav, obslog, session, store, stream
 from fpgamodel import obs as rules
 from fpgamodel.channel import Measurement, nco_step
-from fpgamodel.loop import EV_COAST, EV_SUM, GAP_LIMIT, PilotTracker, Tracker
+from fpgamodel.loop import (
+    ENDED_GAP,
+    ENDED_SUM,
+    EV_COAST,
+    EV_GAP,
+    EV_SUM,
+    GAP_LIMIT,
+    SUM_LIMIT,
+    PilotTracker,
+    Tracker,
+)
 from fpgamodel.nav import (
     NAV_EV_BLOCK,
     NAV_EV_PHASE,
@@ -67,7 +77,7 @@ SESSIONS = ("parked-1s", "drive-100ms") if os.environ.get("OBS_LIB") else record
 NAV_BYTES = 8200  # sizeof(struct nav)
 STORE_BYTES = 20808  # sizeof(struct eph_store)
 RX_BYTES = 88712  # sizeof(struct obs_rx) with its 32 slots
-RULES, LATCHES = 85, 17  # the model's cases on the observations and on the latches
+RULES, LATCHES = 86, 17  # the model's cases on the observations and on the latches
 FIX_BYTES = 4896  # sizeof(struct fix_state) with its 32 satellites
 FIXES = 39  # the model's cases on the fix that need no recording
 FROZEN = "loops/frozen"
@@ -458,7 +468,7 @@ globals().update(DECODE_CASES | STORE_CASES | RULES_CASES | LATCH_CASES | FIX_CA
 
 def test_the_model_s_cases_are_run():
     # by number, so that a case renamed or marked in the model's files is missed here
-    assert len(DECODE_CASES) == 41 and len(STORE_CASES) == 27
+    assert len(DECODE_CASES) == 42 and len(STORE_CASES) == 27
     assert not set(DECODE_CASES) & set(STORE_CASES)
     # and a case run from here goes through the core: its dumps and its blocks are counted
     dumps, sets = Decoder.taken, Store.compared
@@ -495,7 +505,8 @@ def test_the_sizes_of_the_structures(obs):
 
 
 def test_a_dump_that_is_not_after_the_last_is_not_taken(obs):
-    # the model refuses it; the core, which has no one to tell, leaves its state as it is
+    # a dump before the last one the model refuses; the core, which has no one to tell,
+    # leaves its state as it is
     prompts = handmade.lnav_prompts(handmade.subframes(4801, 3), 7, 4007)
     dec = obslib.Nav(obs, 4)
     last = None
@@ -508,11 +519,17 @@ def test_a_dump_that_is_not_after_the_last_is_not_taken(obs):
         assert dec.state.raw == before
         assert (step.events, step.has_block) == (0, 0)
         assert all(getattr(step, name) == getattr(last, name) for name in PLAIN[1:])
-    # and the next dump in order is taken as the model takes it
+    # the last dump's number again, which a loop that has ended gives, is taken by neither:
+    # both say what the decoder holds, and the next dump in order is taken alike
     model = nav.Decoder(4)
     for n, p in enumerate(prompts.tolist()):
-        model.dump(n, p)
+        want = model.dump(n, p)
+    again = model.dump(len(prompts) - 1, -1000)
+    assert again == replace(want, events=0, block=None)
+    assert same_step(dec.dump(len(prompts) - 1, -1000), again) and dec.state.raw == before
     assert same_step(dec.dump(len(prompts), 1000), model.dump(len(prompts), 1000))
+    with pytest.raises(ValueError, match="in order"):
+        model.dump(len(prompts) - 1, 1000)
 
 
 def test_a_decoder_begun_again_begins_as_a_new_one(obs):
@@ -1188,18 +1205,20 @@ def test_slots_the_core_refuses(obs):
 
 def test_a_result_that_is_not_after_the_last_is_not_taken(obs):
     # the model refuses it; the core, which has no one to tell, leaves its state as it is.
-    # A skipped first dump's result, numbered 0, is no dump's
+    # A skipped first dump's result, numbered 0, is no dump's. Only an end under the last
+    # dump's number is taken (the cases of a track that ends without a dump of its own)
     results, steps = R.l1()
     pair = [obslib.Receiver(obs, 24_000_000, 1, 1, {0: ("L1CA", 4)}, {}) for _ in range(2)]
     stale = replace(results[11_000], events=R.EV_WINDOW, phase_lock=0.0, ended=1, fading=True)
-    pair[1].dump(0, replace(stale, epoch=0, carr_step=12_345), None)
+    pair[1].dump(0, replace(stale, epoch=0, carr_step=12_345, ended=0), None)
     for no_slot in (-1, obs.slots):
         obs.lib.obs_dump(pair[1].state, no_slot, byref(obslib.result_c(stale)), None)
     for d in range(12_600):
         for rx in pair:
             rx.dump(0, results[d], steps[d])
         if d % 1000 == 500:
-            for back in (0, 1, d):
+            pair[1].dump(0, replace(stale, epoch=d + 1, ended=0), steps[d])
+            for back in (1, d):
                 pair[1].dump(0, replace(stale, epoch=d + 1 - back), steps[d])
             pair[1].dump(0, replace(stale, epoch=0), None)
             assert pair[0].state.raw == pair[1].state.raw
@@ -1338,8 +1357,20 @@ class Channels:
             phase.append(phase[-1] + w * P)
         self.tracks[slot] = SimpleNamespace(
             results=results, steps=steps or {}, start=start, carr0=carr0, f_if=f_if,
-            skip=int(skip), words=words, phase=phase, signal=self.slots[slot][0],
+            skip=int(skip), words=words, phase=phase, signal=self.slots[slot][0], end=None,
         )  # fmt: skip
+
+    def ends(self, slot: int, last: int, reason: int, told: int) -> None:
+        """The slot's loop ends without a dump of its own: its last result is dump
+        `last`'s (-1: it has none), and its end comes under that number when the dump
+        `told` does, as a loop gives it on more lost dumps than it rides through or on a
+        sum past the limit."""
+        t = self.tracks[slot]
+        like = t.results[max(last, min(t.results))]
+        t.results = {d: r for d, r in t.results.items() if d <= last}
+        gap = GAP_LIMIT + 1 if reason == ENDED_GAP else 0
+        events = EV_GAP if gap else 0
+        t.end = (told, replace(like, epoch=last + 1, ended=reason, events=events, gap=gap))
 
     def starts(self) -> dict:
         return {s: (t.carr0, *t.f_if, bool(t.skip)) for s, t in self.tracks.items()}
@@ -1351,7 +1382,7 @@ class Channels:
     def serves(self, slot: int, n: int) -> int:
         """The dump whose result serves dump `n`: its own, or after lost dumps the next."""
         results = self.tracks[slot].results
-        while n not in results and n < max(results):
+        while n not in results and n < max(results, default=-1):
             n += 1
         return n
 
@@ -1391,7 +1422,8 @@ class ByTheModel:
     a set every slot it holds is given its results up to the dump under way and `more`
     after it, then each slot's code time and count of turns, then the strobe. Where the
     dump under way was lost, the results go on to the one that tells so; a slot whose
-    track has ended is counted no further."""
+    track has ended is counted no further. A loop's end without a dump of its own is
+    given with its last result, as the session's driver reads a stream."""
 
     def __init__(self, ch: Channels, interval: int = 1, store=None):
         self.ch = ch
@@ -1407,6 +1439,8 @@ class ByTheModel:
             if d in t.results:
                 self.rx.dump(slot, t.results[d], t.steps.get(d))
                 self.turns[slot].word(d, t.results[d].carr_step)
+        if t.end is not None and through > max(t.results, default=-1):
+            self.rx.dump(slot, t.end[1])
         self.fed[slot] = max(self.fed[slot], through + 1)
 
     def set(self, seq: int, sample: int, latches: dict, more: int = 0) -> list:
@@ -1428,7 +1462,8 @@ class ByTheModel:
 
 class ByTheCore:
     """The core's receiver behind the same channels: results and latch sets are given as
-    the case orders them."""
+    the case orders them. A loop's end without a dump of its own comes with the dump
+    that told the loop."""
 
     def __init__(self, obs, ch: Channels, interval: int = 1, store=None):
         self.ch = ch
@@ -1442,6 +1477,8 @@ class ByTheCore:
         for d in range(self.fed[slot], through + 1):
             if d in t.results:
                 self.rx.dump(slot, t.results[d], t.steps.get(d))
+            if t.end is not None and d == t.end[0]:
+                self.rx.dump(slot, t.end[1], None)
         self.fed[slot] = max(self.fed[slot], through + 1)
 
     def served(self, s: int, more: int = 0, only=None) -> None:
@@ -1616,6 +1653,77 @@ def test_a_track_that_ended_is_not_waited_for(obs):
         assert same_records(core.rx.ready(), want), i
         epochs += sum(kind == obslib.OBS_EPOCH for kind, _ in want)
     assert epochs == 24
+
+
+@pytest.mark.parametrize("reason", [ENDED_GAP, ENDED_SUM])
+def test_a_track_that_ends_without_a_dump_of_its_own_ends_at_its_last(obs, reason):
+    # the loop's last result is dump 12,500's and its end comes under that number. Its
+    # channel counts on, so every later set names a dump whose result will not come:
+    # each is formed without the slot
+    ch = four_channels()
+    ch.ends(0, 12_500, reason, 12_501)
+    ref, core = ByTheModel(ch), ByTheCore(obs, ch)
+    strobes = STROBES[::25]
+    seen = []
+    for i, s in enumerate(strobes):
+        core.served(s)
+        core.rx.set(i, s, ch.latches(s))
+        got = core.rx.ready()
+        assert same_records(got, ref.set(i, s, ch.latches(s))), i
+        seen += got
+    assert [r[1] for r in seen if r[0] == obslib.OBS_EVENT].count((rules.EVT_TRACK_END, 0)) == 1
+    epochs = [r[1] for r in seen if r[0] == obslib.OBS_EPOCH]
+    assert len(epochs) == len(strobes)
+    with_it = [("L1CA", 4) in {(c.signal, c.prn) for c in e.cells} for e in epochs]
+    assert with_it == [s < 12_501 * P for s in strobes] and with_it.count(False) >= 5
+    # its L5 pilot goes on with the time it has
+    assert [(c.signal, c.prn) for c in epochs[-1].cells] == [("E5A", 13), ("L5", 4), ("L1CA", 9)]
+
+
+def test_the_sets_that_wait_for_a_loop_in_a_gap_are_let_go_by_its_end(obs):
+    # a loop is told of its lost dumps by the next dump that comes: with more of them
+    # than it rides through, 102 dumps after its last result. The sets in between wait
+    # for the slot, and its end lets them go: too late by then for the other slots,
+    # whose states are kept for sixteen dumps. Every set after them is formed
+    ch = four_channels()
+    told = 12_500 + GAP_LIMIT + 2
+    ch.ends(0, 12_500, ENDED_GAP, told)
+    core = ByTheCore(obs, ch)
+    strobes = STROBES[::25]
+    waits = [12_501 * P <= s < told * P for s in strobes]
+    assert sum(waits) == obs.queue  # no room for one more
+    let_go, epochs = None, 0
+    for i, s in enumerate(strobes):
+        core.served(s)
+        if s >= told * P and let_go is None:
+            let_go = core.rx.ready()
+        core.rx.set(i, s, ch.latches(s))
+        got = core.rx.ready()
+        assert (got == []) == waits[i]
+        epochs += bool(got) and got[-1][0] == obslib.OBS_EPOCH
+        if s >= told * P:
+            assert ("L1CA", 4) not in {(c.signal, c.prn) for c in got[-1][1].cells}
+    late = (obslib.OBS_EVENT, (rules.EVT_SET_LATE, -1))
+    assert let_go == [(obslib.OBS_EVENT, (rules.EVT_TRACK_END, 0))] + [late] * obs.queue
+    assert epochs == len(strobes) - obs.queue and sum(s >= told * P for s in strobes) >= 2
+
+
+@pytest.mark.parametrize("reason", [ENDED_GAP, ENDED_SUM])
+def test_a_track_that_ends_before_its_first_dump_gives_nothing(obs, reason):
+    ch = four_channels()
+    ch.ends(1, -1, reason, 0)
+    ref, core = ByTheModel(ch), ByTheCore(obs, ch)
+    seen, want = [], []
+    for i, s in enumerate(STROBES[:40]):
+        core.served(s)
+        core.rx.set(i, s, ch.latches(s))
+        seen += core.rx.ready()
+        want += ref.set(i, s, ch.latches(s))
+    assert same_records(seen, want)
+    assert [r[1] for r in seen if r[0] == obslib.OBS_EVENT].count((rules.EVT_TRACK_END, 1)) == 1
+    epochs = [r[1] for r in seen if r[0] == obslib.OBS_EPOCH]
+    assert len(epochs) > 20
+    assert all(("L1CA", 9) not in {(c.signal, c.prn) for c in e.cells} for e in epochs)
 
 
 def test_a_set_whose_turns_are_no_longer_kept_is_late(obs):
@@ -2304,12 +2412,15 @@ def test_every_byte_of_every_session(obs, name):
 def made_session():
     """The parked session with what the sessions of record do not have: a track that is
     told of lost dumps, one of late commits, one whose loop skips no first dump, a slot
-    that some sets do not hold, and a set that latched a slot one dump before a block of
-    its decodes. The changed tracks' records are the model's loop's on what they are told.
-    (Header, sets, streams, the model's log.)"""
+    that some sets do not hold, a set that latched a slot one dump before a block of its
+    decodes, and three tracks whose loops end without a dump of their own while their
+    channels count on: one on more lost dumps than a loop rides through, one on a sum
+    past the limit, one on its first dump. The changed tracks' records are the model's
+    loop's on what they are told. (Header, sets, streams, the model's log.)"""
     header, sets = session.read(record_sessions.session_file("parked-1s"))
     streams = dict(_streams(header.set_name))
     lost, late, absent, early, plain = 0, 1, 2, 3, len(header.tracks) - 1
+    gone, big, never = 4, 13, 17
 
     def again(slot: int, told: np.ndarray, **start) -> None:
         name = header.tracks[slot][0]
@@ -2329,6 +2440,21 @@ def made_session():
     told["late"][[7000, 7001, 15000]] = 1
     again(late, told)
     again(plain, streams[header.tracks[plain][0]][1], skip_first=False)
+    # the loops that end: each stream's last record is the end, under the number before
+    records = streams[header.tracks[gone][0]][1]
+    told = np.concatenate([records[:21_000], records[21_000 + GAP_LIMIT + 1 :][:1]])
+    told["lost"][-1] = GAP_LIMIT + 1
+    again(gone, told)
+    told = streams[header.tracks[big][0]][1][:17_001].copy()
+    told["sums"][-1, 2] = SUM_LIMIT + 1
+    again(big, told)
+    told = streams[header.tracks[never][0]][1][:1].copy()
+    told["sums"][-1, 2] = SUM_LIMIT + 1
+    again(never, told)
+    for slot, reason in ((gone, ENDED_GAP), (big, ENDED_SUM), (never, ENDED_SUM)):
+        ends = streams[header.tracks[slot][0]][1]
+        assert ends["ended"][-1] == reason and not ends["ended"][:-1].any()
+        assert ends["epoch"][-1] == (ends["epoch"][-2] if len(ends) > 1 else 0)
     # the dump at which the slot's third block decodes, after the clock is set
     h, records = streams[header.tracks[early][0]]
     decoder = nav.Decoder(h.prn)
@@ -2348,9 +2474,13 @@ def made_session():
         if i == k:
             slots[early] = replace(slots[early], epoch=decodes)  # the dump before is under way
         made.append(session.LatchSet(s.seq, s.sample, slots))
-    log = session.log(header, session.run(header, made, streams))
+    run = session.run(header, made, streams)
+    log = session.log(header, run)
     kinds = Counter(kind for _, kind, _ in obslog.split(log)[0])
     assert kinds[obslog.REC_EPOCH] > 10 and kinds[obslog.REC_BLOCK] > 20, kinds
+    events = [content for kind, content in run if kind == obslog.REC_EVENT]
+    ended = [slot for code, slot in events if code == rules.EVT_TRACK_END]
+    assert ended == [never, big, gone], ended
     return header, made, streams, log
 
 

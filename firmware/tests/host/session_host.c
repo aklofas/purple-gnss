@@ -86,9 +86,9 @@ static void feed(struct session *s, const struct session_track *in, unsigned slo
         if (n > through)
             return;
         t->has_next = false;
-        if (n < 0)
-            continue; /* a first dump that is no whole one */
-        if (in->slot.signal != LOOP_L1CA) {
+        if (n < 0 || in->slot.signal != LOOP_L1CA) {
+            /* nothing to decode: a pilot's, or a first dump that is no whole one, of
+               which the rules take only the end of a loop that ended on it */
             obs_dump(&s->rx, (int)slot, &t->next, NULL);
             continue;
         }

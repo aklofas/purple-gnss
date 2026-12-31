@@ -11,7 +11,7 @@ from pyrx.ephemeris import Ephemeris
 from pyrx.observables import NEAR_WRAP
 
 from fpgamodel import obs
-from fpgamodel.loop import EV_COAST, EV_SUM, EV_WINDOW
+from fpgamodel.loop import ENDED_GAP, ENDED_SUM, EV_COAST, EV_SUM, EV_WINDOW
 from fpgamodel.obs import (
     AGREE_MS,
     CAUSE_COAST,
@@ -374,6 +374,31 @@ def test_a_track_that_ends_with_its_first_result():
     assert rig.events == [(EVT_TRACK_END, 0), (EVT_CLOCK_SET, -1)]
     rig.rx.dump(0, replace(results[0], epoch=6, ended=handmade.ENDED_LOCK))
     assert [c.prn for c in at_dump(rig, 12_501).cells] == [9]
+    assert rig.events == [(EVT_TRACK_END, 0), (EVT_CLOCK_SET, -1)]
+
+
+@pytest.mark.parametrize("reason", [ENDED_GAP, ENDED_SUM])
+def test_a_loop_s_end_without_a_dump_of_its_own_ends_the_track_at_its_last(reason):
+    # on more lost dumps than it rides through, or on a sum past the limit, a loop gives
+    # its end under the number of its last dump
+    rig = rig_l1()
+    rig.results[0] = {d: r for d, r in rig.results[0].items() if d <= 13_001}
+    assert cell(at_dump(rig, 13_000)).phase is not None
+    rig.feed(0, 13_001)
+    end = replace(rig.results[0][13_001], ended=reason, events=0)
+    with pytest.raises(ValueError, match="after that of dump 13001"):
+        rig.rx.dump(0, replace(end, epoch=13_001))  # an end under an earlier number is no end
+    assert cell(at_dump(rig, 13_001)).phase is not None
+    assert rig.events == [(EVT_CLOCK_SET, -1)]
+    rig.rx.dump(0, end)
+    assert at_dump(rig, 13_002) is None and at_dump(rig, 13_400) is None
+    assert rig.events == [(EVT_CLOCK_SET, -1), (EVT_TRACK_END, 0)]
+    # and of a loop that ended on its first dump, before any: the sets go on without it
+    rig = Rig({0: ("L1CA", 4), 1: ("L1CA", 9)})
+    rig.load(0, {})
+    rig.load(1, *l1(9))
+    rig.rx.dump(0, replace(end, epoch=0))
+    assert [c.prn for c in at_dump(rig, 12_500).cells] == [9]
     assert rig.events == [(EVT_TRACK_END, 0), (EVT_CLOCK_SET, -1)]
 
 

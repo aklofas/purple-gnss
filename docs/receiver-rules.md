@@ -208,7 +208,10 @@ state after the result of the dump that ends the code period under way at the st
 which the latched dump count names, and from nothing later. A strobe's record comes some
 dumps after the strobe, so the state of a channel's last 16 dumps is kept; a record that
 comes later than that gives no epoch and is reported. A channel's observations end with
-its loop's end.
+its loop's end: at the dump whose result carries the end, and where a loop ends without a
+dump of its own (on more lost dumps than it rides through, or on a sum larger than a
+channel's can be) at its last dump. A strobe after that dump gives the channel no
+observation and waits for no result of it, while the channel itself counts on.
 
 ## The pseudorange
 
