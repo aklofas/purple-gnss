@@ -332,7 +332,10 @@ def make_joint_observables(
     nothing; a pilot with a secondary code of 100 ms takes its time from that code and the
     receiver clock, and where two such pilots of one satellite stand more than
     PILOT_AGREEMENT apart in transmit time, neither is reported. Raises ValueError when the week is unknown (no subframe 1 decoded and
-    none given), and for a track that is not a pilot of one of `pilot_signals`.
+    none given), for a track that is not a pilot of one of `pilot_signals`, for a pilot
+    whose signal declares a time source no rule serves, and where the L1 channels
+    contradict each other on the time or the week without an agreeing majority
+    (`prepare`): a week that is given dates the epochs and replaces neither vote.
     """
     _check_pilots(pilots, pilot_signals)
     run = prepare(tracks, lnavs, interval)

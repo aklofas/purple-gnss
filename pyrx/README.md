@@ -357,10 +357,13 @@ pyrx-rinex FILE --fs 24e6 --f-if 6e6 [--iq] [--prn 1-32] [--t-start 0] [--durati
 
 Acquires, tracks and decodes as `pyrx-nav` does, forms observations at every
 whole multiple of `--interval` seconds of GPS time (a millisecond at least), and writes them as a RINEX 3.05
-observation file with `C1C L1C D1C S1C` for every channel that has a decoded
-subframe. With `--nav`, the decoded ephemerides (and the ionosphere parameters when
+observation file with `C1C L1C D1C S1C` for every track segment that has a decoded
+subframe and is not outvoted on the time or the week by the others (the rule is under
+[Observables](#observables) below). With `--nav`, the decoded ephemerides (and the ionosphere parameters when
 seen) are written as a RINEX navigation file: every data set a satellite sent during the
-recording, so that an epoch before a change of data set finds the one in force then. The
+recording, so that an epoch before a change of data set finds the one in force then,
+those of an outvoted segment among them (a week number or a time tag that is wrong does
+not make the orbit's parameters wrong). The
 GPS week comes from subframe 1; when the recording holds none, give it with `--week`,
 which dates the observations alone (a navigation record carries the week of its own
 subframe 1). `--marker-type` writes the
@@ -369,8 +372,10 @@ and non-geodetic ones (`GROUND_CRAFT` for a receiver on a vehicle); without it t
 record is omitted. The header carries no GLONASS record (`GLONASS COD/PHS/BIS`,
 `GLONASS SLOT / FRQ #`), which the letter of RINEX 3.05 asks of every file: the files
 hold GPS and Galileo alone. One line per track segment reports how
-many epochs it contributed to and its first pseudorange and Doppler, then the number
-of epochs and their span.
+many epochs it contributed to and its first pseudorange and Doppler, or `no time tag`
+for a segment that gave none: one whose subframes give it no one time tag, and one that
+was outvoted.
+Then come the number of epochs and their span.
 
 With `--l5 L5FILE` the GPS L5 pilots are tracked in a second recording and their
 observations are written beside L1's, eight types per satellite:
@@ -520,8 +525,9 @@ with a line on standard error, so it does not mean an empty result alone: `pyrx-
 span of samples that is not there or too short for the search; `pyrx-trk`, `pyrx-nav` and
 `pyrx-rinex` when no channel is tracked; `pyrx-rinex` also for `--galileo` without `--l5`,
 an `--l5` file that is missing or empty, no observations, a GPS week it cannot tell (no
-subframe 1 and no `--week`), and channels that contradict each other on the time or the
-week with no three in agreement (the line names them); `pyrx-pvt` and `pyrx-rtk` for a file the readers refuse, a
+subframe 1 and no `--week`), and track segments that contradict each other on the time or
+the week where no one group of three or more that agree is larger than every other (the
+line names them; `--week` replaces neither vote); `pyrx-pvt` and `pyrx-rtk` for a file the readers refuse, a
 file that is missing or cannot be opened or expanded (the line names it), and
 when no epoch solves. Status 0 does not say everything was found: an acquisition that
 detects nothing returns 0, and so does a `pyrx-rinex` run that tracked no pilot (GPS
@@ -1285,7 +1291,14 @@ and one channel with a wrong time tag or week number would set the clock or the 
 all: a channel whose transmit time at sample 0 lies more than 25 ms from those of an
 agreeing majority of three or more channels is left out of the run, and so is one whose
 subframe 1 names another week than such a majority. Where channels contradict each other
-and no such majority exists, two channels 6 s apart for one, the run is refused.
+and no such majority exists, two channels 6 s apart for one, the run is refused. A channel
+here is a track segment with a decoded subframe: a satellite tracked in three segments has
+three votes. The majority is the largest group whose members agree, of three or more, and
+it must be the only one of its size: two groups of three refuse the run, and three
+against two and two is a majority. The times are compared around the week, whichever week
+each segment counts in. On the week only the segments that decoded a subframe 1 vote,
+each by its first one; a segment without one stays in the run. A week given to the
+command dates the epochs and replaces neither vote.
 Observation epochs are the receiver times at which that clock reads a multiple of
 the interval; a channel is sampled there by interpolating between the two code
 starts that bracket the epoch, from its first bit-synced epoch on. Pseudorange is
@@ -1743,9 +1756,11 @@ of the signal (`signalspec.py`); for a pilot it runs in stages:
    that cancel, and the loop would coast on every one of them for the rest of the track.
    A sync whose first ten sums (`SYNC_CONFIRM_SUMS`) all coast is therefore dropped with
    the tenth: the loop is the 1 ms Costas loop again and the code is searched from the
-   next epoch on. One sum taken among the ten keeps the sync. The ten sums stay marked as
+   next epoch on. One sum taken among the ten keeps the sync, so a wrong alignment whose
+   sums do not all cancel stands (how often is counted below). The ten sums stay marked as
    epochs whose phase was not tracked, and the data symbols are formed from the sync that
-   stands. Pocket SDR's trackers test a sync for as long as the track lasts: at every
+   stands: `sec_sync` of a track is that sync, and a track that ends between a drop and the
+   next sync reports none. Pocket SDR's trackers test a sync for as long as the track lasts: at every
    period of the code the mean in-phase prompt, the chip removed, is compared with a fixed
    level, and a sync below it is dropped. Here the test is the coherence of the first ten
    sums, a ratio that needs no level, and after it a sync stands.
@@ -1869,7 +1884,11 @@ more in every window measured, down to a 31 dB-Hz pilot whose prompt reads 24 th
 window above 1 (`SIDE_PEAK`) ends the track (`TrackResult.side_peak`), and the track is
 cut a window further back, because a window shows a move to a side peak once most of it
 is there (two thirds for a channel half a chip off, 16 parts in 19 where the loops rest at
-0.625 chip) and the move may lie in the window before. A window whose own C/N0 is below
+0.625 chip) and the move may lie in the window before. A pilot's sync at or after the cut
+goes with it. One before the cut stands unless its ten sums on trial dropped it, and those
+can lie past the cut: the track then has no sync, where the same track ending at the cut
+would report one. The sums were formed, and ten that all cancel say the alignment was
+wrong. A window whose own C/N0 is below
 the loss rule's 25 dB-Hz is not judged, since the difference of two noise sums says
 nothing; the loss rule counts it. At a quarter chip off the main peak the tap away from it
 reads 1 too, so the guard also ends a channel that stands a quarter chip or more off
