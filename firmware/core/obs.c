@@ -296,6 +296,8 @@ void obs_dump(struct obs_rx *rx, int slot, const struct loop_result *r, const st
             x->marks.fade = n;
         if (nav != NULL) {
             x->stand.tagged = nav->tagged;
+            if ((nav->inverted != 0) != x->stand.inverted)
+                x->marks.flip = n;
             x->stand.inverted = nav->inverted;
             x->stand.tag_dump = (int64_t)nav->tag_dump;
             x->stand.tag_ms = nav->tag_ms;
@@ -361,7 +363,7 @@ int obs_slot(struct obs_rx *rx, int slot, const struct obs_slot_config *c)
     if (obs_turns_init(&x->carrier, c->carr_step0, c->if_num, c->if_den) != 0)
         return -1;
     x->marks.window = x->marks.fade = x->marks.coast = x->marks.wrap = x->marks.gap = -1;
-    x->marks.late = x->marks.chain_end = -1;
+    x->marks.late = x->marks.flip = x->marks.chain_end = -1;
     x->units = obs_code_units(c->signal);
     x->last = x->ended = x->prev = x->time0 = -1;
     x->prn = c->prn;
@@ -619,14 +621,13 @@ static void cell(struct obs_cell *c, const struct obs_rx *rx, struct obs_slot *x
             causes |= s->marks.gap >= x->prev ? OBS_CAUSE_GAP : 0;
             causes |= s->marks.late >= x->prev ? OBS_CAUSE_LATE : 0;
             causes |= s->marks.coast >= 0 && s->marks.coast + OBS_COAST_RETURN >= x->prev ? OBS_CAUSE_COAST : 0;
-            causes |= !is_pilot && s->stand.inverted != x->inverted ? OBS_CAUSE_POLARITY : 0;
+            causes |= s->marks.flip >= x->prev ? OBS_CAUSE_POLARITY : 0;
             causes |= x->turns ? OBS_CAUSE_TURNS : 0;
             causes |= x->named || s->stand.tags != x->tags || s->stand.syncs != x->syncs ? OBS_CAUSE_NAMED : 0;
         }
         causes |= sm->n <= OBS_START_DUMPS ? OBS_CAUSE_START : 0;
         x->has_prev = true;
         x->prev = sm->n;
-        x->inverted = s->stand.inverted;
         x->tags = s->stand.tags;
         x->syncs = s->stand.syncs;
         x->turns = x->named = false;

@@ -8,8 +8,10 @@
    `epoch` less one). A strobe falls into the period of some dump n, the period under way.
    A slot's part of an epoch is formed from what the slot had seen before the result of
    dump n, with the Doppler and the C/N0 of that result. A slot keeps that state for its
-   last OBS_HISTORY results, so the same set gives the same epoch whenever it comes, or
-   none when it comes too late.
+   last OBS_HISTORY results, so a slot's part of a set's epoch is the same whenever the
+   set comes, and there is none when it comes too late. Not kept by dump number: the week
+   and the vote on it are the store's when the epoch is formed, and a track's end is told
+   with the next set taken.
 
    Two ways in. A latch set as the core gives it goes to obs_set, which queues it; its
    epoch comes out of obs_epoch_ready once every slot the set holds has had the result of
@@ -93,6 +95,7 @@ struct obs_marks {
     int64_t wrap;      /* the last dump that completed a sum taken near the wrap */
     int64_t gap;       /* the last dump with lost dumps before it */
     int64_t late;      /* the last dump whose step words reached the channel late */
+    int64_t flip;      /* the last dump at which the decode read the other data polarity */
     int64_t chain_end; /* the last dump of the last word of the chain of words */
 };
 
@@ -145,7 +148,6 @@ struct obs_slot {
     bool started, skip_first, synced;
     bool over;                /* the track has ended */
     bool has_prev;
-    bool inverted;            /* the data polarity of the last phase given */
     bool turns;               /* the count of turns was not believed since */
     bool named;               /* the clock or the slot's time was named again since */
     bool has_refused;

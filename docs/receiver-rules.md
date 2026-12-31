@@ -207,7 +207,12 @@ and the dumps' results arrive. A channel's part of an epoch is formed from the c
 state after the result of the dump that ends the code period under way at the strobe,
 which the latched dump count names, and from nothing later. A strobe's record comes some
 dumps after the strobe, so the state of a channel's last 16 dumps is kept; a record that
-comes later than that gives no epoch and is reported. A channel's observations end with
+comes later than that gives no epoch and is reported, and so does one that names a dump
+before a channel's first result or a dump between two results that neither told as lost.
+Two things are not kept by dump number and are read as they stand when a record is taken:
+the week, with the vote on it (a record taken after a subframe 1 has decoded carries the
+week, whichever dumps it names), and the place of a channel's end among the epochs, which
+is told with the next record taken. A channel's observations end with
 its loop's end: at the dump whose result carries the end, and where a loop ends without a
 dump of its own (on more lost dumps than it rides through, or on a sum larger than a
 channel's can be) at its last dump. A strobe after that dump gives the channel no
@@ -357,7 +362,7 @@ on the first phase it gives after a cause.
 | A fade | `G1C` | a scanned dump has the fade mark (`_faded`): the integrator was held at `FADE_SLIP` (0.050 s, 50 dumps) or more of the dumps of the `FADE_SPAN` (0.5 s, 500 dumps) that ends with it | a dump held (`fading`) while the same mark is up, since the previous phase given |
 | A coasted sum | `G5Q`, `E5Q`, `E1C` | a scanned dump completes a coasted sum or is one of the `COAST_RETURN` (20) dumps after one (`_coasting`) | the same mark, from `LOOP_EV_COAST` |
 | A sum near the wrap | `G5Q`, `E5Q`, `E1C` | a scanned dump completes a sum the loop took at a phase error of `NEAR_WRAP` (0.35 cycle) or more (`_near_wrap`) | the same mark, from `phase_error` of a sum taken |
-| A change of data polarity | `G1C` | a subframe begun after the previous observation, at this dump or before, has another polarity than the one in force at that observation (`_carrier_state`) | a subframe's first word read the other polarity |
+| A change of data polarity | `G1C` | a subframe begun after the previous observation, at this dump or before, has another polarity than the one in force at that observation (`_carrier_state`) | a subframe's first word read the other polarity since the previous phase (the dump is kept, so a change and a change back set the bit too) |
 | Lost dumps, a late commit | all | none: a recording loses no dump | `LOOP_EV_GAP` or `LOOP_EV_LATE` since the previous phase given |
 | The turn count's check | all | none | the remainder past a quarter of a cycle |
 | A time named again | all | none | the tag, the clock or a pilot's time was named again |
@@ -388,7 +393,10 @@ positive for an approaching satellite, and the C/N0 estimate as of that dump.
 **In a receiver that runs** (`Receiver._cell`; `cell` in `obs.c`). They are those of the
 result of the dump that ends the code period under way at the strobe, so an epoch's record
 is complete once every channel has served that dump. A channel whose dump was lost takes
-the next result it gets, and the record says so.
+the next result it gets, and the record says so. Where that result comes more than 16
+dumps after the strobe's dump, the carrier words of the strobe's period are no longer
+kept: the strobe gives no epoch for any channel and is reported like a record that came
+too late.
 
 ## What an RTK engine does with the two bits
 

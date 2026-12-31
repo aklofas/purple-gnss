@@ -182,21 +182,27 @@ in C and gives the model's answers; the rules themselves, with their reasons, ar
 | `olog.[ch]` | the log: a header, and every block, epoch, fix and event as a framed record | `fpgamodel.obslog` |
 | `obs_consts.h` | the constants of the five, written from the model's by `tools/gen_obs_consts.py` and committed | |
 
-A program gives the chain three things, in any order of arrival: every result of a slot's
-loop (`nav_dump` with the dump's prompt for a GPS L1 C/A slot, then `obs_dump` with the
-result and the decode's step), every block the decode completes (`eph_block`), and every
-measurement set it reads from the core (`obs_set`). `obs_epoch_ready` then gives the
-events and the epochs that are ready: a set's epoch once every slot the set holds has had
-the result of the dump that was under way at the strobe, or has ended. A loop that ends on
-lost dumps or on a sum past the limit gives its end under the number of its last dump (0
-before its first whole one): `obs_dump` takes the end from that result too, the track ends
-at that dump, and the sets that waited for the slot go on without it. A slot keeps the
-state of its last 16 results for that, so the same set gives the same epoch whenever it
-comes, and none, with an event, when it comes later. `fix_solve` takes an epoch and the
-store. None of it allocates, waits or calls a kernel. The receiver has room for 32 slots.
-It takes a sample rate as p samples in q milliseconds in lowest terms and refuses one with
-p over 52,480 or q over 32,767: 38.4 MHz is 38,400 samples in one millisecond and 24 MHz
-24,000, while 16.3676 MHz, 81,838 in five, is refused.
+A program gives the chain three things: every result of a slot's loop (`nav_dump` with the
+dump's prompt for a GPS L1 C/A slot, then `obs_dump` with the result and the decode's
+step), every block the decode completes (`eph_block`), and every measurement set it reads
+from the core (`obs_set`). A slot's results come in the order of their dumps, and one that
+is not after the slot's last is not taken; a set may come before the results of its dumps,
+between them or after them. `obs_epoch_ready` then gives the events and the epochs that
+are ready: a set's epoch once every slot the set holds has had the result of the dump that
+was under way at the strobe, or has ended. A loop that ends on lost dumps or on a sum past
+the limit gives its end under the number of its last dump (0 before its first whole one):
+`obs_dump` takes the end from that result too, the track ends at that dump, and the sets
+that waited for the slot go on without it. A slot keeps the state of its last 16 results
+for that, so a slot's part of a set's epoch is the same whenever the set comes, and there
+is no epoch, with an event, when it comes later. The week is not kept with those states:
+an epoch's week, and whether the vote on it leaves a GPS L1 C/A slot out, are the store's
+when the epoch is formed, so a program puts a block into the store before it asks for the
+epochs. A track's end is told with the next set that is taken, wherever the strobes lie.
+`fix_solve` takes an epoch and the store. None of it allocates, waits or calls a kernel.
+The receiver has room for 32 slots. It takes a sample rate as p samples in q milliseconds
+in lowest terms and refuses one with p over 52,480 or q over 32,767: 38.4 MHz is 38,400
+samples in one millisecond and 24 MHz 24,000, while 16.3676 MHz, 81,838 in five, is
+refused.
 
 What holds the chain to the model:
 
@@ -249,7 +255,12 @@ contradict each other, 4 for an iteration that did not settle. The events: 1 a t
 ended, 2 a channel's time tag dropped, 3 the clock set, 4 the clock set again, 5 a latch
 set skipped, 6 a latch set that came too late, 7 a sequence number that repeated, 8 a new
 data set became a satellite's current one. `core/obs_consts.h` names the codes and the
-cause bits.
+cause bits. Event 6 is every set that gives no epoch because a slot no longer keeps what
+the set's dump needs: a set that comes more than 16 results after its dump's, one that
+names a dump before a slot's first result or a dump between two results that neither told
+as lost, and one whose strobe fell in a lost dump of a slot whose next result came more
+than 16 dumps after it (the carrier words of the strobe's period are gone by then, and no
+slot gives an epoch).
 
 `tools/log2rinex.py LOG --obs OUT.obs --nav OUT.nav` writes the RINEX observation and
 navigation files of a log, or of a console capture with the text lines between the
