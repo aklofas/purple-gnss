@@ -76,6 +76,7 @@ static void run(uint32_t k_ca, uint32_t k_pilot, uint32_t n_sums)
     static struct link_dump dumps[2][MAX_DUMPS];
     const uint32_t slot[2] = {k_ca, k_pilot};
     uint32_t n[2] = {0, 0}, dropped[2] = {0, 0}, lost[2] = {0, 0};
+    int failed[2] = {LINK_OK, LINK_OK};     /* a slot's first take of a dump that failed */
     uint32_t polls = 0, pending, status = 0, mask = 0;
     uint32_t failures = link_read_failures(), link_status, link_status2;
 
@@ -125,6 +126,10 @@ static void run(uint32_t k_ca, uint32_t k_pilot, uint32_t n_sums)
                 } else {
                     dropped[i]++;
                 }
+            } else if (result != LINK_TORN && result != LINK_SEEN && failed[i] == LINK_OK) {
+                /* the burst's read or the acknowledgment's write: the dump comes again
+                   at the next round, and nothing else would say that a call failed */
+                failed[i] = result;
             }
         }
         status = rd(FPGA_STATUS);
@@ -153,6 +158,9 @@ static void run(uint32_t k_ca, uint32_t k_pilot, uint32_t n_sums)
                 console_hex((uint32_t)d->sums[m]);
             }
             console_puts("\n");
+        }
+        if (failed[i] != LINK_OK) {
+            report_failure("DUMP_FAILED", k, failed[i]);
         }
         show(k, "DUMPS_DROPPED", dropped[i]);
         show(k, "DUMPS_LOST", lost[i]);

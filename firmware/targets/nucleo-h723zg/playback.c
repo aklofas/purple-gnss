@@ -46,6 +46,7 @@ static void run_channel(uint32_t k, uint32_t n_sums)
 {
     static struct link_dump dumps[MAX_DUMPS];
     uint32_t n = 0, dropped = 0, lost = 0, polls = 0, pending, status = 0;
+    int failed = LINK_OK;       /* the first take of a dump that failed */
     uint32_t failures = link_read_failures(), link_status, link_status2;
     const struct link_slot_cfg cfg = {
         .input = 0, .code_len = CODE_LEN_CHIPS, .code = code_words,
@@ -84,6 +85,10 @@ static void run_channel(uint32_t k, uint32_t n_sums)
                 } else {
                     dropped++;
                 }
+            } else if (result != LINK_TORN && result != LINK_SEEN && failed == LINK_OK) {
+                /* the burst's read or the acknowledgment's write: the dump comes again
+                   at the next round, and nothing else would say that a call failed */
+                failed = result;
             }
         }
         status = rd(FPGA_STATUS);
@@ -104,6 +109,9 @@ static void run_channel(uint32_t k, uint32_t n_sums)
             console_hex((uint32_t)dumps[i].sums[j]);
         }
         console_puts("\n");
+    }
+    if (failed != LINK_OK) {
+        report_failure("DUMP_FAILED", k, failed);
     }
     show(k, "DUMPS_DROPPED", dropped);
     show(k, "DUMPS_LOST", lost);

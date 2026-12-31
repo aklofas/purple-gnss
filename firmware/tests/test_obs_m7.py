@@ -275,3 +275,22 @@ def test_a_run_that_cannot_read_its_input_ends_with_an_error(tmp_path):
     start["slots"] = SLOTS + 1
     (tmp_path / "session.in").write_bytes(start.tobytes() + data[START.itemsize :])
     assert qemu(tmp_path).returncode != 0
+    # a signal that is none of the three: as a byte, 256 would be L1 C/A
+    tracks = np.frombuffer(data, dtype=TRACK, count=len(header.tracks), offset=START.itemsize).copy()
+    assert tracks["signal"][0] == 0
+    tracks["signal"][0] = 256
+    steps = START.itemsize + tracks.nbytes
+    (tmp_path / "session.in").write_bytes(data[: START.itemsize] + tracks.tobytes() + data[steps:])
+    assert qemu(tmp_path).returncode != 0
+    # a dump of a slot the start did not name
+    step = np.frombuffer(data, dtype=STEP, count=1, offset=steps).copy()
+    assert step["kind"][0] == STEP_DUMP and step["slot"][0] < len(header.tracks) < SLOTS
+    for slot in (len(header.tracks), SLOTS, 255):
+        step["slot"][0] = slot
+        (tmp_path / "session.in").write_bytes(data[:steps] + step.tobytes() + data[steps + STEP.itemsize :])
+        assert qemu(tmp_path).returncode != 0, slot
+    # an interval the log's header has no room for
+    start = np.frombuffer(data[: START.itemsize], dtype=START).copy()
+    start["interval_ms"] += 0x10000
+    (tmp_path / "session.in").write_bytes(start.tobytes() + data[START.itemsize :])
+    assert qemu(tmp_path).returncode != 0

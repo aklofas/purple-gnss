@@ -79,7 +79,9 @@ int main(void)
     c.doppler = s.doppler;
     c.cn0 = s.cn0;
     c.skip_first = s.skip_first != 0;
-    status[0] = loop_init(&loop_, &c);
+    /* the signal is held to the three as it was read: the enumeration is a byte here,
+       in which 256 would be L1 C/A */
+    status[0] = s.signal > (uint32_t)LOOP_E5A ? -1 : loop_init(&loop_, &c);
     out = host_open("replay.out", 1);
     host_write(out, status, sizeof status);
     if (status[0] != 0) {

@@ -153,6 +153,16 @@ def test_the_m7_build_refuses_the_starts_the_host_build_refuses(tmp_path):
         header = stream.Header(2, signal, prn, fs, f_if, doppler, 45.0, False, ("00" * 32, "00" * 32), "")
         assert core.refuses(corelib.config_of(header))
         assert replay(tmp_path, header, none) is None, (signal, prn, fs, f_if, doppler)
+    # a signal that is none of the three is refused as it was read: the processor's
+    # enumeration is a byte, in which 256 would be L1 C/A and 258 the E5a pilot
+    for signal in (3, 255, 256, 257, 258, 0xFFFFFFFF):
+        start = np.zeros((), dtype=START)
+        start["signal"], start["prn"], start["fs"], start["cn0"] = signal, 1, 24e6, 45.0
+        (tmp_path / "replay.in").write_bytes(start.tobytes())
+        (tmp_path / "replay.out").unlink(missing_ok=True)
+        assert qemu(tmp_path).returncode == 0
+        out = (tmp_path / "replay.out").read_bytes()
+        assert len(out) == 8 and np.frombuffer(out, dtype="<i4")[0] == -1, signal
     header = stream.Header(2, "E5A", 36, 24e6, 0.0, -2500.0, 45.0, False, ("00" * 32, "00" * 32), "")
     first, got, ticks = replay(tmp_path, header, none)
     assert first == PilotTracker(SIGNALS["E5A"], 36, 24e6, 0.0, -2500.0, 45.0).steps()
