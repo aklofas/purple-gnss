@@ -318,6 +318,21 @@ def test_a_change_of_data_polarity_and_a_change_back_between_two_phases():
     assert cell(at_dump(rig, 23_402)).causes == 0
 
 
+def test_a_change_of_data_polarity_back_with_a_phase_between_the_two():
+    # as above, with a phase after the first change: the change back is a change too
+    blocks = {d: 22_800 <= d < 28_800 for d in BLOCKS}
+    navs = handmade.nav_steps(N, [(TAG_AT, TAG_DUMP, TAG_MS)], blocks)
+    rig = rig_l1(navs=navs)
+    assert cell(at_dump(rig, 17_400)).causes == 0
+    turned = cell(at_dump(rig, 17_401))
+    assert (turned.causes, turned.lli) == (CAUSE_POLARITY, LLI_SLIP)
+    before = cell(at_dump(rig, 23_400))
+    after = cell(at_dump(rig, 23_401))
+    assert before.causes == 0 and (after.causes, after.lli) == (CAUSE_POLARITY, LLI_SLIP)
+    assert after.phase - before.phase == -0.125 + 0.5  # the adr's step, and the half cycle back
+    assert cell(at_dump(rig, 23_402)).causes == 0
+
+
 def test_lost_dumps_and_a_late_commit():
     rig = rig_l1(gaps={13_003: 3}, late={13_500})
     assert cell(at_dump(rig, 13_003)).causes == 0
