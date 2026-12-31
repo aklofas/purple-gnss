@@ -6,8 +6,8 @@ stay its schedule's."""
 
 import ctypes
 import random
-import re
 import sys
+from dataclasses import replace
 
 import pytest
 from conftest import FIRMWARE, needs_record
@@ -19,7 +19,7 @@ import schedule
 from fpgamodel import regmap as R
 from fpgamodel.loop import EV_GAP, EV_LATE
 from linklib import OK, TIMEOUT, Session
-from servicelib import REQ_SET, REQ_WRITE, SECOND, SECONDS, Program, Request
+from servicelib import REQ_SET, REQ_WRITE, SECOND, SECONDS, Program, Request, excerpts
 
 EXCERPT = 40  # dumps of an excerpt here: each ends inside a test
 STEP = 3
@@ -88,24 +88,24 @@ def test_the_loop_s_words_are_checked_against_the_excerpt(program):
                               "differences": 0, "restarts": 0, "no_power": 0, "events": 0}  # fmt: skip
 
 
-def _damaged(excerpt: int, index: int, field: int):
-    """A change of the generated excerpts: one bit of a word of one dump (field 0 the
-    carrier word, 1 the code word's low part)."""
+def _changed(excerpt: int, field: str, at, change):
+    """A change of the excerpts the program is built with: `field` of the records `at` of
+    one excerpt's stream, by the function `change` of what they hold."""
 
-    def damage(text: str) -> str:
-        head, body = text.split(f"excerpt_{excerpt}[EXCERPT_DUMPS] = {{\n", 1)
-        rows = body.split("\n")
-        words = re.findall(r"0x[0-9A-F]{8}u", rows[index])
-        assert len(words) == 2, rows[index]
-        rows[index] = rows[index].replace(words[field], f"0x{int(words[field][:-1], 16) ^ 0x100:08X}u")
-        return head + f"excerpt_{excerpt}[EXCERPT_DUMPS] = {{\n" + "\n".join(rows)
+    def damage(streams: list) -> list:
+        header, records = streams[excerpt]
+        records = records.copy()
+        records[field][at] = change(records[field][at])
+        assert (records[field] != streams[excerpt][1][field]).any()
+        return [*streams[:excerpt], (header, records), *streams[excerpt + 1 :]]
 
     return damage
 
 
 @pytest.mark.parametrize("field", [0, 1])
 def test_a_word_that_is_not_the_excerpt_s_is_counted_and_printed(field, program):
-    damage = _damaged(1, 17, field)
+    # one bit of a word of the L5 excerpt's dump 17: the carrier word, the code word's low part
+    damage = _changed(1, ("carr_step", "code_lo")[field], 17, lambda word: word ^ 0x100)
     p = program(f"damaged-{field}", damage=damage)
     good = program()
     _run(p, range(1, EXCERPT))
@@ -116,8 +116,8 @@ def test_a_word_that_is_not_the_excerpt_s_is_counted_and_printed(field, program)
     # the slot, its dump's count, the excerpt's dump, the loop's two words and the excerpt's
     assert w[:3] == [1, 18, 17] and w[3 + field] == w[5 + field] ^ 0x100 and w[4 - field] == w[6 - field]
     # the loop's words are those of the program built on the whole excerpt
-    carr, code = re.findall(r"0x[0-9A-F]{8}u", _excerpt_rows(good, 1)[17])
-    assert w[3:5] == [int(carr[:-1], 16), int(code[:-1], 16)]
+    record = excerpts()[1][1][17]
+    assert w[3:5] == [int(record["carr_step"]), int(record["code_lo"])]
     # the excerpt comes round again: the difference is counted again, and printed once
     _run(p, range(EXCERPT, 2 * EXCERPT))
     lines = p.second()
@@ -134,24 +134,19 @@ def test_a_name_is_one_build(program):
     # that build
     first = program("one-build", seconds=4)
     assert program("one-build", seconds=4).lib._name == first.lib._name
-    for other in ({}, {"seconds": 5}, {"seconds": 4, "damage": lambda text: text}):
+    for other in ({}, {"seconds": 5}, {"seconds": 4, "damage": lambda streams: streams}):
         with pytest.raises(ValueError, match="one-build is a program built with other options"):
             program("one-build", **other)
 
 
 def test_the_high_part_of_the_code_word_is_compared(program):
-    hi = ".code_step_hi = 0x00000001u, .dumps = excerpt_1"
-    p = program("damaged-hi", damage=lambda text: text.replace(hi, hi.replace("1u", "0u")))
+    assert set(excerpts()[1][1]["code_hi"][:40].tolist()) == {1}
+    p = program("damaged-hi", damage=_changed(1, "code_hi", slice(None), lambda high: high * 0))
     _run(p, range(1, 8))
     lines = p.second()
     x, (w,) = _x(lines), _lines(lines)["W"]
     # the L5 excerpt's loop gives a code word above 32 bits at every dump; the low words agree
     assert (x["differences"], x["checked"]) == (7, 21) and w[:3] == [1, 1, 0] and w[3:5] == w[5:7]
-
-
-def _excerpt_rows(p, excerpt: int) -> list[str]:
-    text = (p.directory / "excerpt.h").read_text()
-    return text.split(f"excerpt_{excerpt}[EXCERPT_DUMPS] = {{\n", 1)[1].split("\n")
 
 
 def test_the_excerpt_starts_over(program):
@@ -244,13 +239,7 @@ def test_dumps_gone_before_a_slot_s_first_are_lost_dumps_to_its_loop(program):
 
 def test_the_windows_without_power_are_reported(program):
     # a lock window is a thousand dumps: the L1 C/A excerpt with every sum zero
-    def dead(text: str) -> str:
-        head, body = text.split("excerpt_0[EXCERPT_DUMPS] = {\n", 1)
-        rows, rest = body.split("\n};\n", 1)
-        rows = re.sub(r"\{\{[-0-9, ]+\}", "{{0, 0, 0, 0, 0, 0, 0, 0}", rows)
-        return head + "excerpt_0[EXCERPT_DUMPS] = {\n" + rows + "\n};\n" + rest
-
-    p = program("dead", excerpt_dumps=1100, damage=dead)
+    p = program("dead", excerpt_dumps=1100, damage=_changed(0, "sums", slice(None), lambda sums: sums * 0))
     _run(p, range(1, 900), slots=(0, 1))
     assert _x(p.second())["no_power"] == 0
     _run(p, range(900, 1099), slots=(0, 1))
@@ -281,8 +270,12 @@ def test_a_late_verdict_reaches_the_loop(program):
 
 def test_a_start_the_loop_refuses_is_a_difference_at_every_dump(program):
     # the E5a excerpt with a PRN that has no secondary code: its loop cannot start
-    start = ".signal = LOOP_E5A, .prn = "
-    p = program("refused", damage=lambda text: text.replace(start, start + "99"))
+    def refused(streams: list) -> list:
+        header, records = streams[2]
+        assert header.signal == "E5A"
+        return [*streams[:2], (replace(header, prn=99), records)]
+
+    p = program("refused", damage=refused)
     _run(p, range(1, 8))
     lines = p.second()
     x, (w,) = _x(lines), _lines(lines)["W"]

@@ -4,7 +4,6 @@ console are compared with the log the model writes of the same excerpt of a sess
 record, byte for byte."""
 
 import ctypes
-import re
 import sys
 from ctypes import c_uint32
 from dataclasses import replace
@@ -237,23 +236,28 @@ def test_a_lost_dump_and_a_late_commit_reach_the_core(program):
     }  # fmt: skip
 
 
-def test_a_changed_word_by_an_escape_gives_the_same_log(program):
-    def escape(text: str) -> str:
-        # slot 0's word after its fourth dump, written out in the escapes' list
-        h, records = record_sessions.streams_of("parked")[gen_session.TRACKS[0]]
-        rows = text.split("session_l1_0[", 1)[1].split("{", 5)
-        assert rows[5].split("}")[0].split(", ")[1] != str(gen_session.ESCAPE)
-        prompt = rows[5].split(",")[0]
-        old = "{" + rows[5].split("}")[0] + "}"
-        word = int(records["carr_step"][int(h.skip_first) + 3])
-        assert text.count("static const uint32_t session_escapes_0[1] = {\n    0,\n};") == 1
-        text = text.replace("static const uint32_t session_escapes_0[1] = {\n    0,\n};",
-                            f"static const uint32_t session_escapes_0[1] = {{\n    0x{word:08X}u,\n}};")  # fmt: skip
-        head, rest = text.split("session_l1_0[", 1)
-        return head + "session_l1_0[" + rest.replace(old, f"{{{prompt}, {gen_session.ESCAPE}}}", 1)
+def test_a_changed_word_by_an_escape_gives_the_same_log(program, monkeypatch):
+    # slot 0's word after its fourth dump, written out in the escapes' list where the
+    # generator had its change: the same words in the excerpt's other spelling
+    first, escaped = gen_session.TRACKS[0], []
 
-    p = program("escape", obs_dumps=SHORT, obs_damage=escape)
-    assert f", {gen_session.ESCAPE}}}" in (p.directory / "session.h").read_text()
+    def parts(h, records, n_dumps):
+        p = slot_parts(h, records, n_dumps)
+        if h.prn == session.parse(first)[1] and not p["pilot"]:
+            assert p["changes"][3] != gen_session.ESCAPE and p["escapes"] == []
+            p["changes"][3] = gen_session.ESCAPE
+            p["escapes"] = [int(records["carr_step"][int(h.skip_first) + 3])]
+            escaped.append(h.prn)
+        return p
+
+    slot_parts = gen_session.slot_parts
+    monkeypatch.setattr(gen_session, "slot_parts", parts)
+    p = program("escape", obs_dumps=SHORT, obs_damage=lambda *excerpt: excerpt)
+    monkeypatch.undo()
+    assert set(escaped) == {session.parse(first)[1]}
+    # the program is built with another text than the generator's own
+    own = (program("short", obs_dumps=SHORT).directory / "session.h").read_text()
+    assert (p.directory / "session.h").read_text() not in (own, own.split("\n", 1)[1])
     want = _reference(p)
     p.dumps(1, 13100, 1)
     p.second()
@@ -413,22 +417,22 @@ def test_dumps_lost_past_the_excerpt_s_end_leave_its_last_dump(program):
     assert o["dumps"] == sum(m.epoch for m in sets[-1].slots.values()) - 1
 
 
-def _no_interval(text: str) -> str:
-    return text.replace("#define SESSION_INTERVAL_MS 100u", "#define SESSION_INTERVAL_MS 0u")
+def _no_interval(header, sets, streams):
+    return replace(header, grid_ms=0), sets, streams
 
 
-def _prn_past_a_byte(text: str) -> str:
-    parts = text.split(".prn = ")
-    assert len(parts) == 11
-    return ".prn = ".join(parts[:3]) + ".prn = 9" + ".prn = ".join(parts[3:])  # slot 2's
+def _prn_past_a_byte(header, sets, streams):
+    name, _ = header.tracks[2]  # slot 2's
+    h, records = streams[name]
+    return header, sets, streams | {name: (replace(h, prn=900 + h.prn), records)}
 
 
-def _chip_past_the_code(text: str) -> str:
+def _chip_past_the_code(header, sets, streams):
     """The excerpt's set 122 with slot 0's code phase at the end of its code."""
-    rows = list(re.finditer(r"ull, \d+u, 0x000003FFu, \{\n        \{0x[0-9A-F]{8}u, (\d+)u, ", text))
-    assert len(rows) == 130  # every set holds every slot
-    at = rows[122]
-    return text[: at.start(1)] + "4092" + text[at.end(1) :]
+    s = sets[122]
+    assert len(sets) == 130 and len(s.slots) == 10  # every set holds every slot
+    past = session.LatchSet(s.seq, s.sample, s.slots | {0: replace(s.slots[0], chip_q=4092)})
+    return header, [*sets[:122], past, *sets[123:]], streams
 
 
 @pytest.mark.parametrize(
@@ -516,9 +520,8 @@ def _made():
 
 def test_a_session_made_by_hand_gives_the_model_s_log(program):
     header, sets, streams = _made()
-    text, _ = gen_session.header_text(header, sets, streams)
     p = Program(program("short", obs_dumps=SHORT).directory.parent / "made", obs=10, obs_dumps=SHORT,
-                obs_tracks=MADE, obs_damage=lambda _: text)  # fmt: skip
+                obs_tracks=MADE, obs_damage=lambda *_: (header, sets, streams))  # fmt: skip
     log = session.log(header, session.run(header, sets, streams))
     want = [obslog.frame(kind, payload) for _, kind, payload in obslog.split(log)[0]]
     # the marks show in the log: it is not the one of the tracks as they were recorded
