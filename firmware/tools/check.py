@@ -264,8 +264,10 @@ def run(parser: argparse.ArgumentParser, program: str, judge, argv: list[str] | 
 
 
 def main(argv: list[str] | None = None) -> int:
+    parser = arguments(__doc__)
+    parser.parse_args(argv)  # a row that cannot be asked for is refused before the model's dumps are read
     expected = json.loads((BUILD / "expected.json").read_text())
-    return run(arguments(__doc__), PROGRAM,
+    return run(parser, PROGRAM,
                lambda args, lines, options: check(lines, expected, args.channels, args.build_id, options, args.kind),
                argv)  # fmt: skip
 
