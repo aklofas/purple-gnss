@@ -30,7 +30,7 @@
 #define WORK 0u                 /* the notification entries */
 #define MOVED 1u
 #define QUEUED 8u               /* requests the queue holds */
-#define TRAFFIC_POLL_MS 10u     /* between two looks for traffic when none is due */
+#define TRAFFIC_POLL_MS 10u     /* between two looks for traffic at most */
 #define OBS_STACK_WORDS 2048u   /* an epoch and a fix put about 3 KiB of arrays on the stack */
 
 static StaticTask_t link_tcb_, traffic_tcb_, report_tcb_;
@@ -206,7 +206,11 @@ static void traffic_fn(void *arg)
         struct link_request *r = service_traffic_next();
 
         if (!r) {
-            vTaskDelay(pdMS_TO_TICKS(TRAFFIC_POLL_MS));
+            /* to the tick after the next set's due time (a tick is a millisecond), and
+               one tick when it has just come */
+            const uint32_t ms = service_traffic_wait_ms(TRAFFIC_POLL_MS);
+
+            vTaskDelay(pdMS_TO_TICKS(ms ? ms : 1u));
             continue;
         }
         (void)xQueueSend(queue_, &r, portMAX_DELAY);

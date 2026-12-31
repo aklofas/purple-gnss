@@ -68,6 +68,10 @@ int service_traffic_waiting(void);
    and calls `done` when it is finished. A request handed over when a run ends is sent in
    the next; one the pass holds then is finished by the shell's link_service_stop. */
 struct link_request *service_traffic_next(void);
+/* For the task that asks: the milliseconds it may sleep before it asks again after a
+   NULL, which are those to the next set's due time, rounded up, and `most` at most; 0
+   when a set is due. `most` when the program reads no set or no run is on. */
+uint32_t service_traffic_wait_ms(uint32_t most);
 void service_traffic_from(struct link_request *(*take)(void), void (*done)(void));
 
 /* Between two passes, by the link's owner: 1 when a second of the run has ended; its

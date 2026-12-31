@@ -414,6 +414,8 @@ class Program:
         while request := cfg.next_request(cfg.request_ctx):
             r, n = ctypes.cast(request, POINTER(Request)).contents, n + 1
             if r.kind != REQ_READ or r.addr != R.EVT_SEQ:
+                if r.kind == REQ_SET:
+                    r.set.seq = 0  # no strobe yet, whatever a test before left in the job
                 cfg.request_done(cfg.request_ctx, request, OK)
                 continue
             if r.n == 3:  # the event's number and its sample count; then the number again

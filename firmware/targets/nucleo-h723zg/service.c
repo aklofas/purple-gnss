@@ -76,7 +76,7 @@
 
 #define N SERVICE_N_SLOTS
 #define PAST 8          /* dumps whose CRC is kept: a verdict comes up to four commits late */
-#define SETS 8          /* measurement sets printed in a second */
+#define SETS 8          /* measurement sets printed in a second; the rest are counted */
 #define BINS 256        /* of the latency histogram: a millisecond in all */
 #define BULK_WORDS 256u
 
@@ -96,7 +96,7 @@ struct figures {
     uint32_t lat_min, lat_max, n_lat;
     uint16_t bins[BINS];
     link_ticks pass_max, work, standin;
-    uint32_t n_sets, set_seq[SETS];
+    uint32_t n_sets, sets_over, set_seq[SETS];
     struct link_meas sets[SETS][N];
 #if SERVICE_OBS
     /* the sets as they came in hand: how many, and of each one's lateness in dumps
@@ -278,7 +278,9 @@ static void on_verdict(void *ctx, int k, uint32_t count, int in_time, link_ticks
     const uint32_t bin = latency / bin_ticks_;
 
     (void)ctx;
-    now_.bins[bin < BINS ? bin : BINS - 1u]++;
+    if (now_.bins[bin < BINS ? bin : BINS - 1u] != UINT16_MAX) {
+        now_.bins[bin < BINS ? bin : BINS - 1u]++;      /* a full bin stays full */
+    }
     now_.n_lat++;
     if (latency < now_.lat_min) {
         now_.lat_min = latency;
@@ -425,6 +427,9 @@ struct link_request *service_traffic_next(void)
         return 0;
     }
     if (set_due()) {
+        /* the next one a period after this one is asked for, however long its reading
+           takes; after a reading longer than the period, at once */
+        set_due_ = board_now() + set_ticks_;
         traffic_asked_ = SET;
         r->kind = LINK_REQ_SET;
         link_set_begin(&r->set, cfg_.slots, set_);
@@ -446,6 +451,23 @@ struct link_request *service_traffic_next(void)
     }
     traffic_out_ = 1;
     return r;
+}
+
+uint32_t service_traffic_wait_ms(uint32_t most)
+{
+    const uint32_t per_ms = board_transport.ticks_per_ms;
+    int32_t left;
+    uint32_t ms;
+
+    if (!SERVICE_SET_READ || phase_ != RUN || done_) {
+        return most;
+    }
+    left = (int32_t)(set_due_ - board_now());
+    if (left <= 0) {
+        return 0;
+    }
+    ms = ((uint32_t)left + per_ms - 1u) / per_ms;
+    return ms < most ? ms : most;
 }
 
 void service_traffic_from(struct link_request *(*take)(void), void (*done)(void))
@@ -510,13 +532,17 @@ static void request_done(void *ctx, struct link_request *r, int status)
     (void)ctx;
     requests_[status == LINK_OK ? 0 : status == LINK_MOVED ? 2 : 1]++;
     if (r == &traffic_) {
-        /* each strobe's set once; before the first strobe the latches hold nothing */
+        /* each strobe's set once; before the first strobe the latches hold nothing. A
+           second prints its first SETS sets and counts the others. */
         if (traffic_asked_ == SET) {
-            set_due_ = board_now() + set_ticks_;
-            if (status == LINK_OK && r->set.seq != set_seq_ && r->set.seq != 0u && now_.n_sets < SETS) {
+            if (status == LINK_OK && r->set.seq != set_seq_ && r->set.seq != 0u) {
                 set_seq_ = r->set.seq;
-                now_.set_seq[now_.n_sets] = set_seq_;
-                memcpy(now_.sets[now_.n_sets++], set_, sizeof now_.sets[0]);
+                if (now_.n_sets < SETS) {
+                    now_.set_seq[now_.n_sets] = set_seq_;
+                    memcpy(now_.sets[now_.n_sets++], set_, sizeof now_.sets[0]);
+                } else {
+                    now_.sets_over++;
+                }
             }
 #if SERVICE_OBS
             /* each strobe once for the chain too, which takes its own set at it */
@@ -770,6 +796,7 @@ int service_second(void)
 {
     struct report *r = &shown_;
     struct link_counters c = {0, 0, 0, 0};
+    uint32_t behind;
 
     if (phase_ < RUN && !done_ && due(setup_end_)) {
         /* the dumps of the slots that run leave the next slot's programming no room, or
@@ -789,6 +816,19 @@ int service_second(void)
     }
     if (!running_ || done_ || pending_report_ || (int32_t)(board_now() - second_due_) < 0) {
         return 0;
+    }
+    /* A report that comes two seconds late or more takes the number of the second it ends
+       in: the numbers between are not printed and its figures are of all those seconds.
+       So the lag never grows toward half the timer's turn, where a second that is due
+       would read as not due. A report less late than that is followed by the next at
+       once. */
+    behind = (board_now() - second_due_) / second_ticks_;
+    if (behind >= 2u) {
+        if (behind > (uint32_t)SERVICE_SECONDS - 1u - sec_) {
+            behind = (uint32_t)SERVICE_SECONDS - 1u - sec_;
+        }
+        sec_ += behind;
+        second_due_ += behind * second_ticks_;
     }
     second_due_ += second_ticks_;
     r->sec = ++sec_;
@@ -905,6 +945,7 @@ void service_print(void)
     field(" standin ", f->standin);
     field(" over ", r->counts.overloads);
     field(" tpms ", board_transport.ticks_per_ms);
+    field(" unprinted ", f->sets_over);         /* sets read past the SETS printed above */
     console_puts("\n");
     {
         const uint32_t l[10] = {r->sec, r->status, r->status2, r->read_failures, r->counts.repeats,

@@ -1096,9 +1096,12 @@ def s_line(sec: int, k: int, count: int | None = None, crc: int | None = None, g
     return " ".join(["S", *map(word, (sec, k, count, crc, gaps, marks))])
 
 
-def t_line(sec: int, over: int = 0) -> str:
+def t_line(sec: int, over: int = 0, unprinted: int | None = 0) -> str:
+    """A second's T line; `unprinted` None for the line of a program from before it counted
+    the sets it read and did not print."""
     return (f"T {word(sec)} lat {word(310)} {word(420)} {word(900)} {word(1200)} pass {word(1500)} "
-            f"link {word(412)} busy {word(398)} standin {word(5200)} over {word(over)} tpms {word(260_000)}")  # fmt: skip
+            f"link {word(412)} busy {word(398)} standin {word(5200)} over {word(over)} tpms {word(260_000)}"
+            + ("" if unprinted is None else f" unprinted {word(unprinted)}"))  # fmt: skip
 
 
 def l_line(sec: int, status: int = 0, status2: int = 0, read_failures: int = 0, repeats: int = 0) -> str:
@@ -1180,6 +1183,24 @@ def test_the_first_run_after_the_last_banner_is_judged():
     failed = [*run[:2], "SETUP_FAILED 0x00000001 0x00000003"]
     v = judge_service([*failed, *run])
     assert v.no_verdict and v.reasons == ["the first run after the banner ended with SETUP_FAILED 0x00000001 0x00000003"]
+    # the sets read and not printed are a figure of the run, by the program's count
+    sets = service_console(set_read=1)
+    v = judge_service(sets, set_read=1)
+    assert (v.line(), v.figures) == ("HOLDS", ["measurement sets: 3 printed and compared, 0 read and not printed"])
+    more = replaced(replaced(sets, t_line(1), t_line(1, unprinted=2)), t_line(3), t_line(3, unprinted=5))
+    v = judge_service(more, set_read=1)
+    assert (v.line(), v.figures) == ("HOLDS", ["measurement sets: 3 printed and compared, 7 read and not printed"])
+    assert judge_service(run).figures == []  # a run without the set read has none
+    # a program from before the count prints the shorter line: judged, and the figure says so
+    old = sets
+    for sec in (1, 2, 3):
+        old = replaced(old, t_line(sec), t_line(sec, unprinted=None))
+    v = judge_service(old, set_read=1)
+    assert v.line() == "HOLDS"
+    assert v.figures == ["measurement sets: 3 printed and compared, those read and not printed are not counted"]
+    # but one run has one form: a line cut exactly at the older form's end is a torn one
+    v = judge_service(replaced(sets, t_line(2), t_line(2, unprinted=None)), set_read=1)
+    assert v.no_verdict and v.reasons == ["the T lines of the run are of two forms"]
     fault = "FAULT 0x08001234 0x08001001 0x00000400 0x40000000 0x00000000 0x00000000"
     assert judge_service([*run[:2], fault]).reasons == [f"the first run after the banner ended with {fault}"]
     # the kernel shell's line of its tasks' stacks is a figure of the run, whole or not at all
@@ -1630,6 +1651,11 @@ def test_the_service_checker_s_exit_status(tmp_path, monkeypatch, capsys):
     log.write_bytes(marked_too)
     assert check_service.main(args) == 1
     capsys.readouterr()
+    # a run with the set read: the sets' figure is printed, the verdict stays the last line
+    log.write_bytes(capture_of(service_console(set_read=1)))
+    assert check_service.main([*args, "--set", "1"]) == 0
+    assert capsys.readouterr().out.splitlines()[-2:] == [
+        "measurement sets: 3 printed and compared, 0 read and not printed", "HOLDS"]  # fmt: skip
 
 
 def test_a_checker_that_cannot_judge_says_so_with_status_2(tmp_path, monkeypatch, capsys):

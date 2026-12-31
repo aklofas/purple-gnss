@@ -19,7 +19,7 @@ import schedule
 from fpgamodel import regmap as R
 from fpgamodel.loop import EV_GAP, EV_LATE
 from linklib import OK, TIMEOUT, Session
-from servicelib import REQ_WRITE, SECOND, SECONDS, Program, Request
+from servicelib import REQ_SET, REQ_WRITE, SECOND, SECONDS, Program, Request
 
 EXCERPT = 40  # dumps of an excerpt here: each ends inside a test
 STEP = 3
@@ -331,6 +331,169 @@ def test_a_setup_s_failure_is_printed_after_the_second_that_is_being_printed(pro
     assert lib.service_second() == 0 and lib.service_done()
     (line,) = p.console()
     assert line.startswith("SETUP_FAILED 0x00000003 ")  # where the setup was: the sets' period
+
+
+MS = SECOND // 1000  # ticks of the host's clock in a millisecond
+T = ("sec", "lat_min", "lat_half", "lat_99", "lat_max", "pass", "link", "busy", "standin", "over", "tpms", "unprinted")
+
+
+def _sets(program):
+    """A program that reads the measurement set, its clock still between the test's steps
+    and its next set due (the setup answered the run's first), and a function that answers
+    its next request for a set (None when none is due)."""
+    p = program("sets", loops=0, set_read=1)
+    p.lib.service_host_clock(0)
+    p.lib.service_traffic_wait_ms.restype = ctypes.c_uint32
+    assert p.cfg.next_request(p.cfg.request_ctx) is None and p.lib.service_traffic_wait_ms(1000) == 100
+    p.lib.service_host_advance(100 * MS)
+    cfg = p.cfg
+
+    def read(seq: int | None = None, status: int = OK):
+        request = cfg.next_request(cfg.request_ctx)
+        if request is None:
+            return None
+        r = Request.from_address(request)
+        assert r.kind == REQ_SET
+        if seq is not None:
+            r.set.seq = seq
+            cfg.request_done(cfg.request_ctx, request, status)
+        return request
+
+    return p, read
+
+
+def _t(lines: list[str]) -> dict[str, int]:
+    (values,) = _lines(lines)["T"]
+    return dict(zip(T, values, strict=True))
+
+
+def test_a_set_is_due_a_period_after_the_one_before_was_asked_for(program):
+    # the period here is the build's 100 ms; the read itself takes 30 of them
+    p, read = _sets(program)
+    lib, cfg = p.lib, p.cfg
+    request = read()
+    assert request is not None and read() is None  # one request at a time
+    lib.service_host_advance(30 * MS)
+    cfg.request_done(cfg.request_ctx, request, OK)
+    lib.service_host_advance(70 * MS - 1)
+    assert read() is None
+    lib.service_host_advance(1)
+    assert read(1) is not None
+
+
+def test_the_traffic_s_task_is_told_how_long_it_may_sleep(program):
+    p, read = _sets(program)
+    lib = p.lib
+    wait = lib.service_traffic_wait_ms
+    assert wait(10) == 0  # a set is due
+    assert read(1) is not None
+    # then for a period: the longest sleep the task allows itself, and near the due time
+    # the milliseconds left, rounded up, so that the task wakes after it and not before
+    assert wait(10) == 10 and wait(250) == 100
+    lib.service_host_advance(95 * MS)
+    assert wait(10) == 5
+    lib.service_host_advance(4 * MS + 1)
+    assert wait(10) == 1
+    lib.service_host_advance(MS - 2)
+    assert wait(10) == 1
+    lib.service_host_advance(1)
+    assert wait(10) == 0 and read(2) is not None
+    # past the due time the answer stays 0, half the clock's turn and more
+    lib.service_host_advance(500 * MS)
+    assert wait(10) == 0
+
+
+def test_a_program_without_the_set_read_has_no_due_time(program):
+    p = program("default", loops=0)
+    p.lib.service_traffic_wait_ms.restype = ctypes.c_uint32
+    assert p.lib.service_traffic_wait_ms(10) == 10
+    p.lib.service_host_advance(SECOND)
+    assert p.lib.service_traffic_wait_ms(7) == 7
+
+
+def test_the_sets_read_past_the_eight_a_second_prints_are_counted(program):
+    p, read = _sets(program)
+    lib = p.lib
+    for seq in range(1, 11):  # ten sets in the first second
+        assert read(seq) is not None
+        lib.service_host_advance(100 * MS)
+    assert lib.service_second() == 1
+    lib.service_print()
+    lines = p.console()
+    printed = _lines(lines)["M"]
+    assert sorted({m[1] for m in printed}) == list(range(1, 9)) and len(printed) == 8 * 3
+    assert _t(lines)["unprinted"] == 2
+    # A set that was passed over is not the next second's first: it was counted. A read
+    # that failed, the latches before the first strobe and a set read again are no sets.
+    for seq, status in ((10, OK), (11, TIMEOUT), (0, OK), (11, OK), (11, OK)):
+        assert read(seq, status) is not None
+        lib.service_host_advance(100 * MS)
+    lines = p.second()
+    assert {m[1] for m in _lines(lines)["M"]} == {11} and _t(lines)["unprinted"] == 0
+    # and past the eight a set read again is counted once
+    for seq in (*range(12, 21), 20, 20, 21):
+        assert read(seq) is not None
+        lib.service_host_advance(50 * MS)
+        assert read() is None
+        lib.service_host_advance(50 * MS)
+    lib.service_host_advance(SECOND)
+    assert lib.service_second() == 1
+    lib.service_print()
+    assert _t(p.console())["unprinted"] == 2
+
+
+def test_a_latency_bin_that_is_full_stays_full(program):
+    # 16 bits a bin: one more verdict must not empty it, or the second's median comes out
+    # as its longest latency
+    p = program("default", loops=0)
+    _run(p, range(1, 30))
+    verdict = p.cfg.handler.verdict
+    for count in range(1, 0x10000 + 1):
+        verdict(None, 0, count, 1, 1)
+    for count in range(3):
+        verdict(None, 1, count + 1, 1, 700)
+    t = _t(p.second())
+    assert (t["lat_min"], t["lat_half"], t["lat_max"]) == (1, 3, 700)
+
+
+def test_a_report_less_than_two_seconds_late_is_followed_by_the_next_at_once(program):
+    p = program("default", loops=0)
+    lib = p.lib
+    lib.service_host_clock(0)
+    _run(p, range(1, 30))
+    lib.service_host_advance(2 * SECOND + 999 * MS)
+    assert lib.service_second() == 1
+    lib.service_print()
+    assert _t(p.console())["sec"] == 1
+    assert lib.service_second() == 1  # the second second ended meanwhile
+    lib.service_print()
+    assert _t(p.console())["sec"] == 2 and lib.service_second() == 0
+
+
+def test_a_report_two_seconds_late_takes_the_number_of_the_second_it_ends_in(program):
+    # Its figures are of every second since the last, the numbers between are not printed,
+    # and the next second is due at its own time: the lag does not add up toward half
+    # the timer's turn, where a second that is due would read as not due for as long.
+    p = program("default", loops=0)
+    lib = p.lib
+    lib.service_host_clock(0)
+    _run(p, range(1, 30))
+    lib.service_host_advance(3 * SECOND + 500 * MS)
+    assert lib.service_second() == 1
+    lib.service_print()
+    assert _t(p.console())["sec"] == 3 and lib.service_second() == 0
+    lib.service_host_advance(500 * MS - 1)
+    assert lib.service_second() == 0
+    lib.service_host_advance(1)
+    assert lib.service_second() == 1
+    lib.service_print()
+    assert _t(p.console())["sec"] == 4
+    # a report that comes after the run's last second is the last
+    lib.service_host_advance(20 * SECOND)
+    assert lib.service_second() == 1
+    lib.service_print()
+    lines = p.console()
+    assert _t(lines)["sec"] == SECONDS and lines[-1] == f"END 0x{SECONDS:08X}" and lib.service_done()
 
 
 def test_the_stacks_a_shell_names_are_printed_once_before_the_end(program):
