@@ -7,11 +7,14 @@ how long a frame took and when a transfer hangs.
 
 A ctypes callback cannot raise into the caller: what the wire finds wrong is collected in
 `errors`, and `Script.done()` asserts that there is none and that the script was used up.
+A test that does not call `done()` is still held to the list: `SCRIPTS` has every script
+there is, and the tests' own fixture reads it at each test's end.
 """
 
 import ctypes
 import os
 import subprocess
+import weakref
 from ctypes import (
     CFUNCTYPE,
     POINTER,
@@ -226,10 +229,14 @@ class Step:
     addr: int | None = None  # asserted against the frame when given
 
 
+SCRIPTS: "weakref.WeakSet[Script]" = weakref.WeakSet()
+
+
 class Script:
     """The scripted far end. `frame_ticks` is how long a frame takes unless its step says."""
 
     def __init__(self, frame_ticks: int = 100, clock: int = 0):
+        SCRIPTS.add(self)
         self.steps: list[Step] = []
         self.frames: list[Frame] = []
         self.errors: list[str] = []

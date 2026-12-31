@@ -13,7 +13,14 @@ sample loads run at the rated clock. The service program's frames all run at the
 clock, on the pins' samples: valid on every clock and both inputs at code 0, as the EVN's
 top level has them with nothing connected.
 
-Every frame is written to the file COSIM_FRAMES names. COSIM_HOLD ("address nth
+Every frame is written to the file COSIM_FRAMES names, a line each: W or R, the address,
+the words, the lanes, when it began and ended in nanoseconds, a write's bytes as they went
+out (or -), the five header bytes the program asked for, and for a write when its last
+SCK edge fell (or -). Beside the frames the file
+has a line "D slot nanoseconds" for every dump of the service's slots, at the clock edge
+after the slot's dump strobe rose, and as its last line "S" with the slave's four counters
+(rejected frames, overruns, underruns, write frames that failed), read from the slave
+itself. COSIM_HOLD ("address nth
 nanoseconds") keeps the nth write frame to an address back that long; COSIM_DAMAGE
 ("address nth byte bit") flips a bit of its bytes after the header, COSIM_CUT ("address
 nth") ends it after three bytes of its header, and COSIM_DAMAGE_READ flips
@@ -52,8 +59,9 @@ def numbers(name: str, base: int = 10) -> list[int]:
     return [int(f[0], 16), *(int(x, base) for x in f[1:])] if f else []
 
 
-async def serve(dut, master, max_transfers: int) -> None:
-    """Run the program to its end, each of its frames through master(data bytes)."""
+async def serve(dut, master, max_transfers: int, dumps: bool = False) -> None:
+    """Run the program to its end, each of its frames through master(data bytes); with
+    `dumps`, every slot's dumps are logged beside the frames."""
     hold, damage, damage_read = numbers("COSIM_HOLD"), numbers("COSIM_DAMAGE"), numbers("COSIM_DAMAGE_READ")
     cut = numbers("COSIM_CUT")
     written: dict[int, int] = {}  # write frames so far, by address
@@ -67,6 +75,15 @@ async def serve(dut, master, max_transfers: int) -> None:
             rise = now_ns()
 
     cocotb.start_soon(watch())
+    landed: list[str] = []  # dumps since the last line of the log
+
+    async def dumps_of(k: int):
+        while True:
+            await RisingEdge(dut.core.g[k].slot.dump)
+            landed.append(f"D {k} {now_ns()}\n")
+
+    for k in range(int(dut.N_CHANNELS.value) if dumps else 0):
+        cocotb.start_soon(dumps_of(k))
     # the program and the simulation take turns: each waits for the other's line
     proc = subprocess.Popen(  # noqa: ASYNC220
         [os.environ["COSIM_PROGRAM"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
@@ -89,7 +106,7 @@ async def serve(dut, master, max_transfers: int) -> None:
                     assert len(head) == 5
                     quad = bool(head[0] & R.CMD_QUAD)
                     addr = head[1] << 8 | head[2]
-                    began = now_ns()
+                    began, last = now_ns(), "-"
                     if f[0] == "W":
                         out = bytearray.fromhex(f[2])
                         n_words = (len(out) - 2) // 4
@@ -101,7 +118,10 @@ async def serve(dut, master, max_transfers: int) -> None:
                         if cut and (addr, written[addr]) == tuple(cut):
                             await master(len(out)).transfer(head[:3])  # no frame to the slave
                         else:
-                            await master(len(out)).transfer(head, bytes(out), quad=quad)
+                            spi = master(len(out))
+                            await spi.transfer(head, bytes(out), quad=quad, end=False)
+                            last = now_ns()
+                            await spi.end()
                         answer, sent = "", out.hex()
                     else:
                         n = int(f[2])
@@ -115,12 +135,16 @@ async def serve(dut, master, max_transfers: int) -> None:
                             got[damage_read[2]] ^= 1 << damage_read[3]
                         answer, sent = got.hex() + " ", ""
                     ended = now_ns(up=True)
+                    log.writelines(landed)
+                    landed.clear()
                     kind, lanes = f[0], 4 if quad else 1
-                    log.write(f"{kind} {addr:04X} {n_words} {lanes} {began} {ended} {sent}\n")
+                    log.write(f"{kind} {addr:04X} {n_words} {lanes} {began} {ended} {sent or '-'} {head.hex()} {last}\n")
                 proc.stdin.write(f"{answer}{now_ns(up=True)}\n")
                 proc.stdin.flush()
             else:
                 raise AssertionError(f"the program made {max_transfers} transfers and did not end")
+            counters = (dut.bad_frames, dut.overruns, dut.underruns, dut.wr_failed)
+            log.write("S " + " ".join(str(int(c.value)) for c in counters) + "\n")
         assert proc.wait(timeout=10) == 0
     finally:
         proc.kill()
@@ -153,4 +177,4 @@ async def program_runs_the_service(dut):
         cocotb.start_soon(edges())
     rated = SpiMaster(dut, RATED_NS)
     # a run of forty dumps a slot makes a few thousand
-    await serve(dut, lambda n: rated, 40_000)
+    await serve(dut, lambda n: rated, 40_000, dumps=True)

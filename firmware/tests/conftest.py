@@ -10,6 +10,8 @@ import sys
 import types
 from pathlib import Path
 
+import pytest
+
 FIRMWARE = Path(__file__).resolve().parents[1]
 REPO = FIRMWARE.parent
 THIRD_PARTY = ("cmsis-core", "cmsis-device-h7", "freertos-kernel")
@@ -22,6 +24,21 @@ from tb.conftest import env_switch, skip_or_fail  # noqa: F401
 from tb.support import PILOT_RECORDING, RECORDING
 
 BUILD = FIRMWARE / "build"
+
+
+def script_errors_end_a_test():
+    """What a scripted far end found wrong in the frames it saw fails the test that made it,
+    whether the test asks or not (a test that means to see an error empties the list)."""
+    yield
+    linklib = sys.modules.get("linklib")
+    scripts = list(linklib.SCRIPTS) if linklib else []
+    errors = [e for s in scripts for e in s.errors]
+    for s in scripts:
+        s.errors.clear()  # told once, also for a script that outlives its test
+    assert not errors, "\n".join(errors)
+
+
+_script_errors = pytest.fixture(autouse=True, name="_script_errors")(script_errors_end_a_test)
 # what a loop in C is held to: the edge vectors, committed with the model's tests, and the
 # streams of record, kept beside the recordings and listed with their digests
 VECTORS = REPO / "fpga" / "model" / "tests" / "vectors"

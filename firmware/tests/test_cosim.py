@@ -17,6 +17,7 @@ import pytest
 from conftest import BUILD, FIRMWARE, make, needs_captures, needs_record
 
 from tb.conftest import RTL_SOURCES, SMALL, build, run_cocotb
+from tb.support import CLK_NS
 
 COSIM = FIRMWARE / "tests" / "cosim"
 TARGET = FIRMWARE / "targets" / "nucleo-h723zg"
@@ -32,27 +33,62 @@ import gen_excerpt
 import gen_service
 import gen_session
 import schedule
-from fpgamodel import obslog
+from fpgamodel import frame, obslog
 from fpgamodel import regmap as R
 from hostcc import host_cc
 
 
 def corrupt_passes(lines: list[str], expected: dict, n_channels: int, build_id: int, options: str) -> bool:
     """corrupt.c judges itself: its last line of a run, no check that failed, and the
-    eight-word read passed (the co-simulation's clock is a rated one)."""
+    eight-word read passed (the co-simulation's clock is a rated one). The row is the one
+    asked for; the program has its expectations with it, so `expected` is empty."""
     print("\n".join(lines))
+    row = [options, f"N_CHANNELS 0x{n_channels:08X}", f"BUILD_ID 0x{build_id:08X}"]
     return ("corrupt: PASS" in lines and "a read of eight words: passed" in lines
-            and not any("FAIL" in line for line in lines))  # fmt: skip
+            and not any("FAIL" in line for line in lines) and not expected
+            and all(lines.count(line) == 1 for line in row))  # fmt: skip
 
 
 def read_frames(path) -> list[SimpleNamespace]:
     """The frames the simulation clocked, as it logged them: W or R, the address, the words,
-    the lanes, when the frame began and ended in nanoseconds, and a write's bytes."""
+    the lanes, when the frame began and ended in nanoseconds, a write's bytes, the five
+    bytes of the header, and when a write's last SCK edge fell."""
     out = []
     for line in path.read_text().splitlines():
         f = line.split()
-        out.append(SimpleNamespace(write=f[0] == "W", addr=int(f[1], 16), n=int(f[2]), quad=f[3] == "4",
-                                   start=int(f[4]), end=int(f[5]), data=bytes.fromhex(f[6]) if len(f) > 6 else b""))  # fmt: skip
+        if f[0] in "WR":
+            out.append(SimpleNamespace(write=f[0] == "W", addr=int(f[1], 16), n=int(f[2]), quad=f[3] == "4",
+                                       start=int(f[4]), end=int(f[5]), data=bytes.fromhex(f[6].strip("-")),
+                                       head=bytes.fromhex(f[7]), last=int(f[8].replace("-", "0"))))  # fmt: skip
+    return out
+
+
+def read_counters(path) -> list[int]:
+    """The slave's own counters at the run's end: rejected frames, overruns, underruns and
+    write frames that failed."""
+    last = path.read_text().splitlines()[-1].split()
+    assert last[0] == "S" and len(last) == 5, last
+    return [int(x) for x in last[1:]]
+
+
+def read_dumps(path, k: int) -> list[int]:
+    """When slot k's dumps landed in the core, in nanoseconds."""
+    return [int(f[2]) for f in map(str.split, path.read_text().splitlines()) if f[0] == "D" and int(f[1]) == k]
+
+
+def damaged(frames: list[SimpleNamespace]) -> dict[str, list[SimpleNamespace]]:
+    """The frames a healthy master does not send, by what is wrong with each: held to the
+    reference frame code, not to the program that sent them."""
+    out = {"check byte": [], "signature": [], "crc-16": [], "cut": []}
+    for f in frames:
+        if f.head[0] & R.CMD_SIGNATURE_MASK != R.CMD_SIGNATURE:
+            out["signature"].append(f)
+        elif frame.crc8(f.head[:4]) != f.head[4]:
+            out["check byte"].append(f)
+        elif f.write and len(f.data) != 4 * (f.head[3] or 256) + 2:
+            out["cut"].append(f)
+        elif f.write and frame.crc16(f.head + f.data[:-2]) != int.from_bytes(f.data[-2:], "big"):
+            out["crc-16"].append(f)
     return out
 
 
@@ -107,18 +143,38 @@ def test_a_pass_against_the_simulated_core(program, lanes, judge, expected, para
     elif program != "corrupt":  # which sends frames of the other lane count on purpose
         assert all(f.quad or (not f.write and f.addr in (R.ID, R.VERSION)) for f in sent)
         assert sum(f.quad for f in sent) > len(sent) // 2
+    # what went over the wire, held to the reference frame code, and what the slave counted
+    # of it: neither passes through the program
+    bad = damaged(sent)
+    if program == "corrupt":
+        target = R.PLAYBACK_LEN
+        assert [(f.write, f.addr) for f in bad["check byte"]] == [(True, target), (False, R.ID)]
+        assert [(f.write, f.addr, f.head[0] & ~R.CMD_QUAD) for f in bad["signature"]] == [(True, target, 0x96)]
+        assert [(f.addr, len(f.data)) for f in bad["crc-16"]] == [(target, 6)]
+        assert [(f.addr, len(f.data)) for f in bad["cut"]] == [(target, 5)]
+        # three frames rejected by their header, two writes whose last word did not land
+        assert read_counters(frames) == [3, 0, 0, 2]
+        good = [f.data[:4] for f in sent if f.write and f.addr == target and not any(f in v for v in bad.values())]
+        assert good[-2:] == [bytes.fromhex("600D0001"), bytes.fromhex("600D0002")]
+        assert not any(word[:2] == b"\xba\xd0" for word in good)
+    else:
+        assert not any(bad.values()) and read_counters(frames) == [0, 0, 0, 0]
     passes = check.log_passes(console.read_text())
     assert len(passes) == 1, console.read_text()
     # the row asked for: the core's channel count, the simulation's BUILD_ID of 0 and the
     # line the host's board prints for the program
-    good = judge(
-        passes[0],
+    row = (
         json.loads((BUILD / expected).read_text()) if expected else {},
         parameters["N_CHANNELS"],
         0,
         f"OPTIONS nucleo-evn-{program.replace('_', '-')} host simulation",
     )
+    good = judge(passes[0], *row)
     assert good, capsys.readouterr().out
+    # and no other row: another channel count, another build, another options line
+    assert not judge(passes[0], row[0], row[1] + 1, row[2], row[3])
+    assert not judge(passes[0], row[0], row[1], row[2] + 1, row[3])
+    assert not judge(passes[0], row[0], row[1], row[2], row[3] + " x")
 
 
 @pytest.mark.parametrize(("damage", "failed"), [("", 0), (f"{R.N_CHANNELS:X} 1 1 0", 1)],
@@ -214,9 +270,12 @@ LINK_STATE = 11  # a register did not read back as written
 
 @functools.cache
 def service(name: str) -> SimpleNamespace:
+    return run_service(name, *SERVICE[name])
+
+
+def run_service(name: str, lanes, period, slots, options, channels, damage) -> SimpleNamespace:
     """Run the service program against the simulated core: its console's lines, the frames
-    it sent, its slots and the checker's verdict."""
-    lanes, period, slots, options, channels, damage = SERVICE[name]
+    it sent, when each slot's dumps landed, its slots and the checker's verdict."""
     out = OUT / name
     out.mkdir(parents=True, exist_ok=True)
     gen_service.BUILD = out
@@ -258,7 +317,7 @@ def service(name: str) -> SimpleNamespace:
     period, slots = check_service.read_slots(out / "service_slots.json")
     raw = console.read_bytes()
     text = obslog.split(raw)[1].decode()  # the chain's records are taken out of the lines
-    row = check_service.Row(SERVICE_LINE, SECONDS, options.get("SERVICE_SET_READ", 0),
+    row = check_service.Row(SERVICE_LINE, options["SERVICE_SECONDS"], options.get("SERVICE_SET_READ", 0),
                             options.get("SERVICE_BULK", 0), int(not loops), 0, channels, loops)  # fmt: skip
     lines = {}
     for line in text.splitlines():
@@ -266,6 +325,7 @@ def service(name: str) -> SimpleNamespace:
             kind, values = check_service.fields(line)
             lines.setdefault(kind, []).append(values)
     return SimpleNamespace(text=text, lines=lines, frames=read_frames(frames), period=period, slots=slots, raw=raw,
+                           landed=[read_dumps(frames, k) for k in range(channels)],
                            verdict=check_service.judge(raw, period, slots, row, jobs=1))  # fmt: skip
 
 
@@ -384,6 +444,76 @@ def test_a_commit_held_past_the_wrap_marks_its_slot():
     assert all(any(x in r for x in ("marked at dump", "dumps lost", "overloads")) for r in v.reasons)
 
 
+def held_pair(hold: int) -> SimpleNamespace:
+    """service-late-commit for one second and served on the line's rises, whose captures
+    are the rule's evidence, the pair held back `hold` nanoseconds. The bench starts every
+    frame at a random phase of the fabric clock: these runs share one seed, so that they
+    are one run up to the held frame."""
+    seed = os.environ.get("COCOTB_RANDOM_SEED")
+    os.environ["COCOTB_RANDOM_SEED"] = seed or "1"
+    try:
+        return run_service(f"service-wrap-{hold}", 4, PERIOD4, SHORT, {"SERVICE_SECONDS": 1, "SERVICE_IRQ": 1}, 4,
+                           {"COSIM_HOLD": f"{R.ch(1, R.CARR_STEP):X} 6 {hold}"})  # fmt: skip
+    finally:
+        if seed is None:
+            del os.environ["COCOTB_RANDOM_SEED"]
+
+
+@functools.cache
+def near_the_wrap(before: int | None) -> SimpleNamespace:
+    """The run with the last SCK edge of the held pair's frame `before` nanoseconds ahead of
+    the strobe of the dump it is for (behind it, when negative); None: held a whole period."""
+    whole = PERIOD4 * CLK_NS
+    if before is None:
+        return held_pair(whole)
+    base, addr = near_the_wrap(None), R.ch(1, R.CARR_STEP)
+    held = [f for f in base.frames if f.write and f.addr == addr][5]
+    # the runs are one up to that frame, and when the dump lands was settled by the pair
+    # before it: the run with a whole period tells where the frame has to end
+    dump = base.landed[1][5]
+    assert held.start < dump < held.end
+    run = held_pair(dump - before - (held.last - whole))
+    pair = [f for f in run.frames if f.write and f.addr == addr][5]
+    assert (pair.start, pair.last, run.landed[1][5]) == (held.start, dump - before, dump)
+    return run
+
+
+# the margin service.c gives the rule, at ten ticks a sample: 12 samples and the rule's
+# own one, 4 ticks, and 2,000 parts per million of a period of 40,000 ticks
+SERVICE_MARGIN_NS = 13 * 10 + 4 + 80
+# nanoseconds from the last SCK edge of the held pair's frame to the strobe of its dump
+AROUND_THE_WRAP = (30_000, 500, 400, 160, 70, 58, 56, 54, 52, 50, 0, -20)
+
+
+def test_a_pair_the_core_took_late_is_never_shown_in_time():
+    took, shown = {}, []
+    for before in AROUND_THE_WRAP:
+        run = near_the_wrap(before)
+        v = run.verdict
+        # what the rule left unmarked is the model's, wherever the pair fell
+        assert not v.unmarked_mismatch and not v.no_verdict, (before, run.text)
+        stream = check_service.model_stream(run.slots[1], 20)
+        after = next(s for s in run.lines["S"] if s[1] == 1 and s[2] >= 7)
+        took[before] = after[3] == stream[after[2] - 1]
+        marks = {k[0]: k[1] for k in run.lines.get("K", [])}
+        assert took[before] or marks.get(1) == 5, (before, run.text)
+        # and a pair the rule showed in time ended its margin before the line rose, by
+        # the simulation's own instants: the line rises a clock after the strobe
+        pair = [f for f in run.frames if f.write and f.addr == R.ch(1, R.CARR_STEP)][5]
+        if marks.get(1) != 5:
+            assert run.landed[1][5] + CLK_NS - pair.end >= SERVICE_MARGIN_NS, (before, run.text)
+            shown.append(before)
+    assert shown and min(shown) > 7 * CLK_NS, shown
+    # The core takes a pair that ends seven fabric clocks before the strobe or more: the
+    # floor of the rule's margin counts on that. It takes none that ends at the strobe or
+    # after it, and in between there is one instant from which it takes none.
+    assert all(took[t] for t in AROUND_THE_WRAP if t >= 7 * CLK_NS), took
+    assert not any(took[t] for t in AROUND_THE_WRAP if t <= 0), took
+    assert all(took[t] == (t >= min(t for t in took if took[t])) for t in AROUND_THE_WRAP), took
+    # a pair early by far is shown in time, and the run holds
+    assert near_the_wrap(AROUND_THE_WRAP[0]).verdict.line() == "HOLDS"
+
+
 def test_a_set_read_beside_the_service_gives_the_model_s_latches():
     run = service("service-set-read")
     assert run.verdict.line() == "HOLDS", run.text
@@ -435,8 +565,15 @@ def test_bulk_writes_go_between_the_dumps():
     # a block is four frames of 64 words, each longer than a slot's whole service: a dump
     # that lands behind one may be marked, and none may differ unmarked
     assert not v.unmarked_mismatch and not v.no_verdict, run.text
-    assert all("marked at dump" in r for r in v.reasons), v.reasons
+    marks = {k[0]: k[1] for k in run.lines.get("K", [])}
+    assert all("marked at dump" in r for r in v.reasons) and len(v.reasons) == len(marks), v.reasons
+    # and the blocks are sized to fit: no slot is marked in its first ten dumps, and no more
+    # than two of the four are marked at all
+    assert all(dump > 10 for dump in marks.values()) and len(marks) <= 2, marks
     blocks = [f for f in run.frames if f.write and f.addr == R.PB_DATA0]
+    # between two frames of the blocks the pass looked at the pending dumps
+    at = [i for i, f in enumerate(run.frames) if f.write and f.addr == R.PB_DATA0]
+    assert all(any(not f.write and f.addr == R.DUMP_PENDING for f in run.frames[a:b]) for a, b in itertools.pairwise(at))
     assert len(blocks) >= 8 and {f.n for f in blocks} == {64}
     assert len([f for f in run.frames if f.write and f.addr == R.PB_ADDR0]) >= 2
     # every request was finished, none failed, none met a moved counter
@@ -467,11 +604,20 @@ def test_a_damaged_write_is_found_and_sent_again(what):
     else:
         s = run.slots[2]
         assert meant == struct.pack(">II", *schedule.step_pair(2, 7, s.carr0, s.code0 & 0xFFFFFFFF))
-        # the check sent the slot's newest pair again: the lost one, or a later one a
-        # second time. The slot is marked at the lost pair's dump or before it, unless
-        # the lost pair was still its newest and the repeat was in time.
-        assert repeats >= 1 and (meant in sent[8:] or len(set(sent)) < len(sent))
-        assert marks.get(2, 0) <= 7
+        # the first check of the counters after the damaged frame sent the slot's newest
+        # pair again: the lost one as it was meant, or a later one a second time
+        pairs = [i for i, f in enumerate(run.frames) if f.write and f.addr == addr]
+        checks = [i for i, f in enumerate(run.frames) if not f.write and f.addr == R.LINK_STATUS]
+        check = next(i for i in checks if i > pairs[7])
+        newest = max(i for i in pairs if i < check)
+        again = next(run.frames[i].data[:8] for i in pairs if i > check)
+        assert repeats >= 1 and again == (meant if newest == pairs[7] else run.frames[newest].data[:8])
+        # Of the pairs that waited for that check only the newest was sent again: the slot
+        # is marked at the first of the others, or, the lost pair alone having waited, at
+        # its dump when the repeat was late.
+        waited = [n for n, i in enumerate(pairs) if max(i for i in checks if i < pairs[7]) < i < check]
+        assert waited[-1] >= 7 and 7 in waited
+        assert marks[2] == waited[0] if len(waited) > 1 else marks.get(2, 7) == 7, (marks, waited)
 
 
 def test_a_slot_is_programmed_while_the_others_are_served():

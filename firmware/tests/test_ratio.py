@@ -140,6 +140,28 @@ def test_seq_wraps(lib):
     assert r.q32 == exact(10, 37_500_000)
 
 
+@pytest.mark.parametrize("on", [-1, -3_750_000, 1 << 32, (1 << 32) + 3_750_000])
+def test_a_sample_count_that_stepped_back_or_ran_far_on_gives_no_ratio(lib, on):
+    # a core that was reset counts its samples from zero again, and a difference of 2^32
+    # samples or more is none this program measures: nothing is taken over the step, the
+    # ratio in use stays, and the next is measured from the stamp after it
+    r = Ratio()
+    lib.link_ratio_update(byref(r), 5, 1_000_000_000, EDGE)
+    assert lib.link_ratio_update(byref(r), 6, 1_003_750_000, EDGE) == 1
+    good, at = r.q32, 1_003_750_000 + on
+    assert lib.link_ratio_update(byref(r), 1006, at, EDGE) == 0
+    assert (r.valid, r.q32, r.misses, r.seq, r.sample) == (1, good, 1, 1006, at)
+    assert lib.link_ratio_update(byref(r), 1007, at + 3_750_000, EDGE) == 1
+    assert (r.q32, r.misses) == (exact(1, 3_750_000), 0)
+
+
+def test_one_sample_short_of_2_32_is_measured(lib):
+    r = Ratio()
+    lib.link_ratio_update(byref(r), 5, 1_000_000_000, EDGE)
+    assert lib.link_ratio_update(byref(r), 1005, 1_000_000_000 + (1 << 32) - 1, EDGE) == 1
+    assert r.q32 == exact(1000, (1 << 32) - 1)
+
+
 # ---- with the rated ratio given ----
 
 PERIOD = 3_834_619  # samples between two edges on the bench: a sample clock of 38.35 MHz
