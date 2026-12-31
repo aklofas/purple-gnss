@@ -115,6 +115,9 @@ FAILURES = ("OPEN_FAILED", "REFUSED", "SETUP_FAILED", "SLOT_FAILED", "RATIO_FAIL
 BANNER = f"{PROGRAM}: ".encode()
 MARK = f"OPTIONS {PROGRAM} ".encode()
 END = re.compile(rb"END 0x[0-9A-F]{8}\r?\n")
+# of these, the lines of a program that stopped for good: after a run that held they say
+# that the row's program did not go on as a program that holds does
+STOPPED = ("FAULT", "KERNEL_FAILED")
 PRINTED = re.compile(b"|".join([b"SERVICE period ", b"END 0x", *(name.encode() + b" " for name in FAILURES)]))
 
 
@@ -126,12 +129,14 @@ class NoVerdict(Exception):
 class Run:
     """The run a capture is judged by: its bytes from the OPTIONS line through the END
     line, a line for the other runs of the capture that ended, where in the capture the
-    run begins, and how many runs after it lost their session."""
+    run begins, how many runs after it lost their session, and the lines of a program
+    that stopped (STOPPED) that the capture has after the run's END line."""
 
     capture: bytes
     others: list[str]
     start: int = 0
     sessions_lost: int = 0
+    stopped: tuple[str, ...] = ()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -332,7 +337,8 @@ def find_run(capture: bytes) -> Run:
                 f"{n} whole" if how == "whole" else f"{n} ended with {how}" for how, n in sorted(count.items())))  # fmt: skip
         if where == "after it":
             lost = count["SESSION_OVER"]
-    return Run(part[: end.end()], others, start, lost)
+    stopped = {s.split()[0] for s in lines_of(capture[start + end.end() :])} & set(STOPPED)
+    return Run(part[: end.end()], others, start, lost, tuple(sorted(stopped)))
 
 
 def once(table: dict, key, values, line: str):
@@ -358,6 +364,7 @@ def judge(capture: bytes, period: int, slots: list[schedule.Slot], row: Row,
     if run.sessions_lost:
         # a row is one run: a session lost after it is something that went wrong on the bench
         reasons.append(f"{run.sessions_lost} of the runs after it lost the session")
+    reasons += [f"the program stopped with {name} after the run" for name in run.stopped]
     return Verdict(not mismatches and not reasons, bool(mismatches), False, mismatches + reasons, run.others, figures)
 
 
