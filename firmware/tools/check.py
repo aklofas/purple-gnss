@@ -12,8 +12,12 @@ An image with the data code returns eight sums per dump, one built `ca` the firs
 
 A pass is read strictly: a word is 0x and eight digits, a value is named once where it
 belongs, and a line that is none of the program's forms, a cut one among them, fails the
-pass it is in and no other. A pass that another pass line cuts short is judged as it
-stands, and fails."""
+pass it is in and no other. In a log, a pass that another pass line cuts short is judged
+as it stands, and fails.
+
+Exit status 0 when every pass judged equals the model and 1 when one does not. From the
+console, status 2 says that no whole pass could be read (nothing in twenty seconds, a port
+that went away, a pass that another pass line cut short): such a run does not count."""
 
 import argparse
 import json
@@ -34,6 +38,10 @@ def signed32(v: int) -> int:
     return v - (1 << 32) if v & (1 << 31) else v
 
 
+class NoPass(Exception):
+    """No whole pass could be read from the console."""
+
+
 def word(text: str) -> int:
     """A word as the programs print it; ValueError for anything else, a word that lost a
     digit among them."""
@@ -43,24 +51,29 @@ def word(text: str) -> int:
 
 
 def read_pass(port: str, timeout: float = 20.0) -> list[str]:
-    """The lines of the first pass that starts after the port opens: through its end pass,
-    or as far as it got when another pass line cut it short."""
+    """The lines of the first pass that starts after the port opens, through its end pass.
+    NoPass when none comes whole: nothing in time, a port that cannot be read, or a pass
+    that another pass line cut short (the board started again, or lines were lost)."""
     import serial
 
-    with serial.Serial(port, console_baud(), timeout=0.5) as s:
-        s.reset_input_buffer()
-        lines, inside, end = [], False, time.time() + timeout
-        while time.time() < end:
-            line = s.readline().decode(errors="replace").strip()
-            if line.startswith("pass "):
-                if inside:
-                    return lines
-                lines, inside = [line], True
-            elif inside and line:
-                lines.append(line)
-                if line == "end pass":
-                    return lines
-    raise SystemExit(f"no whole pass on {port} in {timeout:.0f} s")
+    try:
+        with serial.Serial(port, console_baud(), timeout=0.5) as s:
+            s.reset_input_buffer()
+            lines, inside, end = [], False, time.time() + timeout
+            while time.time() < end:
+                line = s.readline().decode(errors="replace").strip()
+                if line.startswith("pass "):
+                    if inside:
+                        raise NoPass(f"the pass on {port} was cut short by another after {len(lines)} lines: "
+                                     + "; ".join(lines[-3:]))  # fmt: skip
+                    lines, inside = [line], True
+                elif inside and line:
+                    lines.append(line)
+                    if line == "end pass":
+                        return lines
+    except OSError as e:  # pyserial's errors are OSErrors
+        raise NoPass(f"{port} could not be read: {e}") from e
+    raise NoPass(f"no whole pass on {port} in {timeout:.0f} s")
 
 
 def log_passes(text: str) -> list[list[str]]:
@@ -235,7 +248,11 @@ def run(parser: argparse.ArgumentParser, program: str, judge, argv: list[str] | 
         parser.error("--passes is at least 1: a log without a pass shows nothing")
     options = options_line(program, args.options)
     if args.log is None:
-        lines = read_pass(args.port or console_port())
+        try:
+            lines = read_pass(args.port or console_port())
+        except NoPass as e:
+            print(f"NO PASS READ ({e})")
+            return 2
         print("\n".join(lines))
         return 0 if judge(args, lines, options) else 1
     passes = log_passes(args.log.read_text(errors="replace"))
