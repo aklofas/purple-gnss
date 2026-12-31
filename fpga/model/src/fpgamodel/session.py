@@ -1,8 +1,10 @@
 """Sessions: the tracks of one recording run together under one receiver clock.
 
 A session's file holds what the measurement strobes latched of every track's channel, set
-by set, and names the streams the tracks' dumps are in. With the streams it is everything
-a receiver's processor is given: `run` takes both the way firmware does, each track's
+by set, and names the streams the tracks' dumps are in. With the streams, and with the
+data sets of a store that does not start empty (the header says only that there are
+some: they are `run`'s own argument), it is everything a receiver's processor is given:
+`run` takes them the way firmware does, each track's
 records in dump order through the decode (`fpgamodel.nav`), the store, the count of the
 carrier's turns and the slot rules, and each latch set through the receiver
 (`fpgamodel.obs`), and returns what the receiver logs.
@@ -43,6 +45,8 @@ from fpgamodel.loop import (
     EV_SUM,
     EV_SYNC,
     EV_WINDOW,
+    N_CN0,
+    N_COH,
     StepResult,
 )
 from fpgamodel.nav import Decoder
@@ -61,8 +65,8 @@ from fpgamodel.store import DataSet, Store
 
 MAGIC = b"PGSN"
 VERSION = 1
-WINDOW_DUMPS = 1000  # a lock window of `pyrx`'s loops, counted from a track's first dump
-SUM_DUMPS = 20  # a pilot's coherent sum
+WINDOW_DUMPS = N_CN0  # a lock window of `pyrx`'s loops, counted from a track's first dump
+SUM_DUMPS = N_COH  # a pilot's coherent sum
 
 
 HEADER = np.dtype(

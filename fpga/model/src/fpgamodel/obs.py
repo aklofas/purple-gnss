@@ -5,7 +5,8 @@ Doppler and C/N0 with their flags, at the epochs of one receiver clock.
 `pyrx.observables` makes observations of whole tracks, and knows at every epoch what came
 after it. Here every decision is a function of what a slot has seen up to a dump, and the
 state is bounded. The rules are those of the rules page (`docs/receiver-rules.md`, "The
-receiver clock" to "The lost-lock bit"); what follows is how they are held here.
+receiver clock, and channels that contradict each other" to "Doppler and C/N0"); what
+follows is how they are held here.
 
 Dumps. A dump is one code period, numbered as in `fpgamodel.nav` (a result's `epoch` less
 one). A strobe falls into the period of some dump `n`, the period under way. A slot's part
@@ -159,7 +160,9 @@ class Clock:
     @property
     def p(self) -> int:
         """The parts of a millisecond `at` counts in: the samples in a millisecond, for a
-        rate that has a whole number of them."""
+        rate that has a whole number of them; for any other the samples in the fewest
+        milliseconds that hold a whole number (the rate over 1 kHz in lowest terms is
+        `p / q`)."""
         return self.fs_num // gcd(self.fs_num, 1000 * self.fs_den)
 
     def at(self, sample: int) -> tuple[int, int]:
@@ -178,8 +181,10 @@ def pseudorange(w_ms: int, part: int, p: int, code: int, units: int) -> float:
     """The pseudorange in m of a receive time `w_ms` whole milliseconds and `part / p` of
     one after the start of a code period, `code / units` of a millisecond into that
     period. The two parts of a millisecond are subtracted over their common denominator,
-    which with the numerator fits 64 bits at 38.4 MHz and a code of 10,230 chips; then one
-    division, one sum and one product in binary64."""
+    which with the numerator fits 64 bits at 38.4 MHz and a code of 10,230 chips; then
+    the two are made binary64 (a numerator above 2^53 rounds, to the nearest with ties to
+    even; the denominator is a power of two times an odd number far under 2^53 and is
+    exact) and one division, one sum and one product follow in binary64."""
     num = part * units - code * p
     return (w_ms + float(num) / float(p * units)) * M_PER_MS
 
@@ -429,7 +434,8 @@ class Cell:
 class EpochRecord:
     """The observations of one epoch: the latch set's sequence and sample count, both
     extended, receiver time in ms of the week, the week when known, and the cells in the
-    order of system, PRN and signal."""
+    order of system, PRN and signal, two that share all three in the order of their
+    slots."""
 
     seq: int
     sample: int
@@ -486,7 +492,7 @@ class Receiver:
         self.clock_sure = False  # a majority set the clock or has been compared with it
         self.seq, self.samples = Extender(32), Extender(48)
         self.last: tuple[int, int] | None = None  # the last set's sequence and sample count
-        self.skipped = 0  # latch sets that never came
+        self.skipped = 0  # sequence numbers between two sets taken, for which none was
         self.pending: list[tuple[int, int]] = []
         for slot in partners:
             if slot not in slots:
@@ -670,8 +676,8 @@ class Receiver:
 
     def _name_pilots(self, states, sampled, kept, rx_ms: int, part: int) -> None:
         """Give the pilots their times: a GPS L5 pilot from its L1 slot's code phase at
-        the same strobe, checked at every later one; a Galileo E5a pilot from its
-        secondary code and the clock, once a sync."""
+        the same strobe, checked at every later one at which its L1 slot's time stands;
+        a Galileo E5a pilot from its secondary code and the clock, once a sync."""
         for slot, s in states.items():
             x, sm = self.slots[slot], sampled[slot]
             if x.signal == "L1CA" or not s.stood:

@@ -3,8 +3,8 @@
  * phase, the frame, the time tag, the blocks and the chain of words that pass parity.
  *
  * This is the model's decoder (fpga/model, fpgamodel.nav) in C, and it gives the model's
- * step at every dump, field for field. The rules, which the receiver's rules page states
- * with their reasons:
+ * step at every dump, field for field. The rules, which the receiver's rules page
+ * states:
  *
  * - Sign changes of the in-phase prompt are counted per dump modulo 20 in windows of
  *   2,000 dumps from dump 1,500 on. The first window in which one phase stands out
@@ -46,7 +46,8 @@ struct nav_block {
     uint32_t prn;
     uint64_t first_dump;   /* the dump of its first bit's first prompt */
     uint8_t sf_id, d29, d30;
-    uint32_t tow_count;    /* the count its HOW carries */
+    uint32_t tow_count;    /* the count its place in the frame gives it; its HOW says
+                              the same time */
     uint32_t words[NAV_WORDS];
 };
 

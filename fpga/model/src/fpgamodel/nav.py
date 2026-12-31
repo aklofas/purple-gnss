@@ -79,7 +79,8 @@ _COMPLEMENT = tuple(1 - b for b in _PREAMBLE)
 @dataclass(frozen=True)
 class Block:
     """One subframe that passed parity. `first_dump` is the dump of its first bit's first
-    prompt, `tow_count` the count its HOW carries. `bits` are its 300 bits with the data
+    prompt, `tow_count` the count its place in the frame gives it, the time its HOW
+    says too (a HOW's own count may be that number plus a week of counts). `bits` are its 300 bits with the data
     polarity applied (it begins with the preamble), `d29` and `d30` the two bits before it
     in that polarity, from which the parity of its first word chains: `decode_subframe`
     takes the three as they are."""
