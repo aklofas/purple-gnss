@@ -80,8 +80,8 @@ class Meas(Structure):
 class SetJob(Structure):
     _fields_ = [
         ("mask", c_uint32), ("out", POINTER(Meas)), ("seq", c_uint32),
-        ("state", c_int), ("result", c_int), ("left", c_uint32), ("before", c_uint32),
-        ("rounds", c_uint32), ("staged", Meas * 32),
+        ("state", c_int), ("result", c_int), ("session", c_uint32), ("left", c_uint32),
+        ("before", c_uint32), ("rounds", c_uint32), ("staged", Meas * 32),
     ]  # fmt: skip
 
 
@@ -97,8 +97,8 @@ class SlotCfg(Structure):
 class SlotJob(Structure):
     _fields_ = [
         ("k", c_int), ("cfg", POINTER(SlotCfg)),
-        ("state", c_int), ("result", c_int), ("index", c_uint32), ("word", c_uint32),
-        ("data", c_int), ("before", Counters),
+        ("state", c_int), ("result", c_int), ("session", c_uint32), ("index", c_uint32),
+        ("word", c_uint32), ("data", c_int), ("before", Counters),
     ]  # fmt: skip
 
 
@@ -360,7 +360,14 @@ RESET_TO_ZERO = (R.CTRL, R.PLAYBACK_LEN, R.INPUT_FMT, R.LINK_STATUS, R.LINK_STAT
 class Registers(Script):
     """A far end with registers: reads answer from `regs`, writes land in it, a soft reset
     zeroes what the core's does. `silent` stops every answer, as an FPGA being configured
-    does; `faults` maps a frame's number to the step to play in the place of the answer."""
+    does; `faults` maps a frame's number to the step to play in the place of the answer.
+
+    A slot's code words go where the core puts them: into the memory its write address
+    names (`codes`, by slot and address), the address going on by one a word, ten bits
+    wide; a word to a register the core does not read back is kept apart (`written`) and
+    reads as 0, and one to a register that is only read is dropped. `lose(addr, nth)` loses the nth write frame to an address from now on, whole and
+    without a count, as a frame cut in its header is lost; `lost_words` cuts a frame's
+    words short by that many, by the frame's number."""
 
     def __init__(self, **kw):
         super().__init__(**kw)
@@ -370,6 +377,13 @@ class Registers(Script):
         self.resets = 0
         self.faults: dict[int, Step] = {}
         self.stuck: set[int] = set()  # registers a write does not change
+        self.codes: dict[tuple[int, int], int] = {}
+        self.written: dict[int, int] = {}  # the last word to each write-only register
+        self._lose: dict[int, int] = {}
+        self.lost_words: dict[int, int] = {}
+
+    def lose(self, addr: int, nth: int = 1) -> None:
+        self._lose[addr] = nth
 
     def answer(self, f: Frame) -> Step:
         fault = self.faults.pop(len(self.frames) - 1, None)
@@ -385,7 +399,24 @@ class Registers(Script):
         addrs = [f.addr + i if f.incr else f.addr for i in range(f.n)]
         if not f.write:
             return Step("reply", [self.regs.get(a, 0) for a in addrs])
-        for a, w in zip(addrs, f.words, strict=True):
+        if f.addr in self._lose:
+            self._lose[f.addr] -= 1
+            if self._lose[f.addr] == 0:
+                del self._lose[f.addr]
+                return Step("write")
+        landed = len(f.words) - self.lost_words.pop(len(self.frames) - 1, 0)
+        for a, w in list(zip(addrs, f.words, strict=True))[:landed]:
+            slot, offset = divmod(a - R.ch(0, 0), R.CH_STRIDE)
+            if 0 <= slot < R.N_SLOTS and offset == R.CODE_WR_DATA:
+                at = self.regs.get(R.ch(slot, R.CODE_WR_ADDR), 0)
+                self.codes[slot, at] = w
+                self.regs[R.ch(slot, R.CODE_WR_ADDR)] = (at + 1) & 0x3FF
+                continue
+            if 0 <= slot < R.N_SLOTS and offset in R.CH_WRITE_ONLY:
+                self.written[a] = w  # the core does not read these back: nor does this
+                continue
+            if 0 <= slot < R.N_SLOTS and offset in R.CH_READ_ONLY:
+                continue
             if a == R.CTRL and w & R.CTRL_RESET:
                 self.resets += 1
                 for name in self.reset_to_zero:

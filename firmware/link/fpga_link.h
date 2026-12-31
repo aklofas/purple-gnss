@@ -56,8 +56,8 @@ struct link_slot_cfg {
     uint32_t code_len;           /* chips per code period, 4 to the image's CODE_LEN_MAX */
     const uint32_t *code;
     const uint32_t *data_code;   /* NULL: none; only in an image with eight sums */
-    uint32_t code_step_hi, carr_step, code_step;
-    uint32_t carr_phase, code_frac, code_chip;
+    uint32_t code_step_hi, carr_step, code_step;   /* code_step_hi: bits 33:32 of the code step */
+    uint32_t carr_phase, code_frac, code_chip;     /* code_chip: quarter chips, under 4 code_len */
     uint32_t integ;              /* code periods per dump, 1 to 20 */
 };
 
@@ -67,7 +67,7 @@ struct link_slot_job {
     const struct link_slot_cfg *cfg;   /* stays the caller's until the job ends */
     /* the job's own */
     int state, result;
-    uint32_t index, word;
+    uint32_t session, index, word;
     int data;
     struct link_counters before;
 };
@@ -107,18 +107,29 @@ int link_open(struct link_session *s);
 int link_session_over(void);
 
 /* Program slot k and enable it, in the order the core asks for: the slot read as disabled,
-   the code length, the code and the data code (the write address read back before each
-   block), the steps, the phases, the integration length, and then the enable on its input,
-   read back. The slot must not have run since the session's reset. LINK_OK: enabled.
-   LINK_STATE: the slot was enabled already, or a word did not read back as written (an
-   enable that does not show is not written again). LINK_MOVED: a link counter moved while
-   the words went out, and nothing was enabled. LINK_BAD_ARG, before any frame: a slot, an
-   input, a code length or an integration length the image does not have, or a data code
-   for an image without one. LINK_SESSION_OVER: no session. Or a read's failure. */
+   the code length, read back, the code and the data code (the write address read back
+   before a code's first block and after every block, where it has counted the words that
+   landed), the steps, the phases, the integration length, read back, and then the enable
+   on its input, read back. The slot must not have run since the session's reset. LINK_OK:
+   enabled. LINK_STATE: the slot was enabled already, or a word did not read back as
+   written (an enable that does not show is not written again; a frame damaged on the way
+   ends the job here when it carried a word that reads back, before the counters are
+   looked at). LINK_MOVED: a link counter moved while the words went out, and nothing was
+   enabled. LINK_BAD_ARG, before any frame: a slot, an input, a code length or an
+   integration length the image does not have, a data code for an image without one, a code
+   phase past the code's end, or a code step past its 34 bits. LINK_SESSION_OVER: no
+   session. Or a read's failure.
+
+   Two things are programmed as given. A slot without a data code in an image with eight
+   sums keeps whatever the data code's memory held, which a reset does not clear: its two
+   data sums are then of chips nobody chose. And a code step of zero is written as it is,
+   a code that does not advance, with its period unknown to the service. */
 int link_slot_program(int k, const struct link_slot_cfg *cfg);
 /* The same a frame at a time, for a caller that has other work between frames:
    link_slot_step sends the job's next frame, with at most words_max code words (1 to 256
-   are sent), and returns LINK_BUSY until the job's result is in, then the result. */
+   are sent), and returns LINK_BUSY until the job's result is in, then the result. A job
+   belongs to the session it took its first step in: stepped after another link_open it
+   ends with LINK_SESSION_OVER and sends nothing. */
 void link_slot_begin(struct link_slot_job *j, int k, const struct link_slot_cfg *cfg);
 int link_slot_step(struct link_slot_job *j, uint32_t words_max);
 

@@ -23,6 +23,8 @@ void link_session_resume_(void);          /* frames go out again, nothing unansw
 void link_session_end_(void);             /* every call returns LINK_SESSION_OVER */
 uint32_t link_session_take_number_(void); /* one higher than the last since link_init */
 
+/* slot k is about to be programmed: a pair sent to it before is not sent again */
+void link_service_slot_begun_(int k);
 /* slot k was programmed, with steps of that code period in samples (0: not known): its
    dump counts begin again */
 void link_service_slot_programmed_(int k, uint32_t period_samples);

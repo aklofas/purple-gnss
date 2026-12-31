@@ -131,9 +131,9 @@ _Static_assert(FPGA_CODE_PHASE_FRAC == FPGA_CARR_PHASE + 1u && FPGA_CODE_CHIP ==
 
 /* the frames of a slot's programming, in their order */
 enum {
-    SLOT_CHECK, SLOT_BEFORE, SLOT_BEFORE2, SLOT_DISABLED, SLOT_CODE_LEN, SLOT_ADDR, SLOT_ADDR_BACK,
-    SLOT_WORDS, SLOT_STEP_HI, SLOT_STEPS, SLOT_PHASES, SLOT_INTEG, SLOT_AFTER, SLOT_AFTER2,
-    SLOT_ENABLE, SLOT_ENABLED, SLOT_DONE
+    SLOT_CHECK, SLOT_BEFORE, SLOT_BEFORE2, SLOT_DISABLED, SLOT_CODE_LEN, SLOT_CODE_LEN_BACK,
+    SLOT_ADDR, SLOT_ADDR_BACK, SLOT_WORDS, SLOT_INDEX_BACK, SLOT_STEP_HI, SLOT_STEPS, SLOT_PHASES,
+    SLOT_INTEG, SLOT_INTEG_BACK, SLOT_AFTER, SLOT_AFTER2, SLOT_ENABLE, SLOT_ENABLED, SLOT_DONE
 };
 
 void link_slot_begin(struct link_slot_job *j, int k, const struct link_slot_cfg *cfg)
@@ -159,7 +159,19 @@ static int slot_refused(const struct link_slot_job *j)
         || c->integ < 1u || c->integ > 20u || (c->data_code && s->n_sums != 8u)) {
         return LINK_BAD_ARG;
     }
+    /* words the core would drop, or take a part of, without a count: a code phase past the
+       code's end (in quarter chips), a step's bits above its 34 */
+    if ((c->code_chip >> 2) >= c->code_len || c->code_step_hi > 3u) {
+        return LINK_BAD_ARG;
+    }
     return LINK_OK;
+}
+
+/* The slot's write address as it reads after `index` words of a code: the data code's
+   memory is its highest bit. */
+static uint32_t write_address(const struct link_slot_job *j)
+{
+    return (j->data ? FPGA_CODE_WR_DATA_CODE : 0u) + j->index;
 }
 
 static int put(uint16_t addr, uint32_t value)
@@ -179,7 +191,9 @@ static uint32_t code_period(const struct link_slot_cfg *c)
 
 /* The next frame of the job. Several of a slot's words cannot be read back, so the link's
    counters are read before the first write and after the last: a slot is enabled only when
-   no frame in between can have been lost. The words that can be read back are. */
+   no frame in between can have been lost. The words that can be read back are: the code's
+   length, the write address before a code's first block and after every block (it counts
+   the words that landed), the integration length and the enable. */
 static int slot_frame(struct link_slot_job *j, uint32_t words_max)
 {
     const struct link_slot_cfg *c = j->cfg;
@@ -199,21 +213,35 @@ static int slot_frame(struct link_slot_job *j, uint32_t words_max)
         return status;
     case SLOT_DISABLED:
         status = reg(base + FPGA_CH_CTRL, &value);
-        return status == LINK_OK && (value & FPGA_CH_CTRL_ENABLE) ? LINK_STATE : status;
+        if (status == LINK_OK && (value & FPGA_CH_CTRL_ENABLE)) {
+            return LINK_STATE;
+        }
+        if (status == LINK_OK) {
+            link_service_slot_begun_(j->k);
+        }
+        return status;
     case SLOT_CODE_LEN:   /* first: a length write zeroes the code phase */
         return put(base + FPGA_CH_CODE_LEN, c->code_len);
+    case SLOT_CODE_LEN_BACK:
+        status = reg(base + FPGA_CH_CODE_LEN, &value);
+        return status == LINK_OK && value != c->code_len ? LINK_STATE : status;
     case SLOT_ADDR:
-        return put(base + FPGA_CODE_WR_ADDR, (j->data ? FPGA_CODE_WR_DATA_CODE : 0u) + j->index);
+        return put(base + FPGA_CODE_WR_ADDR, write_address(j));
     case SLOT_ADDR_BACK:
         status = reg(base + FPGA_CODE_WR_ADDR, &value);
-        return status == LINK_OK && value != (j->data ? FPGA_CODE_WR_DATA_CODE : 0u) + j->index
-               ? LINK_STATE : status;
+        return status == LINK_OK && value != write_address(j) ? LINK_STATE : status;
     case SLOT_WORDS:
         n = n_words - j->index < words_max ? n_words - j->index : words_max;
         status = link_write(base + FPGA_CODE_WR_DATA, (j->data ? c->data_code : c->code) + j->index, n, 0);
         j->index += n;
+        return status;
+    case SLOT_INDEX_BACK:  /* the address has gone on by a block only if every word landed */
+        status = reg(base + FPGA_CODE_WR_ADDR, &value);
+        if (status == LINK_OK && value != write_address(j)) {
+            return LINK_STATE;
+        }
         if (j->index < n_words) {
-            j->state = SLOT_ADDR;          /* the next block of this code */
+            j->state = SLOT_WORDS;         /* the next block of this code, where the address is */
         } else if (!j->data && c->data_code) {
             j->data = 1;
             j->index = 0;
@@ -232,6 +260,9 @@ static int slot_frame(struct link_slot_job *j, uint32_t words_max)
     }
     case SLOT_INTEG:
         return put(base + FPGA_CH_INTEG, c->integ);
+    case SLOT_INTEG_BACK:
+        status = reg(base + FPGA_CH_INTEG, &value);
+        return status == LINK_OK && value != c->integ ? LINK_STATE : status;
     case SLOT_AFTER2: {
         struct link_counters after;
 
@@ -268,6 +299,12 @@ int link_slot_step(struct link_slot_job *j, uint32_t words_max)
         }
         j->result = LINK_BUSY;
         j->state = SLOT_BEFORE;
+        j->session = link_session_.number;
+    } else if (j->session != link_session_.number) {
+        /* the core the job was writing to was reset by another open: nothing of the job is
+           in it, and its next frames would enable a slot of words that are gone */
+        j->result = LINK_SESSION_OVER;
+        return j->result;
     }
     status = slot_frame(j, words_max > FPGA_CMD_MAX_WORDS ? FPGA_CMD_MAX_WORDS : words_max);
     if (status != LINK_OK) {

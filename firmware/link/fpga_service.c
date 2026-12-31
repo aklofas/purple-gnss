@@ -77,9 +77,22 @@ void link_service_reset(const struct link_session *s)
 }
 
 static void tell(uint32_t k, const struct verdict *v, int in_time);
+static int serving(void);
+
+void link_service_slot_begun_(int k)
+{
+    /* a check between the job's step frame and its enable would send the pair from before
+       the programming again, over the steps just written */
+    uncovered_[k] = 0;
+}
 
 void link_service_slot_programmed_(int k, uint32_t period_samples)
 {
+    /* what is held here is of another session until link_service_reset takes this one
+       up: nothing in it is this slot's, and its handler is not this session's to call */
+    if (serving() != LINK_OK) {
+        return;
+    }
     /* the commits that wait for a check are of the steps before: no check will cover them */
     for (uint32_t i = 0; cfg_ && i < n_verdicts_[k]; i++) {
         tell((uint32_t)k, &verdicts_[k][i], 0);
@@ -348,6 +361,10 @@ int link_set_step(struct link_set_job *j)
             return status;
         }
         j->state = SET_OPEN;
+        j->session = session_;
+    } else if (j->session != session_ || serving() != LINK_OK) {
+        j->result = LINK_SESSION_OVER;   /* its bursts so far are of another session's core */
+        return j->result;
     }
     status = set_frame(j);
     if (status != LINK_OK) {

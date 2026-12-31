@@ -15,7 +15,8 @@ top level has them with nothing connected.
 
 Every frame is written to the file COSIM_FRAMES names. COSIM_HOLD ("address nth
 nanoseconds") keeps the nth write frame to an address back that long; COSIM_DAMAGE
-("address nth byte bit") flips a bit of its bytes after the header, and COSIM_DAMAGE_READ
+("address nth byte bit") flips a bit of its bytes after the header, COSIM_CUT ("address
+nth") ends it after three bytes of its header, and COSIM_DAMAGE_READ flips
 a bit of the answer to the nth read frame from an address. COSIM_EDGE is the period
 in nanoseconds of the rising edges on the event input, which the program is told as well;
 with COSIM_EDGES_OFF the input stays low all the same.
@@ -45,8 +46,8 @@ def now_ns(up: bool = False) -> int:
 
 
 def numbers(name: str, base: int = 10) -> list[int]:
-    """The environment's COSIM_HOLD, COSIM_DAMAGE or COSIM_DAMAGE_READ: an address in
-    hexadecimal, then numbers."""
+    """The environment's COSIM_HOLD, COSIM_DAMAGE, COSIM_CUT or COSIM_DAMAGE_READ: an
+    address in hexadecimal, then numbers."""
     f = os.environ.get(name, "").split()
     return [int(f[0], 16), *(int(x, base) for x in f[1:])] if f else []
 
@@ -54,6 +55,7 @@ def numbers(name: str, base: int = 10) -> list[int]:
 async def serve(dut, master, max_transfers: int) -> None:
     """Run the program to its end, each of its frames through master(data bytes)."""
     hold, damage, damage_read = numbers("COSIM_HOLD"), numbers("COSIM_DAMAGE"), numbers("COSIM_DAMAGE_READ")
+    cut = numbers("COSIM_CUT")
     written: dict[int, int] = {}  # write frames so far, by address
     read: dict[int, int] = {}  # and read frames
     rise = None  # the dump line's newest rise that the program has not been told
@@ -96,7 +98,10 @@ async def serve(dut, master, max_transfers: int) -> None:
                             await Timer(hold[2], unit="ns")
                         if damage and (addr, written[addr]) == tuple(damage[:2]):
                             out[damage[2]] ^= 1 << damage[3]
-                        await master(len(out)).transfer(head, bytes(out), quad=quad)
+                        if cut and (addr, written[addr]) == tuple(cut):
+                            await master(len(out)).transfer(head[:3])  # no frame to the slave
+                        else:
+                            await master(len(out)).transfer(head, bytes(out), quad=quad)
                         answer, sent = "", out.hex()
                     else:
                         n = int(f[2])

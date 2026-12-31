@@ -253,3 +253,23 @@ def test_a_refused_job_stays_refused():
     link.serve()  # a session opens: the job was refused before it
     start = len(link.frames)
     assert link.lib.link_set_step(byref(job)) == SESSION_OVER and len(link.frames) == start
+
+
+@pytest.mark.parametrize("served", [False, True])
+def test_a_job_of_another_session_ends_and_reads_nothing(served):
+    link, fpga, _ = serving()
+    out = link.meas_array()
+    job = SetJob()
+    link.lib.link_set_begin(byref(job), MASK, out)
+    fpga.reply([7])
+    fpga.reply(latch(SLOTS[0]))
+    assert [link.lib.link_set_step(byref(job)) for _ in range(2)] == [BUSY, BUSY]
+    # another session: the burst the job holds is of the core before its reset
+    if served:
+        link.serve()
+    else:
+        assert link.open()[0] == OK
+    start = len(link.frames)
+    assert [link.lib.link_set_step(byref(job)) for _ in range(3)] == [SESSION_OVER] * 3
+    assert len(link.frames) == start
+    assert [link.meas_tuple(m) for m in out] == [Link.UNTOUCHED] * 32

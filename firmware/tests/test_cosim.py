@@ -96,7 +96,7 @@ def test_a_pass_against_the_simulated_core(program, lanes, judge, expected, para
     console.unlink(missing_ok=True)
     frames = console.with_suffix(".frames")
     os.environ |= {"COSIM_PROGRAM": str(exe), "COSIM_CONSOLE": str(console), "COSIM_FRAMES": str(frames),
-                   "COSIM_HOLD": "", "COSIM_DAMAGE": ""}  # fmt: skip
+                   "COSIM_HOLD": "", "COSIM_DAMAGE": "", "COSIM_CUT": ""}  # fmt: skip
     run_cocotb(build("rx_spi", RTL_SOURCES, parameters), "rx_spi", "cocotb_cosim", "program_runs_a_pass")
     # the lanes the program was built for: the identity reads that open a session go on one
     # lane whatever the build, every other frame of a four-lane build on four
@@ -134,7 +134,8 @@ def test_an_identity_pass_against_the_simulated_core(damage, failed, monkeypatch
     record = OUT / f"id-1-{failed}.console"
     record.unlink(missing_ok=True)
     for name, value in {"COSIM_PROGRAM": exe, "COSIM_CONSOLE": record, "COSIM_FRAMES": record.with_suffix(".frames"),
-                        "COSIM_HOLD": "", "COSIM_DAMAGE": "", "COSIM_DAMAGE_READ": damage}.items():  # fmt: skip
+                        "COSIM_HOLD": "", "COSIM_DAMAGE": "", "COSIM_CUT": "",
+                        "COSIM_DAMAGE_READ": damage}.items():  # fmt: skip
         monkeypatch.setenv(name, str(value))
     run_cocotb(build("rx_spi", RTL_SOURCES, {"N_CHANNELS": 2}), "rx_spi", "cocotb_cosim", "program_runs_a_pass")
     lines = record.read_text().splitlines()
@@ -178,6 +179,10 @@ SERVICE = {
     "service-set-read": (4, PERIOD4, SHORT, SET_READ, 4, {}),
     # a bit flipped in the second word of slot 1's code as it is written
     "service-slot-damaged": (4, PERIOD4, SHORT, {}, 4, {"COSIM_DAMAGE": f"{R.ch(1, R.CODE_WR_DATA):X} 2 3 0"}),
+    # the frame of slot 1's code length cut inside its header: no counter moves for it
+    "service-slot-cut": (4, PERIOD4, SHORT, {}, 4, {"COSIM_CUT": f"{R.ch(1, R.CH_CODE_LEN):X} 1"}),
+    # and in the first of slot 1's phase words, none of which reads back
+    "service-slot-damaged-phase": (4, PERIOD4, SHORT, {}, 4, {"COSIM_DAMAGE": f"{R.ch(1, R.CARR_PHASE):X} 1 3 0"}),
     # input 0's playback memory written in blocks of 256 words beside the set reads
     "service-bulk": (4, PERIOD4, SHORT, SET_READ | {"SERVICE_BULK": 1}, 4, {}),
     # a bit of the frame's last data byte flipped: the acknowledgment of slot 2's seventh
@@ -204,6 +209,7 @@ SERVICE = {
 OBS_TRACKS, OBS_CUT, OBS_HZ = ("parked-L1CA-26", "parked-L5-26"), 101, 10
 SECONDS, DUMPS_A_SECOND = 4, 10
 LINK_MOVED = 8  # a link counter moved while a job ran
+LINK_STATE = 11  # a register did not read back as written
 
 
 @functools.cache
@@ -245,7 +251,8 @@ def service(name: str) -> SimpleNamespace:
     console, frames = out / "console", out / "frames"
     console.unlink(missing_ok=True)
     os.environ |= {"COSIM_PROGRAM": str(exe), "COSIM_CONSOLE": str(console), "COSIM_FRAMES": str(frames),
-                   "COSIM_HOLD": "", "COSIM_DAMAGE": "", "COSIM_EDGE": "", "COSIM_EDGES_OFF": ""} | damage  # fmt: skip
+                   "COSIM_HOLD": "", "COSIM_DAMAGE": "", "COSIM_CUT": "", "COSIM_EDGE": "",
+                   "COSIM_EDGES_OFF": ""} | damage  # fmt: skip
     run_cocotb(build("rx_spi", RTL_SOURCES, {"N_CHANNELS": channels}), "rx_spi", "cocotb_cosim",
                "program_runs_the_service")  # fmt: skip
     period, slots = check_service.read_slots(out / "service_slots.json")
@@ -388,11 +395,22 @@ def test_a_set_read_beside_the_service_gives_the_model_s_latches():
     assert run.lines["Q"][-1][1] >= len(sets) and run.lines["Q"][-1][2:] == [0, 0]
 
 
-def test_a_slot_whose_programming_met_a_damaged_write_ends_the_run():
-    run = service("service-slot-damaged")
-    # the slave counted the frame, so the slot's job reports that a counter moved; the
-    # program names the slot and what the job returned, and the run has no seconds
-    assert f"\nSLOT_FAILED 0x00000001 0x{LINK_MOVED & 0xFFFFFFFF:08X}\n" in run.text
+@pytest.mark.parametrize(
+    ("name", "status"),
+    [
+        # the slave keeps a damaged frame's last word back: the write address stands a
+        # word short of the block, and the job's read of it says so
+        ("service-slot-damaged", LINK_STATE),
+        # a frame cut in its header is none to the slave, and the length does not read back
+        ("service-slot-cut", LINK_STATE),
+        # the slave counted the frame, so the slot's job reports that a counter moved
+        ("service-slot-damaged-phase", LINK_MOVED),
+    ],
+)
+def test_a_slot_whose_programming_met_a_damaged_write_ends_the_run(name, status):
+    run = service(name)
+    # the program names the slot and what the job returned, and the run has no seconds
+    assert f"\nSLOT_FAILED 0x00000001 0x{status:08X}\n" in run.text
     assert "END" not in run.text and "S" not in run.lines
     assert run.verdict.no_verdict and run.verdict.status == 2
     # slot 0 was served to the end; no step of slots 2 and 3 was ever written

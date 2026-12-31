@@ -748,3 +748,22 @@ def test_a_slot_without_evidence_goes_first_whatever_its_old_stamp_says():
     # slot 2 was clear at the first read and has evidence; slot 5, there from the start,
     # has none and is served first
     assert run(core, svc) == ["P", "B5", "B5", "B5", "B5", "P", *service(5), *service(2), "P"]
+
+
+def test_a_slot_programmed_in_another_session_tells_nothing_of_the_one_before():
+    # commits wait for their check when a new session is opened and nobody has taken the
+    # service up again: what the service holds is of a core that was reset, and a slot's
+    # programming neither tells it to the handler nor changes it
+    core, svc = serving()
+    first_dumps(core, svc)
+    assert svc.verdicts == []
+    assert svc.link.open()[0] == OK
+    cfg = slot_cfg(list(range(32)), code_len=1023, integ=1, carr_step=7)
+    assert svc.lib.link_slot_program(2, byref(cfg)) == OK
+    assert svc.verdicts == []
+    # in the session it serves, the programming tells them, as not shown
+    core, svc = serving()
+    first_dumps(core, svc)
+    core.regs[R.ch(2, R.CH_CTRL)] = 0
+    assert svc.lib.link_slot_program(2, byref(cfg)) == OK
+    assert svc.verdicts == [(2, 1, 0, svc.verdicts[0][3])]
