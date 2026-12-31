@@ -1260,6 +1260,13 @@ def test_the_first_run_after_the_last_banner_is_judged():
     assert v.others == ["not judged, a run after it: 1 ended with SESSION_OVER"]
     v = judge_service([*cut, *run[:6], *START, *run], start=[])
     assert (v.line(), v.others) == ("HOLDS", ["not judged, a run before the banner: 1 ended with SESSION_OVER"])
+    # so does a program that stopped after the run, in a later run or before one began
+    for name, line in (("FAULT", fault), ("KERNEL_FAILED", "KERNEL_FAILED 0x00000001")):
+        for after in ([line, line], [*run[:9], line, line], [*run, line]):
+            v = judge_service([*run, *after])
+            assert (v.status, v.line()) == (1, f"DOES NOT HOLD the program stopped with {name} after the run")
+        v = judge_service([*run[:2], line, *START, *run], start=[])  # of an earlier program: named, not judged
+        assert (v.line(), v.others) == ("HOLDS", [f"not judged, a run before the banner: 1 ended with {name}"])
     refused = [run[0], "REFUSED N_CHANNELS 0x00000001"]
     assert judge_service([*refused, *refused]).reasons == [
         "the first run after the banner ended with REFUSED N_CHANNELS 0x00000001"

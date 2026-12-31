@@ -704,8 +704,9 @@ real, and no mark would say so). The failed reads a run prints are its own, the 
 its open among them: the link's count runs on from run to run. A run that the session's
 end cut (the core was reset or
 loaded anew under it) ends with `SESSION_OVER` and the session's number; such a run
-anywhere after the judged one makes the row not hold. A fault of the processor is such a
-line, in every program: `FAULT` and six words (the address of the instruction that faulted, the return
+anywhere after the judged one makes the row not hold, and so does a `FAULT` or a
+`KERNEL_FAILED` line anywhere after the judged run's `END`. A fault of the processor is
+such a line, in every program: `FAULT` and six words (the address of the instruction that faulted, the return
 address it had, the fault status registers CFSR and HFSR, the fault addresses MMFAR and
 BFAR), once a second. Under the kernel the run's last second prints an `H` line before
 `END`: the least the stacks of the link's, the traffic's, the chain's and the report's
