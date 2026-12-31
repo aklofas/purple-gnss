@@ -1180,6 +1180,12 @@ def test_the_first_run_after_the_last_banner_is_judged():
     failed = [*run[:2], "SETUP_FAILED 0x00000001 0x00000003"]
     v = judge_service([*failed, *run])
     assert v.no_verdict and v.reasons == ["the first run after the banner ended with SETUP_FAILED 0x00000001 0x00000003"]
+    fault = "FAULT 0x08001234 0x08001001 0x00000400 0x40000000 0x00000000 0x00000000"
+    assert judge_service([*run[:2], fault]).reasons == [f"the first run after the banner ended with {fault}"]
+    # the kernel shell's line of its tasks' stacks is a figure of the run, whole or not at all
+    stacks = "H 0x000002BC 0x000000B4 0x00000000 0x0000014D"
+    assert judge_service([*run[:-1], stacks, run[-1]]).line() == "HOLDS"
+    assert judge_service([*run[:-1], stacks[:-11], run[-1]]).no_verdict
     refused = [run[0], "REFUSED N_CHANNELS 0x00000001"]
     assert judge_service([*refused, *refused]).reasons == [
         "the first run after the banner ended with REFUSED N_CHANNELS 0x00000001"

@@ -574,7 +574,13 @@ The run judged is the first one after the last banner in the record, which is th
 the row's restart began: what an earlier program sent comes before that banner. A record
 without the banner, or whose first run after it ended in a failure (`SETUP_FAILED`,
 `RATIO_FAILED`, `OPEN_FAILED` and the like) or without its `END` line, gets no verdict,
-with the line the run ended on. Any other run in the record that ended, whole or in a
+with the line the run ended on. A fault of the processor is such a line, in every
+program: `FAULT` and six words (the address of the instruction that faulted, the return
+address it had, the fault status registers CFSR and HFSR, the fault addresses MMFAR and
+BFAR), once a second. Under the kernel the run's last second prints an `H` line before
+`END`: the least the stacks of the link's, the traffic's, the chain's and the report's
+task have had free since the program began, in words (0 for a task the build does not
+have); the checker reads it and judges nothing by it. Any other run in the record that ended, whole or in a
 failure, is named in a line before the verdict and is not judged.
 
 A damaged record of the log takes the lines up to the next whole record with it, so a

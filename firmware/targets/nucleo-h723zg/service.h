@@ -82,6 +82,12 @@ int service_second(void);
    the call both are the time of the passes that had work. */
 void service_shares(link_ticks link, link_ticks busy);
 
+/* From a shell whose contexts have stacks of their own, before a service_print: the
+   least each stack has had free since the program began, in words, 0 for a context the
+   build does not have. The run's last second prints them in an H line before END. */
+#define SERVICE_STACKS 4
+void service_stacks(const uint32_t free_words[SERVICE_STACKS]);
+
 /* Print the lines of the second set aside, and END after the run's last. */
 void service_print(void);
 
