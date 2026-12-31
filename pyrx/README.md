@@ -77,6 +77,21 @@ in the layout of Python 3.12's argparse and skip on another version. The float-v
 on this project's environment (numpy 2.5, scipy 1.18, x86-64); another numerical stack
 may differ in the last printed digit.
 
+Two test files compare this checkout with reference files that are kept beside the
+recordings and not in the repository: `test_track_baselines.py` runs the tracker on the
+recordings of two sets (`tests/freeze_set.py` names them) from recorded acquisition results
+and compares every field of every track byte for byte, and `test_obs_baselines.py` builds
+the observations from those tracks and compares them the same way. The files lie under
+`loops/frozen/` of the captures directory: `acq/` (the acquisition results of the two
+sets), `tracks/` (42 tracks) and `obs/` (four observation files), listed with their
+digests in `tests/golden/track_baselines.sha256` and `tests/golden/obs_baselines.sha256`.
+They were made once (`tests/freeze.py`, `tests/freeze_obs.py`) and
+`PYRX_UPDATE_GOLDENS` does not write them: a field that differs is a change of what the
+tracker or the builders compute. Twenty tracks run by default and 22 carry the `slow`
+mark. A test of these skips when its recording or one of its reference files is missing,
+like the reference tests below, and fails when the `pyrx` it imported is another
+checkout's.
+
 The reference tests compare acquisition and tracking with Pocket SDR's results on
 its sample recordings (`test_acquisition_reference.py`, `test_tracking_reference.py`;
 the L5 and E5a pilots in `test_tracking_pilot_reference.py`, the Galileo E1 pilot in
