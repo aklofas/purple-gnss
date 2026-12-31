@@ -37,12 +37,18 @@ static inline void service_step_pair(uint32_t slot, uint32_t count, uint32_t car
    the pass up for the session; the slots are then programmed one after the other as
    requests, each served from its first dump while the next is written. irq_level and
    irq_capture are the dump line's, as link_service_cfg takes them, or NULL. 0, or -1 after
-   a REFUSED line that names the word of the image that is too small: nothing was written.
+   a REFUSED line. One that names a word of the image (N_CHANNELS, N_SUMS, N_INPUTS,
+   CODE_LEN_MAX) says that word is too small, and nothing was written. REFUSED WRITE has
+   the status of one of the setup's three level writes (the input format, the enable, the
+   event input) or of the format's read back, and REFUSED INPUT_FMT the format the core
+   holds in place of the one written: some of the three may have landed then.
 
    ticks_per_edge is the period of the edges on the FPGA's event input, in the transport's
-   ticks: the program measures the two clocks' ratio from the stamps of two edges before it
-   programs a slot, and again every second of the run. Without two stamps within twenty
-   edges the run ends with a RATIO_FAILED line. 0 where the shell gives the ratio. */
+   ticks: the program measures the two clocks' ratio before it programs a slot, from two
+   measurements that agree, which are three stamps of different edges, and again every
+   second of the run. Without them within twenty edges the run ends with a RATIO_FAILED
+   line, which names the event read last in this run (0: none). 0 where the shell gives
+   the ratio. */
 int service_setup(const struct link_session *s, int (*irq_level)(void), int (*irq_capture)(link_ticks *t),
                   uint32_t ticks_per_edge);
 
@@ -82,8 +88,9 @@ void service_traffic_from(struct link_request *(*take)(void), void (*done)(void)
 int service_second(void);
 
 /* After a service_second that returned 1, from a shell that measures them: the ticks of
-   that second the link's owner ran, and the ticks the processor did not idle. Without
-   the call both are the time of the passes that had work. */
+   that second the link's owner ran, and the ticks the processor did not idle (every task
+   of the program: the link's, the traffic's, the chain's, the report's). Without the
+   call both are the time of the passes that had work. */
 void service_shares(link_ticks link, link_ticks busy);
 
 /* From a shell whose contexts have stacks of their own, before a service_print: the
@@ -101,7 +108,10 @@ void service_print(void);
    prints for the owner (the lines of a setup and of its failure) only while it is 0. */
 int service_reporting(void);
 
-/* 1 once the END line is out. */
+/* 1 once the run's last line is out or queued: END after the last second, or the line of
+   a halt (SLOT_FAILED, RATIO_FAILED, SETUP_FAILED), which has no END. A shell stops its
+   passes then. It stays 0 over a run that the session's end cut: that end is the shell's
+   to see, in the status of a pass. */
 int service_done(void);
 
 #endif

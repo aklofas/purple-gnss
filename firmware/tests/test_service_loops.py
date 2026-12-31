@@ -522,6 +522,128 @@ EDGE = 100_000  # ticks of the host's clock between two edges of the event input
 FOUR = 4 << 32  # the ratio the stamps give: 250,000 samples a second of a million ticks
 
 
+def _setup(p, edge: int = 0) -> int:
+    """Set the program up anew, as a shell does for its next run: the setup's status."""
+    session = Session(number=2, n_channels=10, n_sums=8, n_inputs=2, code_len_max=10230, build_id=0x1234)
+    return p.lib.service_setup(ctypes.byref(session), None, None, edge)
+
+
+@pytest.fixture
+def levels(program):
+    """A program with the event input and the far end's answer to the setup's level writes
+    and reads: of one address a status for its write and one for its read, and whether the
+    write is taken."""
+    p = program("ratio", loops=0, edge=EDGE, sample_hz=250_000)
+    p.lib.service_host_level.argtypes = [ctypes.c_uint16, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+    p.console()
+    yield p, p.lib.service_host_level
+    p.lib.service_host_level(0, OK, OK, 1)
+
+
+@pytest.mark.parametrize("addr", [R.INPUT_FMT, R.CTRL, R.EVT_CTRL])
+def test_a_level_write_that_fails_refuses_the_setup(levels, addr):
+    p, level = levels
+    level(addr, TIMEOUT, OK, 1)
+    assert _setup(p, EDGE) == -1
+    assert p.console()[-1] == f"REFUSED WRITE 0x{TIMEOUT:08X}"
+    level(0, OK, OK, 1)
+    assert _setup(p, EDGE) == 0
+
+
+def test_an_input_format_the_core_did_not_take_refuses_the_setup(levels):
+    # The frame goes out and the mover is content: the slots of input 1 would run on
+    # samples read as real, with every frame in order and no slot marked.
+    p, level = levels
+    level(R.INPUT_FMT, OK, OK, 0)
+    assert _setup(p, EDGE) == -1
+    assert p.console()[-1] == "REFUSED INPUT_FMT 0x00000000"
+    # and a read back that fails is no confirmation
+    level(R.INPUT_FMT, OK, TIMEOUT, 1)
+    assert _setup(p, EDGE) == -1
+    assert p.console()[-1] == f"REFUSED WRITE 0x{TIMEOUT:08X}"
+    level(0, OK, OK, 1)
+    assert _setup(p, EDGE) == 0 and not any("REFUSED" in line for line in p.console())
+
+
+def test_the_strobe_s_period_is_written_again_until_it_lands(program):
+    # without it no strobe comes: a run that went on would read no set and say why nowhere
+    p = program("sets", loops=0, set_read=1)
+    cfg = p.cfg
+    assert _setup(p) == 0
+
+    def period(status: int) -> None:
+        while True:
+            request = cfg.next_request(cfg.request_ctx)
+            r = Request.from_address(request)
+            if r.kind == REQ_WRITE and r.addr == R.MEAS_PERIOD:
+                cfg.request_done(cfg.request_ctx, request, status)
+                return
+            assert r.kind != REQ_SET  # no set is asked for before the period is written
+            cfg.request_done(cfg.request_ctx, request, OK)
+
+    period(TIMEOUT)
+    period(TIMEOUT)
+    period(OK)
+    assert Request.from_address(cfg.next_request(cfg.request_ctx)).kind == REQ_SET
+
+
+def test_a_ratio_s_failure_names_an_event_of_its_own_run(program):
+    p = program("ratio", loops=0, edge=EDGE, sample_hz=250_000)
+    lib = p.lib
+    assert p.stamp[0] >= 3  # the run before read its events
+    p.stamp_status = TIMEOUT  # and in this one no read of the event's words succeeds
+    p.console()
+    assert _setup(p, EDGE) == 0
+    for _ in range(40):
+        p.stamps()
+        lib.service_host_advance(EDGE)
+        lib.service_second()
+        if lib.service_done():
+            break
+    assert p.console()[-1] == "RATIO_FAILED 0x00000000"
+    # two stamps read, one measurement and no ratio yet, and then none: the second's number
+    p.stamp_status = OK
+    assert _setup(p, EDGE) == 0
+    p.stamps()
+    lib.service_host_advance(EDGE)
+    p.stamps()
+    read, p.stamp_status = p.stamp[0], TIMEOUT
+    for _ in range(40):
+        lib.service_host_advance(EDGE)
+        p.stamps()
+        lib.service_second()
+        if lib.service_done():
+            break
+    assert p.console()[-1] == f"RATIO_FAILED 0x{read:08X}" and p.stamp[0] > read
+
+
+def test_a_run_counts_its_own_failed_reads(program):
+    # the link's count runs on from run to run
+    p = program("failures", loops=0)
+    lib = p.lib
+
+    def failures(count: int) -> int:
+        lib.service_host_read_failures(count)
+        (line,) = _lines(p.second())["L"]
+        return line[3]
+
+    _run(p, range(1, 30))
+    assert [failures(0), failures(3), failures(3)] == [0, 3, 3]
+    # the next run: none of its own, then two, one of them in its open
+    lib.service_host_read_failures(4)
+    assert _setup(p) == 0
+    p.stamps()
+    _run(p, range(1, 30))
+    assert [failures(4), failures(5), failures(5)] == [1, 2, 2]
+    # and a run cut before a second of it was printed hands its failures to the next
+    lib.service_host_read_failures(9)
+    assert _setup(p) == 0
+    assert _setup(p) == 0
+    p.stamps()
+    _run(p, range(1, 30))
+    assert failures(9) == 4
+
+
 @pytest.mark.parametrize("stamps", ["failed", "not read"])
 def test_a_ratio_that_no_stamp_renews_is_given_up_by_the_clock(program, stamps):
     p = program("ratio", loops=0, edge=EDGE, sample_hz=250_000)
