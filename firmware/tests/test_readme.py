@@ -182,3 +182,33 @@ def test_no_document_says_the_firmware_is_missing():
         text = " ".join(path.read_text().split())
         for gone in ("holds no program", "the reader writes it", "nor the firmware has been started", "| 20 | PE7 |"):
             assert gone not in text, (path.name, gone)
+
+
+# A layer as this page's first paragraph names it, and the words a front page names it by
+LAYERS = [
+    ("the driver for the link to the FPGA core", ("link",)),
+    ("the tracking loops of a channel", ("tracking loops",)),
+    ("the observation chain", ("observation chain", "chain from the loops' results")),
+    ("the observations of every channel", ("observations",)),
+    ("a standalone fix", ("standalone fix",)),
+    ("a log of all of it", ("a log",)),
+]
+
+
+def test_the_front_pages_name_the_layers_this_page_s_first_paragraph_names():
+    first = " ".join(README.split("\n\n")[1].split())
+    root, index = ((REPO / name).read_text() for name in ("README.md", "docs/index.md"))
+    (row,) = [line for line in root.splitlines() if line.startswith("| **`firmware`**")]
+    (bullet,) = [line for line in index.splitlines() if line.startswith("- **Write the firmware:**")]
+    today = " ".join(root.split("## Where we are today", 1)[1].split("| Part", 1)[0].split())
+    opening = " ".join(index.split("These pages are mostly about GNSS itself", 1)[0].split())
+    for layer, words in LAYERS:
+        assert layer in first, layer
+        for name, text in (("row", row), ("today", today), ("opening", opening), ("bullet", bullet)):
+            assert any(word in text for word in words), (name, layer)
+    # what ran on the boards, as this page's second paragraph has it
+    second = " ".join(README.split("\n\n")[2].split())
+    assert "no word of a loop differed" in second and "no word different" in row
+    assert "no record differed from the model's" in second and "no record different" in row
+    (core,) = [line for line in root.splitlines() if line.startswith("| **`fpga`**")]
+    assert "In simulation and on a board" in core and "ten-channel build" in core
