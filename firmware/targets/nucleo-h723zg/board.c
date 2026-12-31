@@ -13,7 +13,8 @@
  * 150 / 2), which divides to 25 MHz.
  *
  * The rates are the HSI's nominal ones. The data sheet has the HSI between 63.7 and
- * 64.3 MHz at 30 C and 1 % further to either side over temperature. The PLL tree's
+ * 64.3 MHz at 30 C, 1 % further to either side over temperature and 0.03 % further up
+ * over the supply. The PLL tree's
  * 520 MHz is the core's limit at scale 0, so on a part whose HSI is above 64 MHz the
  * core runs over it: up to 522.4 MHz at 30 C and 527.8 MHz hot. The same tolerance has the
  * OCTOSPI's clock at up to 203.0 MHz and the link's 25 MHz at up to 25.4 MHz. Every other

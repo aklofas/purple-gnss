@@ -224,8 +224,8 @@ void link_service_set_ratio(uint64_t ticks_per_sample_q32);
    meanwhile: the period is from then on the smallest of every pair sent since the newest
    one that a check has shown landed, until a check shows that the pairs after it landed.
    The pair the slot was programmed with stands for both at first, so a slot is programmed
-   after link_service_init, which is when the pass learns its period. A commit after a gap, of a slot without evidence, without a clock
-   ratio or a known period, or begun after its deadline is marked, as is one that the
+   after link_service_init, which is when the pass learns its period. A commit after a
+   gap, of a slot without evidence, without a clock ratio or a known period, or begun after its deadline is marked, as is one that the
    rule does not show. The rule can
    mark a commit that was in time, never show one that was not, under the conditions
    below. A verdict is final, and

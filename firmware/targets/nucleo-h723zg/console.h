@@ -12,7 +12,7 @@ int console_port_room(void);
 void console_port_send(uint8_t byte);
 /* No other context of the program runs between the two: what the first returns goes to
    the second, so that a pair inside a pair leaves the outer one standing. The queue holds
-   it over a few instructions at a time, never over a wait. */
+   it over the copy of one line or record at most, never over a wait. */
 uint32_t console_lock(void);
 void console_unlock(uint32_t was);
 

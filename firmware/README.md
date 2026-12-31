@@ -134,7 +134,7 @@ What holds the core to the model:
 
 | Build | Held to | Test |
 | --- | --- | --- |
-| the host's, without optimization and with `-O2` (`make core-lib`) | every field of every result, the doubles bit for bit: the 37 [streams of record](../fpga/README.md#the-arithmetic) (1,422,452 dumps of two recordings), the 38 edge vectors, the limit cases, and dumps made by hand beside the model | `test_core_host.py` |
+| the host's, without optimization and with `-O2` (`make core-lib`) | every field of every result, the doubles bit for bit: the 37 [streams of record](../fpga/README.md#the-arithmetic) (1,422,452 dumps of two sets of recordings), the 38 edge vectors, the limit cases, and dumps made by hand beside the model | `test_core_host.py` |
 | the host's under the address and undefined-behavior sanitizers (`make core-lib-sanitize`) | the edge vectors and a stream of record of each signal, run clean; sums far past the channel's width end the track and overflow nothing; an update given fewer sums than it reads stops the run | `test_sanitized.py` |
 | the Cortex-M7's objects, the ones a board's program links (`make core-objects`), in a replay program on QEMU's `mps2-an500` (`make replay-m7`) | every word, decision and event of every result of all 37 streams and 38 vectors, 1,460,754 dumps; the objects hold no fused multiply-add | `test_core_m7.py`, `test_core_objects.py` |
 | the service program with `LOOPS=1`, on the host and in the co-simulation | the loops' words equal to the excerpts', dump for dump, and the restarts, in both; a lost dump and a late commit told to the loop, on the host | `test_service_loops.py`, a case of `test_cosim.py` |
@@ -278,7 +278,7 @@ ended, 2 a channel's time tag dropped, 3 the clock set, 4 the clock set again, 5
 set skipped, 6 a latch set that came too late, 7 a sequence number that repeated, 8 a new
 data set became a satellite's current one. `core/obs_consts.h` names the codes and the
 cause bits. Event 6 is every set that gives no epoch because a slot no longer keeps what
-the set's dump needs: a set that comes more than 16 results after its dump's, one that
+the set's dump needs: a set that comes 16 results or more after its dump's, one that
 names a dump before a slot's first result or a dump between two results that neither told
 as lost, and one whose strobe fell in a lost dump of a slot whose next result came more
 than 16 dumps after it (the carrier words of the strobe's period are gone by then, and no
@@ -296,12 +296,12 @@ converted. The two files are written whole or not at all, and never as the files
 logs: a log that completes no data set has no navigation file, and a file at the `--nav`
 path is then removed. Frames the capture damaged are left out and named with the bytes
 dropped, with status 0.
-A log is refused with one line and status 2, nothing written or removed, when its first
-record is not its header, when a record's content is none a receiver logs (a cell of a
-system or signal the format does not have, a block whose words do not decode, a value
-that is not a number, two cells of one satellite and signal in an epoch) and when the
-files cannot hold it (a satellite number that is not 1 to 99, a value too wide for its
-field).
+A log is refused with one line and status 2, nothing written or removed, when it holds no
+whole record, is of another format or names no week, when its first record is not its
+header, when a record's content is none a receiver logs (a cell of a system or signal the
+format does not have, a block whose words do not decode, a value that is not a number, two
+cells of one satellite and signal in an epoch) and when the files cannot hold it (a
+satellite number that is not 1 to 99, a value too wide for its field).
 
 ### In the service program
 
@@ -488,7 +488,8 @@ this page are its nominal ones. With `hsi` the core, the AHB bus and the timers 
 scale after reset an APB clock with a peripheral on it may be 42.5 MHz at most. With `pll`
 both PLLs take 2.667 MHz (64 MHz / 24) and the regulator is at its highest scale, where
 520 MHz is the data sheet's limit for the core. The oscillator is between 63.7 and
-64.3 MHz at 30 °C and 1 % further to either side over temperature, so on a part whose
+64.3 MHz at 30 °C, 1 % further to either side over temperature and 0.03 % further up
+over the supply, so on a part whose
 oscillator is fast the core runs over that limit: up to 522.4 MHz at 30 °C and 527.8 MHz
 hot, with the OCTOSPI's clock at up to 203.0 MHz and a 25 MHz SCK at up to 25.4 MHz. The
 vendor's clock example for this board reaches 520 MHz from the same oscillator. Every
@@ -701,7 +702,8 @@ is programmed: `REFUSED WRITE` with the status of the level write that failed, o
 `REFUSED INPUT_FMT` with the format the core holds in place of the one written, which
 the setup reads back (with another format the pilot slots would run on samples read as
 real, and no mark would say so). The failed reads a run prints are its own, the reads of
-its open among them: the link's count runs on from run to run. A run that the session's
+its open among them (a read that fails after a run's last printed second is counted
+with the next run's): the link's count runs on from run to run. A run that the session's
 end cut (the core was reset or
 loaded anew under it) ends with `SESSION_OVER` and the session's number; such a run
 anywhere after the judged one makes the row not hold, and so does a `FAULT` or a
@@ -812,13 +814,13 @@ go.
 | `CLOCK_FAILED` | every program, in place of its banner, again and again | the step of the clock setup that did not come about | 1 the regulator's scale 0 was not ready; 2 the PLLs did not stop to be set, 3 did not lock; 4 the flash's wait states did not read back; 5 the switch to the PLL did not come and the boot clock runs; 6 nor did the way back, and which clock runs is not known |
 | `OPEN_FAILED` | every program | the status | the session could not be opened: the FPGA is not configured, in reset or not wired (10), or its reset did not read back (11) |
 | `READ_FAILED`, `WRITE_FAILED` | the identity, playback and damaged-frame programs | the register's address and the status | a read or a write at that address failed |
-| `DUMP_FAILED` | the playback programs | the pass and the status | a dump's burst or its acknowledgment failed in that pass; the dump comes again at the next round |
+| `DUMP_FAILED` | the playback programs | the slot and the status | a take of one of that slot's dumps failed, its burst or its acknowledgment, and the status is of the first that did in the pass; the dump comes again at the next round |
 | `RAW_FAILED` | the damaged-frame program | the frame's command byte and the status | a frame sent as its bytes could not be moved: the transfer failed, which is not the damage the program puts in |
 | `RATIO_FAILED` | `service` | the number of the event last read | no two stamps of the event input came, or the ratio of the two clocks they give is not one the program can use; no slot is programmed |
 | `SLOT_FAILED` | `service` | the slot and the status | the slot's programming failed |
 | `SETUP_FAILED` | `service` | where the setup was (1: programming a slot) and the slot it had come to | the setup did not end in its five seconds: the dumps of the slots that run leave the next slot's programming no room (the boot clock), or the link gives the requests no answer |
 | `SET_FAILED` | `service` with `OBS=1` | the number of the excerpt's set | the chain's core refused that set; the run is cut |
-| `KERNEL_FAILED` | `service` under the kernel, again and again | `stack` and a task's name, `assert`, or `chain` | a task's stack overflowed; an assertion of the kernel failed; the chain's task did not end a set's work within a second of a run's end |
+| `KERNEL_FAILED` | `service` under the kernel, again and again | `stack` and a task's name, `assert`, or `chain` | a task's stack overflowed; an assertion of the kernel failed; the chain's task had not ended a set's work a second into the next run's setup |
 | `REFUSED` | `service` | a name and a value | the setup is refused before a slot is programmed. `N_CHANNELS`, `N_SUMS`, `N_INPUTS`, `CODE_LEN_MAX`: the image's count of channels, of sums a channel, of inputs or its longest code is not what the program needs, and the value is the image's. `WRITE`, `INPUT_FMT`: [Service rows](#service-rows). `OBS_SLOTS`, `OBS_INIT`, `OBS_SLOT`, `KERNEL`: [In the service program](#in-the-service-program) |
 | `SESSION_OVER` | `service` | the session's number | the FPGA stopped answering during the run: it was reset or loaded anew |
 | `FAULT` | every program, once a second | six words | a fault of the processor ([Service rows](#service-rows)) |
@@ -829,7 +831,8 @@ The service rows as they ran on the two boards. The EVN held the ten-channel ima
 fabric clock ran at 38.3 MHz as the microcontroller's timer counts it (the timer's clock
 comes from the microcontroller's internal oscillator, not from a crystal), so the default
 period of 37,500 samples was 0.98 ms and a slot returned 1,022 dumps a second. The image is the one whose `BUILD_ID` is `0x1B859A70`,
-which every console of these rows prints: the RTL of commit `6b9d47c`, built from
+which every console of these rows prints: the RTL of commit `6b9d47c` (the id's digits
+are of the commit the image was built from, which has the same `fpga/rtl`), built from
 placement seed 1 with Yosys 0.71+218 and nextpnr 0.11.1-147-g4a262a28, earlier than the
 versions of [`environment.txt`](environment.txt), which are those of the programs for the
 processor; the bitstream's SHA-256 begins `19e877d6c666`. Every row had `CLOCK=pll` (the core at 520 MHz with
