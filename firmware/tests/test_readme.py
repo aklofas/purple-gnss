@@ -3,9 +3,17 @@ and their defaults, the pins of the third-party sources and of the wires, and it
 
 import itertools
 import re
+import struct
+import zlib
 
-from conftest import FIRMWARE, REPO, make
+import numpy as np
+import pytest
+import record_sessions
+from conftest import FIRMWARE, REPO, make, needs_record
+from pyrx.lnav import decode_subframe
 from test_third_party import PINS
+
+from fpgamodel import obslog
 
 README = (FIRMWARE / "README.md").read_text()
 EVN = (REPO / "fpga" / "targets" / "evn" / "README.md").read_text()
@@ -60,6 +68,76 @@ def test_every_test_file_is_named():
     names = sorted(path.name for path in (FIRMWARE / "tests").glob("test_*.py"))
     assert len(names) > 30
     assert [name for name in names if f"{name}`" not in README] == []
+
+
+# The log's records as the table of "The log" gives them, and a cell of an epoch as the
+# paragraph under it does: written from the page, a struct format each.
+LOG_FIELDS = {1: "<HIIIHB", 2: "<QQIHB", 3: "<BBQB10I", 4: "<IHB2I3d2d3dd", 5: "<BB"}
+LOG_CELL = "<BBBBH4d"
+
+
+def flat(value) -> list:
+    """A numpy record's values in the order of its bytes, a letter as its code."""
+    if isinstance(value, (np.ndarray, np.generic)):
+        return flat(value.tolist())
+    if isinstance(value, (tuple, list)):
+        return [x for part in value for x in flat(part)]
+    return [ord(value)] if isinstance(value, bytes) else [value]
+
+
+@pytest.mark.parametrize("name", record_sessions.OF_RECORD)
+def test_a_reader_written_from_the_log_s_table_reads_a_log_of_record(name):
+    needs_record()
+    table = {int(r[0]): r[2] for r in rows(README, "`fpgamodel.obslog` reads and writes the format.")}
+    sizes = {kind: struct.calcsize(fields) for kind, fields in LOG_FIELDS.items()}
+    cell = struct.calcsize(LOG_CELL)
+    assert table == {kind: f"{size} and {cell} a cell" if kind == 2 else str(size) for kind, size in sizes.items()}
+    data = record_sessions.log_file(name).read_bytes()
+    at, mine = 0, []
+    while at < len(data):
+        sync, kind, length = struct.unpack_from("<BBH", data, at)
+        payload = data[at + 4 : at + 4 + length]
+        assert sync == 0xA5 and struct.unpack_from("<I", data, at + 4 + length) == (zlib.crc32(data[at + 1 : at + 4 + length]),)
+        fields = list(struct.unpack_from(LOG_FIELDS[kind], payload))
+        cells = fields[-1] if kind == 2 else 0
+        assert length == sizes[kind] + cell * cells
+        for i in range(cells):
+            fields += struct.unpack_from(LOG_CELL, payload, sizes[kind] + cell * i)
+        mine.append((kind, fields))
+        at += 8 + length
+    records = obslog.parse(data)[0]
+    assert {kind for kind, _ in mine} == set(LOG_FIELDS) and len(mine) == len(records) > 50
+    assert mine == [(kind, flat(r.item())) for kind, r in records]
+    # the bit order of a block's words: every block passes parity read from bit 29 down,
+    # and none read from bit 0 up (the two bits before a block of the logs are zeros, the
+    # end of a subframe, so their order shows in no log)
+    blocks = [fields for kind, fields in mine if kind == 3]
+    assert len(blocks) > 10
+    for _, prn, _, before, *words in blocks:
+        down = np.array([word >> (29 - i) & 1 for word in words for i in range(30)], dtype=np.uint8)
+        up = np.array([word >> i & 1 for word in words for i in range(30)], dtype=np.uint8)
+        assert decode_subframe(down, before >> 1, before & 1, prn) is not None
+        assert decode_subframe(up, before >> 1, before & 1, prn) is None
+
+
+def test_the_failure_lines_the_programs_print_are_the_table_s():
+    target = FIRMWARE / "targets" / "nucleo-h723zg"
+    sources = "".join(path.read_text() for path in sorted(target.glob("*.c")))
+    printed = set(re.findall(r'"([A-Z_]+_FAILED) ?"', sources))
+    for word in ("REFUSED ", "SESSION_OVER ", "FAULT"):
+        assert f'"{word}"' in sources
+        printed.add(word.strip())
+    table = rows(README, "### What a program prints when it cannot go on")
+    assert len(printed) == 14 and {word for r in table for word in re.findall(r"`([A-Z_]+)`", r[0])} == printed
+    refusals = set(re.findall(r'refused\("([A-Z_]+)"', sources))
+    assert '"REFUSED KERNEL ' in sources and len(refusals) == 9
+    (refused,) = [r[3] for r in table if r[0] == "`REFUSED`"]
+    assert set(re.findall(r"`([A-Z_]+)`", refused)) == refusals | {"KERNEL"}
+    # the statuses of the sentence before the table are the link's, each with its number
+    statuses = re.findall(r"LINK_\w+ = (\d+)", (FIRMWARE / "link" / "link_transport.h").read_text())
+    sentence = README.split("### What a program prints when it cannot go on", 1)[1].split("| Line |", 1)[0]
+    assert [int(n) for n in statuses] == list(range(13))
+    assert [int(n) for n in re.findall(r"[:,] (\d+) ", " ".join(sentence.split()))] == list(range(1, 13))
 
 
 def test_the_third_party_table_names_the_pins():
