@@ -1,7 +1,7 @@
 """The service pass over a core of several slots: the order of service, what ends a pass,
 and where a request's frames go."""
 
-from ctypes import byref
+from ctypes import byref, c_uint32
 
 from fpgamodel import regmap as R
 from linklib import (
@@ -18,7 +18,7 @@ from linklib import (
     slot_cfg,
     status_words,
 )  # fmt: skip
-from servicelib import BURST, Core, Request, Service, allowed
+from servicelib import BURST, REQ_READ, REQ_WRITE, Core, Request, Service, allowed
 
 SLOTS = (2, 5, 7)
 FT = 100
@@ -680,6 +680,18 @@ def test_a_request_that_would_pass_the_last_address_is_refused_whole():
     b = svc.read(0xFFFF, 100)
     assert [t for t in run(core, svc) if t != "P"] == ["RFFC0x64", "RFFFFx64", "RFFFFx36"]
     assert svc.finished[2:] == [(a, OK), (b, OK)]
+    # a count whose sum with the address wraps 32 bits is past the last address too: its
+    # first block would fit (were it taken, the core going silent would end the pass)
+    for kind in (REQ_READ, REQ_WRITE):
+        core, svc = serving()
+        r = Request(kind=kind, addr=0xFFC0, n=0xFFFF0041, incr=1)
+        r.buffer = (c_uint32 * 1024)()  # room for the blocks of eight frames
+        r.words = r.buffer
+        svc.queue.append(r)
+        start = len(core.frames)
+        core.on_start = lambda f, core=core, start=start: setattr(core, "silent", len(core.frames) > start + 8)
+        svc.run()
+        assert set(core.tags(start)) == {"P"} and svc.finished == [(r, BAD_ARG)]
 
 
 def test_a_request_of_no_known_kind_is_refused():
@@ -761,6 +773,12 @@ def test_a_slot_programmed_in_another_session_tells_nothing_of_the_one_before():
     cfg = slot_cfg(list(range(32)), code_len=1023, integ=1, carr_step=7)
     assert svc.lib.link_slot_program(2, byref(cfg)) == OK
     assert svc.verdicts == []
+    # nor after the link was started anew, whose first session has the same number
+    core, svc = serving()
+    first_dumps(core, svc)
+    assert svc.link.init() == OK and svc.link.open()[0] == OK
+    assert svc.lib.link_slot_program(2, byref(cfg)) == OK
+    assert svc.verdicts == [] and svc.run() == SESSION_OVER
     # in the session it serves, the programming tells them, as not shown
     core, svc = serving()
     first_dumps(core, svc)

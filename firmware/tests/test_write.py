@@ -2,7 +2,7 @@
 diagnostics header that checks their size."""
 
 import random
-from ctypes import c_uint8
+from ctypes import c_uint8, c_uint32
 
 import pytest
 from conftest import FIRMWARE
@@ -28,6 +28,13 @@ def test_a_burst_past_0xFFFF_writes_nothing():
     assert link.write(0xFFFF, [1, 2], incr=True) == BAD_ARG
     assert link.write(0xFF00, [0] * 257, incr=True) == BAD_ARG
     assert not link.frames
+    # a count whose sum with the address wraps 32 bits is past the last address too (were
+    # one taken, its first frame would hang, and the call end there)
+    words = (c_uint32 * 256)()
+    for addr, n in ((0xFFFF, 0xFFFFFFFF), (0xFFFF, 0xFFFF0002), (1, 0xFFFFFFFF), (0x0100, 0xFFFFFF00)):
+        link = Link(Script().hang())
+        assert link.lib.link_write(addr, words, n, 1) == BAD_ARG
+        assert not link.frames
     link = Link(Script().write().write())
     assert link.write(0xFFFF, [1], incr=True) == OK
     assert link.write(0xFFFF, [1, 2]) == OK  # a fixed address never moves

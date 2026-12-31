@@ -76,9 +76,18 @@ uint8_t link_crc8(const uint8_t *p, uint32_t n);                 /* polynomial 0
 uint16_t link_crc16(uint16_t crc, const uint8_t *p, uint32_t n); /* polynomial 0x1021; start 0xFFFF */
 
 /* `frame` is the caller's buffer of LINK_FRAME_BYTES, where a mover that needs it reaches
-   it; `transport` and `config` are kept by reference. */
-void link_init(const struct link_transport *transport, uint8_t *frame, int quad,
-               const struct link_config *config);
+   it; `transport` and `config` are kept by reference. LINK_OK, or LINK_BAD_ARG for a
+   configuration the link cannot keep: read_tries of 0, a clock of no ticks, or a bound
+   that is half the counter's range or more in ticks (the time of a frame of 256 words,
+   read_tries of those, the open timeout). After LINK_BAD_ARG link_open returns it too,
+   and every read and write LINK_SESSION_OVER, without a frame.
+
+   After LINK_OK frames go out: a read or a write before the first link_open is sent as
+   it is. A program opens a session first, because a core that is coming out of its
+   configuration takes a frame from wherever it stands; only the calls that act on a
+   session (a slot's programming, the service) refuse without one. */
+int link_init(const struct link_transport *transport, uint8_t *frame, int quad,
+              const struct link_config *config);
 /* Any number of words as frames of at most 256, each sent up to read_tries times and for
    no longer than that many frames may take. LINK_OK and the words; LINK_BAD_CLOSE,
    LINK_BAD_CRC or LINK_TIMEOUT, the last failure of the frame that never passed (`words` is
@@ -98,7 +107,9 @@ uint32_t link_read_failures(void);
    10 ms for open_timeout_ms at most), write a soft reset and make sure that it landed, read
    the image's shape and the counters. Every setting is to be written again after it.
    LINK_OK and `s`; LINK_NOT_READY when the identity never came; LINK_STATE when the reset
-   did not show; LINK_BAD_ARG for a shape this code does not serve; or a read's failure.
+   did not show; LINK_BAD_ARG for a shape this code does not serve (channels, sums, inputs
+   or a code length outside the map's, or more than one epoch a code period); or a read's
+   failure.
    `s` is set only with LINK_OK. This call waits. */
 int link_open(struct link_session *s);
 /* 1 once unanswered_limit read frames in a row had no answer (a closing byte that is not

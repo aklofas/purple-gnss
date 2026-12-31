@@ -24,6 +24,7 @@ static uint32_t read_failures_;
 static uint32_t unanswered_;
 static int over_;
 static uint32_t session_number_;
+static int refused_;      /* link_init did not take the configuration */
 
 /* Both CRCs take the bytes in wire order and each byte's high bit first, without
    reflection or a final inversion. One table lookup per byte: entry b is the CRC register
@@ -117,8 +118,23 @@ static void header(uint8_t head[5], uint8_t cmd, uint16_t addr, uint32_t n)
     head[4] = link_crc8(head, 4);
 }
 
-void link_init(const struct link_transport *transport, uint8_t *frame, int quad,
-               const struct link_config *config)
+/* 1 when every bound the link makes of the configuration is a time that two readings of
+   the counter can be compared over: under half its range, in ticks. */
+static int bounds_fit(const struct link_transport *t, const struct link_config *c)
+{
+    const uint64_t half = (uint64_t)1 << 31;
+    const uint64_t frame_us = (uint64_t)c->frame_base_us + (uint64_t)c->frame_word_us * FPGA_CMD_MAX_WORDS;
+    uint64_t frame;
+
+    if (frame_us > (half * 1000u - 1u) / t->ticks_per_ms) {
+        return 0;   /* the longest frame's own time */
+    }
+    frame = frame_us * t->ticks_per_ms / 1000u;
+    return c->read_tries * frame < half && (uint64_t)c->open_timeout_ms * t->ticks_per_ms < half;
+}
+
+int link_init(const struct link_transport *transport, uint8_t *frame, int quad,
+              const struct link_config *config)
 {
     link_transport_ = transport;
     frame_ = frame;
@@ -126,9 +142,17 @@ void link_init(const struct link_transport *transport, uint8_t *frame, int quad,
     lanes_ = quad ? FPGA_CMD_QUAD : 0;
     read_failures_ = 0;
     unanswered_ = 0;
-    over_ = 0;
     session_number_ = 0;
     link_session_ = (struct link_session){0};
+    link_service_forget_();
+    refused_ = config->read_tries == 0 || transport->ticks_per_ms == 0 || !bounds_fit(transport, config);
+    over_ = refused_;
+    return refused_ ? LINK_BAD_ARG : LINK_OK;
+}
+
+int link_refused_(void)
+{
+    return refused_;
 }
 
 void link_session_resume_(void)
@@ -246,7 +270,7 @@ int link_probe_(uint16_t addr, uint32_t *word)
    the time of the tries it leaves out). */
 int link_read(uint16_t addr, uint32_t *words, uint32_t n, int incr)
 {
-    if (n == 0 || (incr && (uint32_t)addr + n > 0x10000u)) {
+    if (n == 0 || (incr && n > 0x10000u - addr)) {
         return LINK_BAD_ARG;
     }
     if (over_) {
@@ -283,7 +307,7 @@ int link_read(uint16_t addr, uint32_t *words, uint32_t n, int incr)
    counters, read before and after, say whether every frame landed. */
 int link_write(uint16_t addr, const uint32_t *words, uint32_t n, int incr)
 {
-    if (n == 0 || (incr && (uint32_t)addr + n > 0x10000u)) {
+    if (n == 0 || (incr && n > 0x10000u - addr)) {
         return LINK_BAD_ARG;
     }
     if (over_) {
