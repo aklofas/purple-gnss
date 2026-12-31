@@ -8,12 +8,14 @@ import itertools
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
 import sys
 import time
 import types
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -153,17 +155,45 @@ def test_a_playback_console_with_a_failed_write_fails():
 
 
 def test_a_playback_console_with_33_channels_fails():
-    assert not judge_playback(playback_console(n_channels=33))
+    assert not judge_playback(playback_console(n_channels=33))  # of an image that has 2
+
+
+@pytest.mark.parametrize("tool", [check, check_l5])
+@pytest.mark.parametrize("channels", ["0", "33", "-1", "x"])
+def test_the_playback_checkers_take_1_to_32_channels(tool, channels, tmp_path, capsys):
+    # the core has at most 32: a row that asks for more is refused before a pass is read
+    log = tmp_path / "row.log"
+    log.write_text("")
+    with pytest.raises(SystemExit) as e:
+        tool.main(["--channels", channels, "--build-id", f"{BUILD_ID:X}", "--options", *map(str, ROW), "--log", str(log)])
+    assert e.value.code == 2 and "--channels" in capsys.readouterr().err
+    for most in ("1", "32"):  # the parser both checkers build theirs from
+        ok = check.arguments("a row").parse_args(["--channels", most, "--build-id", "1", "--options", *map(str, ROW)])
+        assert ok.channels == int(most)
 
 
 @pytest.mark.parametrize("script", ["bench.sh", "bench_l5.sh"])
-def test_a_row_script_builds_and_checks_the_mover_it_is_given(script):
-    text = (FIRMWARE / "tools" / script).read_text()
-    assert "MOVER=${MOVER:-blocking}" in text
-    assert 'blocking) M=0' in text and 'dma) M=1' in text
-    make_line = next(line for line in text.splitlines() if line.startswith("make flash-"))
-    assert " CLOCK=$CLOCK MOVER=$MOVER " in make_line
-    assert '"$C" "$M"' in text and '"$C" 0' not in text
+@pytest.mark.parametrize(("given", "built", "checked"), [
+    ({}, "HEADER_ALT=0 CLOCK=hsi MOVER=blocking", "0 0 0"),
+    ({"MOVER": "dma"}, "HEADER_ALT=0 CLOCK=hsi MOVER=dma", "0 0 1"),
+    ({"CLOCK": "pll"}, "HEADER_ALT=0 CLOCK=pll MOVER=blocking", "0 1 0"),
+    ({"HEADER_ALT": "1", "CLOCK": "pll", "MOVER": "dma"}, "HEADER_ALT=1 CLOCK=pll MOVER=dma", "1 1 1"),
+])  # fmt: skip
+def test_a_row_script_builds_and_checks_the_mover_it_is_given(tmp_path, script, given, built, checked):
+    # the program make builds and the options line the checker holds its passes to are the
+    # same row: the script is run, with stand-ins that write down their words
+    tools, calls, env, image = loader_tree(tmp_path)
+    image("n10")
+    subprocess.run(["bash", str(tools / "load.sh"), "n10"], capture_output=True, env=env, timeout=60, check=True)
+    calls.unlink()
+    run = subprocess.run(["bash", str(tools / script), "1", "3", "0", "1"], capture_output=True, text=True,
+                         env=env | given, timeout=60, check=False, cwd=tmp_path)  # fmt: skip
+    assert run.returncode == 0, run.stdout + run.stderr
+    lines = calls.read_text().splitlines()
+    (made,) = [x for x in lines if x.startswith("make flash-playback")]
+    assert made.endswith(f" QUAD=1 PRESCALER=3 SSHIFT=0 IOSPEED=1 {built}")
+    (judged,) = [x for x in lines if x.startswith("python tools/check")]
+    assert judged.endswith(f" --options 1 3 0 1 {checked}")
 
 
 def test_the_options_line_names_seven_options():
@@ -1288,37 +1318,43 @@ def test_a_gap_a_mark_an_overload_or_a_moved_counter_does_not_hold():
 
 def test_a_torn_or_missing_line_is_no_verdict():
     good = service_console()
+    # each console with the reason the checker gives for it, or the reason's beginning
+    torn_line = "a line that is not the program's, or a torn one: "
+    missing = "a line is missing, or one of a second the run does not have"
+    no_k = "a mark or a lost dump without the slot's K line before it"
     torn = {
-        "a short line": replaced(good, s_line(2, 1), s_line(2, 1)[:-13]),
-        "a field cut short": replaced(good, s_line(2, 1), s_line(2, 1)[:-3]),
-        "a field with a character too many": replaced(good, s_line(2, 1), s_line(2, 1) + "0"),
-        "a field in small letters": replaced(good, l_line(2), l_line(2).replace("0x80000000", "0x8000000a")),
-        "a field that is no number": replaced(good, t_line(1), t_line(1).replace("0x", "0y", 1)),
-        "two lines run together": replaced(good, l_line(2), l_line(2) + q_line(2)),
-        "a slot's line missing": replaced(good, s_line(3, 2), None),
-        "a slot's line twice": replaced(good, s_line(3, 2), s_line(3, 2) + "\n" + s_line(3, 2)),
-        "the time line missing": replaced(good, t_line(2), None),
-        "the counters' line missing": replaced(good, l_line(3), None),
-        "the requests' line missing": replaced(good, q_line(1), None),
-        "a second missing": [x for x in good if x.split()[1] != word(2) or x[0] not in "STLQ"],
-        "the end missing": good[:-1],
-        "the end of another second": [*good[:-1], f"END {word(2)}"],
-        "no run at all": ["pass 0x00000001", "end pass"],
-        "the slots' line missing": replaced(good, good[1], None),
-        "a slot's start missing": replaced(good, good[3], None),
-        "a line of another program": [*good[:5], "ch 0 SLOT 0x00000000", *good[5:]],
-        "a refusal": [*good[:2], "REFUSED N_CHANNELS 0x00000001", f"END {word(0)}"],
-        "a count that went back": replaced(good, s_line(3, 0), s_line(3, 0, count=15)),
-        "a mark without its line": replaced(good, s_line(3, 0), s_line(3, 0, marks=1)),
-        "a mark counted before its dump": replaced(marked(good, 1, 25), s_line(2, 1), s_line(2, 1, marks=1)),
-        "a gap without a mark": replaced(good, s_line(3, 0), s_line(3, 0, gaps=1)),
-        "two marks' lines for one slot": [*marked(good, 1, 14)[:-1], f"K {word(1)} {word(15)} {word(0)}", good[-1]],
-        "a latch where no set read was asked for": [*good[:-1], m_line(3, 1, 0, 50_000), good[-1]],
+        "a short line": (replaced(good, s_line(2, 1), s_line(2, 1)[:-13]), torn_line + s_line(2, 1)[:-13]),
+        "a field cut short": (replaced(good, s_line(2, 1), s_line(2, 1)[:-3]), torn_line + s_line(2, 1)[:-3]),
+        "a field with a character too many": (replaced(good, s_line(2, 1), s_line(2, 1) + "0"), torn_line + s_line(2, 1) + "0"),
+        "a field in small letters": (replaced(good, l_line(2), l_line(2).replace("0x80000000", "0x8000000a")), torn_line + "L 0x00000002 "),
+        "a field that is no number": (replaced(good, t_line(1), t_line(1).replace("0x", "0y", 1)), torn_line + "T 0y00000001 lat "),
+        "two lines run together": (replaced(good, l_line(2), l_line(2) + q_line(2)), torn_line + l_line(2) + q_line(2)),
+        "a slot's line missing": (replaced(good, s_line(3, 2), None), missing),
+        "a slot's line twice": (replaced(good, s_line(3, 2), s_line(3, 2) + "\n" + s_line(3, 2)), "a line that came twice: " + s_line(3, 2)),
+        "the time line missing": (replaced(good, t_line(2), None), "the run names 3 seconds and has the lines of 2"),
+        "the counters' line missing": (replaced(good, l_line(3), None), missing),
+        "the requests' line missing": (replaced(good, q_line(1), None), missing),
+        "a second missing": ([x for x in good if x.split()[1] != word(2) or x[0] not in "STLQ"], "the run names 3 seconds and has the lines of 2"),
+        "the end missing": (good[:-1], "the run has no END line"),
+        "the end of another second": ([*good[:-1], f"END {word(2)}"], "the run of 3 seconds ends with END 0x00000002"),
+        "no run at all": (["pass 0x00000001", "end pass"], "no run after the program's banner"),
+        "the slots' line missing": (replaced(good, good[1], None), "no SERVICE line after the OPTIONS line"),
+        "a slot's start missing": (replaced(good, good[3], None), missing),
+        "a line of another program": ([*good[:5], "ch 0 SLOT 0x00000000", *good[5:]], torn_line + "ch 0 SLOT 0x00000000"),
+        "a refusal": ([good[0], "REFUSED N_CHANNELS 0x00000001"], "the first run after the banner ended with REFUSED N_CHANNELS 0x00000001"),
+        "a count that went back": (replaced(good, s_line(3, 0), s_line(3, 0, count=15)), "slot 0: a count that went back"),
+        "a mark without its line": (replaced(good, s_line(3, 0), s_line(3, 0, marks=1)), "slot 0: " + no_k),
+        "a mark counted before its dump": (replaced(marked(good, 1, 25), s_line(2, 1), s_line(2, 1, marks=1)), "slot 1: " + no_k),
+        "a gap without a mark": (replaced(good, s_line(3, 0), s_line(3, 0, gaps=1)), "slot 0: " + no_k),
+        "two marks' lines for one slot": ([*marked(good, 1, 14)[:-1], f"K {word(1)} {word(15)} {word(0)}", good[-1]], "a line that came twice: K 0x00000001 0x0000000F 0x00000000"),
+        "a latch where no set read was asked for": ([*good[:-1], m_line(3, 1, 0, 50_000), good[-1]], "a measurement set in a run without the set read"),
     }
-    for name, lines in torn.items():
+    for name, (lines, reason) in torn.items():
         v = judge_service(lines)
         assert (v.holds, v.unmarked_mismatch, v.no_verdict, v.status) == (False, False, True, 2), name
-        assert len(v.reasons) == 1 and v.line().startswith("NO VERDICT "), name
+        # the reason is the row's own: a refusal for another cause would pass no row
+        assert len(v.reasons) == 1 and v.reasons[0].startswith(reason), (name, v.reasons)
+        assert v.line() == "NO VERDICT " + v.reasons[0], name
 
 
 def brute_latches(s, n_samples: int) -> list[tuple]:
@@ -1636,7 +1672,7 @@ def loader_tree(tmp_path):
     calls, bin_ = tmp_path / "calls", tmp_path / "bin"
     bin_.mkdir()
     for name, body in (("openFPGALoader", f'echo "loader $*" >> {calls}\nexit ${{LOADER_EXIT:-0}}\n'), ("lsusb", ""), ("sleep", ""),
-                       ("make", "echo verified successfully\n"),
+                       ("make", f'echo "make $*" >> {calls}\necho verified successfully\n'),
                        ("python-stub", f'echo "python $*" >> {calls}\ncase $1 in tools/check*) exit ${{CHECK_EXIT:-0}} ;; esac\n')):  # fmt: skip
         (bin_ / name).write_text("#!/bin/sh\n" + body)
         (bin_ / name).chmod(0o755)
@@ -1757,10 +1793,11 @@ ROW_SCRIPTS = ("bench.sh", "bench_l5.sh", "service_row.sh", "matrix.sh", "load.s
 @pytest.mark.parametrize("script", ROW_SCRIPTS)
 def test_a_row_script_names_no_fixed_port_or_path(script):
     # the console is found by paths.py and everything else from the script's own place (a
-    # home directory is refused in every source, by test_sources.py)
+    # home directory is refused in every source, by test_sources.py); that a script works
+    # from its own place whatever the caller's directory is shown where each is run from
+    # another one
     text = (FIRMWARE / "tools" / script).read_text()
     assert not re.search(r"/dev/(?!null)|ttyACM|ttyUSB|/tmp/|~/|by-id", text)
-    assert 'cd "$(dirname "$0")/.."' in text
 
 
 def stubs(tmp_path, verdict: str, status: int, flash: str = "verified successfully", records=("EQUAL", 0),
@@ -1956,6 +1993,50 @@ def test_service_row_with_the_chain_holds_its_records_to_the_model_s_log(tmp_pat
     assert "what was compared" in log and records[0] in log and "a reason of its own" in log
 
 
+def test_service_row_s_words_are_the_checkers_own(tmp_path, monkeypatch, capsys):
+    # the tests around this one give the row script stand-ins for the checkers; here the
+    # words it gave them go to the checkers themselves, with a console the row's program
+    # could have printed: an option the script names and a parser does not take, or takes
+    # as another, fails here
+    calls, env = stubs(tmp_path, "HOLDS", 0)
+    build = tmp_path / "build"
+    monkeypatch.setattr(gen_service, "BUILD", build)
+    gen_service.main([str(SPERIOD), "--short", "2", "--long", "2", "--short-len", "64", "--long-len", "128"])
+    monkeypatch.setattr(check_service, "BUILD", build)
+    base = ("KERNEL=1", "QUAD=1", "CLOCK=pll", "PRESCALER=7", "SECONDS=3")
+    assert SROW == (1, 7, 0, 1, 0, 1, 0, 1)
+
+    def words(*row) -> list[list[str]]:
+        calls.unlink(missing_ok=True)
+        run = run_service_row(env, "R", *base, *row)
+        assert run.returncode == 0, run.stdout + run.stderr
+        return [shlex.split(x)[2:] for x in calls.read_text().splitlines() if x.startswith("python tools/check_")]
+
+    def judged(args: list[str], capture: bytes) -> tuple[int, str]:
+        Path(args[0]).write_bytes(capture)
+        status = check_service.main(args)
+        return status, capsys.readouterr().out.splitlines()[-1]
+
+    with_set = capture_of(service_console(set_read=1))
+    (args,) = words("SET_READ=1")
+    assert judged(args, with_set) == (0, "HOLDS")
+    # the same console under the words of other rows: each names what its row asked for
+    # the same console under the words of rows that differ in one thing: none is its row
+    for row in ((), ("SET_READ=1", "BULK=1"), ("SET_READ=1", "STANDIN=0"), ("SET_READ=1", "SECONDS=4")):
+        (args,) = words(*row)
+        status, line = judged(args, with_set)
+        assert status == 2 and line.startswith("NO VERDICT the SERVICE line is not the row's or the slots': SERVICE "), (row, line)
+    # with the loops and the chain: both checkers, the second on the log the row names
+    log = _made_log()
+    (args,) = words("LOOPS=1", "SECONDS=2")
+    assert judged(args, obs_console(log)) == (0, "HOLDS")
+    _, records = words("LOOPS=1", "SET_READ=1", "OBS=1", "OBS_HZ=5", "SECONDS=2")
+    Path(records[0]).write_bytes(obs_console(log))
+    Path(records[2]).write_bytes(b"".join(log))
+    assert records[1] == "--log" and check_obs.main(records) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "EQUAL (9 records, the log began 1 times)"
+
+
 def test_service_row_gives_no_verdict_when_the_records_checker_fails(tmp_path):
     calls, env = stubs(tmp_path, "HOLDS", 0, records=("Traceback (most recent call last):", 1))
     session_pair(tmp_path / "build", 10)
@@ -2052,17 +2133,25 @@ def test_the_tools_open_the_console_at_the_rate_of_their_environment(monkeypatch
     assert paths.console_baud() == int(defaults["BAUD"]) == 115200
 
 
-def test_the_matrix_takes_service_rows(tmp_path):
-    # a file of rows, each a name and its variables; a line that begins with # is a remark
+def run_matrix(tmp_path, rows: str, label: str = "label"):
+    """The matrix, a copy in a tree of its own whose build directory it writes, on the rows
+    with a row script that fails the rows named B: the run and the script's place."""
+    tools = tmp_path / "firmware" / "tools"
+    tools.mkdir(parents=True)
+    shutil.copy(FIRMWARE / "tools" / "matrix.sh", tools)
     bench = tmp_path / "row.sh"
     bench.write_text('#!/bin/sh\necho "row $* in $LOGDIR"\ncase $1 in B*) exit 1 ;; esac\nexit 0\n')
     bench.chmod(bench.stat().st_mode | stat.S_IEXEC)
+    run = subprocess.run(["bash", str(tools / "matrix.sh"), label], input=rows, capture_output=True, text=True,
+                         env=dict(os.environ, BENCH=str(bench)), timeout=60, check=False, cwd=tmp_path)  # fmt: skip
+    assert (tools.parent / "build" / label).is_dir()  # made beside the script, wherever it is called from
+    return run
+
+
+def test_the_matrix_takes_service_rows(tmp_path):
+    # a file of rows, each a name and its variables; a line that begins with # is a remark
     rows = "# the kernel's rows\nA1 KERNEL=0 QUAD=1\n\nB1 KERNEL=1 QUAD=1 CLOCK=pll PRESCALER=7 SET_READ=1 BULK=1 SECONDS=600\nA2 KERNEL=0\n"
-    try:
-        run = subprocess.run(["bash", str(FIRMWARE / "tools" / "matrix.sh"), "label-of-a-test"], input=rows,
-                             capture_output=True, text=True, env=dict(os.environ, BENCH=str(bench)), timeout=60, check=False)  # fmt: skip
-    finally:
-        (FIRMWARE / "build" / "label-of-a-test").rmdir()
+    run = run_matrix(tmp_path, rows, "label-of-a-test")
     out = run.stdout
     assert run.returncode == 1 and "label-of-a-test: 2 of 3 rows passed" in out
     assert "row A1 KERNEL=0 QUAD=1 in build/label-of-a-test" in out
@@ -2078,18 +2167,9 @@ def test_the_matrix_takes_service_rows(tmp_path):
     ("", "0 of 0", 1),
 ])  # fmt: skip
 def test_the_matrix_runs_a_last_row_without_a_newline(tmp_path, rows, passed, status):
-    bench = tmp_path / "row.sh"
-    bench.write_text('#!/bin/sh\necho "row $*"\ncase $1 in B*) exit 1 ;; esac\nexit 0\n')
-    bench.chmod(bench.stat().st_mode | stat.S_IEXEC)
-    label = f"label-of-a-test-{hashlib.sha256(rows.encode()).hexdigest()[:8]}"  # the cases run side by side
-    try:
-        run = subprocess.run(["bash", str(FIRMWARE / "tools" / "matrix.sh"), label], input=rows,
-                             capture_output=True, text=True, env=dict(os.environ, BENCH=str(bench)), timeout=60, check=False)  # fmt: skip
-    finally:
-        (FIRMWARE / "build" / label).rmdir()
-    assert run.returncode == status and f"{label}: {passed} rows passed" in run.stdout
+    run = run_matrix(tmp_path, rows)
+    assert run.returncode == status and f"label: {passed} rows passed" in run.stdout
     assert run.stdout.count("row ") == int(passed.split()[-1])
-# ---- the service program with the loops ----
 
 
 def test_the_checker_takes_the_loops_lines_only_from_a_loops_build():
@@ -2513,13 +2593,17 @@ def test_a_pilot_found_at_two_origins_is_refused():
 def test_the_excerpt_s_session_is_ten_tracks_of_the_session_on_a_coarser_grid():
     header, sets = _session()
     cut, kept = gen_session.excerpt(header, sets, 5)
-    assert [name for name, _ in cut.tracks] == list(gen_session.TRACKS) and cut.grid_ms == 200
+    # the ten by name, written out here and not taken from the generator: five L1 tracks,
+    # the L5 pilot of four of them, one E5a pilot
+    chosen = ["parked-L1CA-04", "parked-L1CA-18", "parked-L1CA-26", "parked-L1CA-27", "parked-L1CA-31",
+              "parked-L5-04", "parked-L5-18", "parked-L5-26", "parked-L5-27", "parked-E5A-02"]  # fmt: skip
+    assert [name for name, _ in cut.tracks] == chosen == list(gen_session.TRACKS) and cut.grid_ms == 200
     assert (cut.fs_num, cut.fs_den, cut.warm) == (header.fs_num, header.fs_den, header.warm)
     names = [name for name, _ in header.tracks]
     assert len(kept) == len(sets) == 303
     for a, b in zip(kept, sets, strict=True):
         assert (a.seq, a.sample) == (b.seq, b.sample) and sorted(a.slots) == list(range(10))
-        assert all(a.slots[slot] == b.slots[names.index(name)] for slot, name in enumerate(gen_session.TRACKS))
+        assert all(a.slots[slot] == b.slots[names.index(name)] for slot, name in enumerate(chosen))
     # every L5 pilot beside its satellite's L1 track, as the session's rules pair them
     from fpgamodel import session
 
@@ -2723,28 +2807,43 @@ def test_a_fix_and_the_loops_doubles_may_differ_by_a_little():
         status, lines = check_obs.judge(obs_console(got), b"".join(log))
         return status, lines[-1], lines[2]
 
+    # the limits written out here, each tried a hundredth inside and a hundredth outside:
+    # 1 mm of position and 1 mm/s of velocity as distances, 3 mm of a clock, 1 mm/s of
+    # drift, a millionth of a hertz and of a decibel
+    def moved(name: str, by) -> tuple:
+        def change(r):
+            r[name] = r[name] + np.asarray(by)
+
+        return 4, fix, change
+
     near = [
-        (4, fix, lambda r: r["position"].__setitem__(0, r["position"][0] + 6e-4)),
-        (4, fix, lambda r: r["clock"].__setitem__(0, r["clock"][0] + 2e-3)),
-        (4, fix, lambda r: r["velocity"].__setitem__(2, r["velocity"][2] - 6e-4)),
-        (4, fix, lambda r: r.__setitem__("drift", r["drift"] + 6e-4)),
-        (3, epoch, lambda r: r["obs"]["doppler"].__setitem__(1, r["obs"]["doppler"][1] + 5e-7)),
-        (3, epoch, lambda r: r["obs"]["cn0"].__setitem__(0, r["obs"]["cn0"][0] - 5e-7)),
+        moved("position", (0.99e-3, 0, 0)),
+        moved("position", (0.57e-3, -0.57e-3, 0.57e-3)),  # 0.987 mm away
+        moved("clock", (2.97e-3, 0)),
+        moved("velocity", (0, 0, -0.99e-3)),
+        moved("velocity", (0.57e-3, 0.57e-3, -0.57e-3)),
+        moved("drift", 0.99e-3),
+        (3, epoch, lambda r: r["obs"]["doppler"].__setitem__(1, r["obs"]["doppler"][1] + 0.99e-6)),
+        (3, epoch, lambda r: r["obs"]["cn0"].__setitem__(0, r["obs"]["cn0"][0] - 0.99e-6)),
     ]
     for i, dtype, change in near:
         status, verdict, worst = judged(i, dtype, change)
         assert (status, verdict) == (0, "EQUAL (9 records, the log began 1 times)") and sum(part.endswith(" 0") for part in worst.split(", ")) == 5, worst
     far = [
-        (4, fix, lambda r: r["position"].__setitem__(1, r["position"][1] + 1.5e-3)),
-        (4, fix, lambda r: r["clock"].__setitem__(0, r["clock"][0] + 4e-3)),
+        moved("position", (0, 1.01e-3, 0)),
+        moved("position", (0.6e-3, 0.6e-3, -0.6e-3)),  # 1.04 mm away, no part of it 1 mm
+        moved("clock", (-3.03e-3, 0)),
         (4, fix, lambda r: r["clock"].__setitem__(1, 0.0)),  # a clock where the log has none
-        (4, fix, lambda r: r["velocity"].__setitem__(0, r["velocity"][0] + 1.5e-3)),
-        (4, fix, lambda r: r.__setitem__("drift", r["drift"] - 1.5e-3)),
+        moved("velocity", (1.01e-3, 0, 0)),
+        moved("velocity", (-0.6e-3, 0.6e-3, 0.6e-3)),
+        moved("drift", -1.01e-3),
         (4, fix, lambda r: r.__setitem__("status", 0)),
         (4, fix, lambda r: r["used"].__setitem__(0, 0x0200_0001)),
         (4, fix, lambda r: r.__setitem__("ms", r["ms"] + 1)),
-        (3, epoch, lambda r: r["obs"]["doppler"].__setitem__(0, r["obs"]["doppler"][0] + 2e-6)),
-        (3, epoch, lambda r: r["obs"]["cn0"].__setitem__(1, r["obs"]["cn0"][1] + 2e-6)),
+        (4, fix, lambda r: r.__setitem__("week", r["week"] + 1)),
+        (4, fix, lambda r: r.__setitem__("week", 0xFFFF)),  # a fix of no week
+        (3, epoch, lambda r: r["obs"]["doppler"].__setitem__(0, r["obs"]["doppler"][0] + 1.01e-6)),
+        (3, epoch, lambda r: r["obs"]["cn0"].__setitem__(1, r["obs"]["cn0"][1] + 1.01e-6)),
         (3, epoch, lambda r: r["obs"]["pseudorange"].__setitem__(0, np.nextafter(r["obs"]["pseudorange"][0], 0))),
         (3, epoch, lambda r: r["obs"]["phase"].__setitem__(0, np.nextafter(r["obs"]["phase"][0], 0))),
         (3, epoch, lambda r: r["obs"]["phase"].__setitem__(1, 0.0)),  # a phase where the log has none
@@ -2799,10 +2898,29 @@ def test_records_the_program_dropped_are_allowed_and_counted():
 def test_a_record_damaged_or_lost_on_the_way_differs():
     log = _made_log()
     capture = obs_console(log)
-    at = capture.index(log[5]) + 20
-    damaged = capture[:at] + bytes([capture[at] ^ 0x10]) + capture[at + 1 :]
+
+    def damaged_at(capture: bytes, i: int) -> tuple[bytes, int]:
+        at = capture.index(log[i])
+        return capture[: at + 20] + bytes([capture[at + 20] ^ 0x10]) + capture[at + 21 :], at
+
+    # a record between two others: the one behind it is where the log has the damaged one
+    damaged, at = damaged_at(capture, 5)
     status, lines = check_obs.judge(damaged, b"".join(log))
-    assert status == 1 and lines[-1].startswith(("DIFFERS (1 records damaged on the way, the first at byte ", "DIFFERS (record 5 "))
+    assert (status, lines[-1]) == (1, f"DIFFERS (record 5 of the run, a fix at byte {at + len(log[5])}, is not record 5 of the log, an epoch)")
+    # from a program that counts a record dropped, the damage is all that tells a record
+    # lost on the way from the one that had no room: the capture without it is the log's
+    without = obs_console([f for i, f in enumerate(log) if i != 5], dropped=1)
+    assert check_obs.judge(without, b"".join(log))[1][-1] == "EQUAL (8 records, the log began 1 times)"
+    damaged, at = damaged_at(obs_console(log, dropped=1, records=8), 5)
+    status, lines = check_obs.judge(damaged, b"".join(log))
+    assert (status, lines[-1]) == (1, f"DIFFERS (1 records damaged on the way, the first at byte {at})")
+    assert lines[0].startswith("8 records of the run are the log's") and len(lines) == 4
+    # the run's last record: the lines behind it are gone with it, the last second's among
+    # them, and the eight records before it are the log's
+    damaged, at = damaged_at(capture, 8)
+    status, lines = check_obs.judge(damaged, b"".join(log))
+    assert (status, lines[-1]) == (1, f"DIFFERS (1 records damaged on the way, the first at byte {at})")
+    assert lines[0].startswith("8 records of the run are the log's")
     # every record the console holds is the log's, and the program queued one more
     status, lines = check_obs.judge(obs_console(log[:8], records=9), b"".join(log))
     assert (status, lines[-1]) == (1, "DIFFERS (the program queued 9 records and the capture holds 8)")
