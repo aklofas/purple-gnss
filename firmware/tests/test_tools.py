@@ -19,7 +19,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from conftest import FIRMWARE
+from conftest import FIRMWARE, make
 
 from hostcc import host_cc
 from linklib import OK, TIMEOUT
@@ -1971,6 +1971,43 @@ def test_service_row_takes_make_s_defaults_for_what_a_row_leaves_out(tmp_path):
     other = str(int(defaults["BAUD"]) * 2)
     assert run_service_row(env, "C", f"BAUD={other}").stdout.endswith(f" BAUD={other}: HOLDS\n")
     assert " BAUD" not in run_service_row(env, "C", f"BAUD={defaults['BAUD']}").stdout
+
+
+def test_the_readme_s_service_rows_pass_the_row_script_s_checks_and_make_s(tmp_path):
+    """Every row of the README's list, and the rows its sentences make of them, as the
+    script takes them: none is refused, and what the script then hands to make passes the
+    Makefile's own checks of its options."""
+    readme = (FIRMWARE / "README.md").read_text()
+    rows_ = re.findall(r"^(\w+) ((?:[A-Z_]+=\w+ ?)+)$", readme, re.MULTILINE)
+    listed = {name: words.split() for name, words in rows_}
+    assert len(listed) == len(rows_) == 14 and {"Z", "A3", "B4", "D", "E", "F1", "G", "O10", "OGs"} <= set(listed)
+    for sentence in ("row D runs with `MOVER=blocking` as well", "Row D0 is row D with `STANDIN=0`",
+                     "are rows D to G with `LOOPS=1`"):  # fmt: skip
+        assert sentence in " ".join(readme.split())
+    made = {
+        "D-blocking": [word for word in listed["D"] if word != "MOVER=dma"] + ["MOVER=blocking"],
+        "D0": [*listed["D"], "STANDIN=0"],
+    } | {f"{name}-loops": [*listed[name], "LOOPS=1"] for name in ("D", "E", "F1", "G")}
+    calls, env = stubs(tmp_path, "HOLDS", 0)
+    for hz in (1, 5, 10):
+        session_pair(tmp_path / "build", hz)
+        # the header names one log: the rows of each rate are run while it names theirs
+        for name, words in (listed | made).items():
+            chain = "OBS=1" in words
+            if chain != (f"OBS_HZ={hz}" in words) or (not chain and hz != 1):
+                continue
+            run = run_service_row(env, name, *words)
+            assert run.returncode == 0 and run.stdout.startswith(f"{name} QUAD="), run.stdout
+            assert run.stdout.rstrip().endswith(": HOLDS; records EQUAL" if chain else ": HOLDS")
+            given = run.stdout.split(":")[0].split()[1:]
+            assert set(words) - {"BAUD=115200"} <= set(given)
+            checked = make("-n", "clean", *given)
+            assert checked.returncode == 0, checked.stderr
+    assert sum("flash-service" in line for line in calls.read_text().splitlines()) == len(listed) + len(made)
+    # and the two variables of the table that the script does not take
+    for word in ("PILOT=e5a", "EXCERPT_DUMPS=100"):
+        run = run_service_row(env, "B4", *listed["B4"], word)
+        assert run.returncode == 2 and "is not a variable of the service program" in run.stdout
 
 
 def test_service_row_gives_make_each_variable_as_one_word(tmp_path):

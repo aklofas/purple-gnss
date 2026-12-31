@@ -548,8 +548,10 @@ What the tests cover:
   sanitizers, with
   `tests/cosim/board_cosim.c` in place of the board, and runs them against the RTL of the
   core behind its SPI slave: every frame is byte for byte what the register layer hands
-  the OCTOSPI and is clocked through the slave's pins. The playback and damaged-frame
-  programs are judged by the checkers that read the console on the bench. The service
+  the OCTOSPI and is clocked through the slave's pins. The playback programs
+  are judged by the checkers that read the console on the bench. The damaged-frame
+  program judges itself and prints `corrupt: PASS`: the test reads that line, and on the
+  bench a person does (row 5), no checker. The service
   program runs with the simulation's time as its clock: on four lanes and on one its dumps
   equal the model's one by one, and its commits are judged in time or not against the
   simulated core's own periods. Further cases hold a commit back past its dump (the slot is
@@ -570,10 +572,20 @@ the processor is not measured there either.
 
 ## The board test
 
+Run the commands of this section from `firmware/`. They need the ten-channel image of the
+[EVN target](../fpga/targets/evn/README.md#build-and-load) (`./build.sh 10` there makes
+`build/n10/`; `EVN_BUILD` names another directory of images), `openFPGALoader` and
+`STM32_Programmer_CLI` on the path, `PYRX_CAPTURES` as for the tests (the playback
+programs, the loops' excerpts and the chain's session are built from the recordings), and
+`PYTHON`, an interpreter that has `pyrx`, `fpgamodel` and `pyserial` (`python3` when it
+is not set). Neither package asks for `pyserial`: `pip install pyserial` brings it.
+
 Load an image of the core into the EVN and record which one it is, then run rows; each row
 script builds the program with the row's options, flashes it and judges its console
-against the model. The console is found as the one ST-LINK on the host (`PORT` names
-another), and `PYTHON` names an interpreter that has `pyrx`, `fpgamodel` and `pyserial`.
+against the model. The console is found as the one ST-LINK on the host; with none or
+several the tools stop and ask for `PORT`. The first row of a code period takes minutes
+longer than its run: the checker computes the model's dumps for the period and keeps them
+in `build/service_cache`.
 
 ```
 tools/load.sh n10        # checks the image's hash against its report, loads it, records it
@@ -581,10 +593,14 @@ tools/load.sh n10        # checks the image's hash against its report, loads it,
 
 ### Wiring
 
-Ten wires between the EVN's header JP5 and the Nucleo's CN10; the
-[EVN's wiring section](../fpga/targets/evn/README.md#wiring-to-the-nucleo) has the balls,
-the rules (two ground wires, the data pins at medium speed for the link rows and at their
-slowest for the service, no supply wire) and what they come from.
+Ten wires between the EVN's header JP5 and the Nucleo's CN10, eight signals and two
+grounds. Read the
+[EVN's wiring section](../fpga/targets/evn/README.md#wiring-to-the-nucleo) before the first
+wire: it has what must hold first (a header soldered on JP5 and its orientation told from
+the ground pins, J33 on 1-2, JP3 and JP4 open so that no pin of JP5 carries a supply), the
+balls, each signal's direction, the rules (two ground wires, the data pins at medium speed
+for the link rows and at their slowest for the service, no supply wire) and what they come
+from.
 
 | JP5 pin | Signal      | CN10 pin | STM32 pin | Used as                                          |
 | ------- | ----------- | -------- | --------- | ------------------------------------------------ |
@@ -635,23 +651,28 @@ session, so a failed read of the open fails the pass.
 
 | Row | Command                                                                                   | A pass shows                                    |
 | --- | ----------------------------------------------------------------------------------------- | ----------------------------------------------- |
-| 1   | `make flash-id`, then `python3 tools/console.py 60`                                       | every whole pass clean, `PASS`                  |
+| 1   | `make flash-id`, then `$PYTHON tools/console.py 60`                                       | every whole pass clean, `PASS`                  |
 | 2   | the same with `HEADER_ALT=1` in the environment of both                                   | the same                                        |
 | 3   | `tools/bench.sh` on one lane and four, `PRESCALER` 14, 3 and 2, and 1 with `SSHIFT` 1     | exit status 0                                   |
 | 4   | `tools/bench_l5.sh` on the same rows (an image with two sample inputs and the data code)  | exit status 0                                   |
-| 5   | `make flash-corrupt` on one lane and with `QUAD=1`, `PRESCALER` 14 and 2, then `python3 tools/readcon.py 10 FILE` | `corrupt: PASS` in every pass, each under the options line of the row |
+| 5   | `make flash-corrupt` on one lane and with `QUAD=1`, `PRESCALER` 14 and 2, then `$PYTHON tools/readcon.py 10 FILE` | `corrupt: PASS` in every pass, each under the options line of the row |
+
+Row 3 as lines for `matrix.sh` (row 4 with `BENCH=tools/bench_l5.sh`), and two rows of the
+two-band playback at 25 MHz on the PLL with the DMA mover:
 
 ```
-printf '0 14 0\n1 3 0\n1 2 0\n1 1 1\n' | tools/matrix.sh n10-link
+printf '0 14 0\n0 3 0\n0 2 0\n0 1 1\n1 14 0\n1 3 0\n1 2 0\n1 1 1\n' | tools/matrix.sh n10-link
 printf '1 7 0\n1 7 1\n' | CLOCK=pll MOVER=dma BENCH=tools/bench_l5.sh tools/matrix.sh n10-pll-dma
 ```
 
 ### Service rows
 
 `service_row.sh ROW [VAR=value ...]` builds and flashes `service` with the row's variables
-(the table above; each left out has its default), begins the record of its console, starts
-the program again, records for the run's seconds and ten more from the banner the program
-prints at its start, and judges the record with `check_service.py`,
+(those of [the table of make's variables](#building-and-testing-on-a-host) but `PILOT` and
+`EXCERPT_DUMPS`, which the script refuses; each left out has its default), begins the
+record of its console, starts the program again, records for the run's seconds and ten
+more from the banner the program prints at its start, and judges the record with
+`check_service.py`,
 which replays the run through the model and compares, for each slot and second, the
 CRC-32 the program prints over all the slot's dumps so far with the same CRC over the
 model's. It prints one line, the row, its variables and
@@ -663,6 +684,9 @@ the verdict, and exits 0, 1 or 2:
 | `DOES NOT HOLD`     | 1    | something of that went wrong, or a run after the judged one lost its session, and the reasons follow; a slot that was marked is compared through its mark and left out from there on |
 | `UNMARKED MISMATCH` | 2    | a slot's dumps or latches differ from the model's with no mark before: the service returned wrong data without knowing |
 | `NO VERDICT`        | 2    | the record is not one whole run of the row asked for, a record of the log in the run arrived damaged, the checker could not judge (the error is named), or the row could not be built, flashed or recorded |
+
+A mark is the program's own: the dump after which a commit was not shown to be in time, or
+the last one before a dump was lost.
 
 The run judged is the first one after the last banner in the record, which is the run
 the row's restart began: what an earlier program sent comes before that banner. A record
@@ -714,8 +738,7 @@ script holds the records of the same console to the model's log with `check_obs.
 prints that verdict behind the first (`HOLDS; records EQUAL`) and exits with the worse
 status of the two.
 
-A mark is the program's own: the dump after which a commit was not shown to be in time, or
-the last one before a dump was lost. The service needs the ten-channel image and the edges
+The service needs the ten-channel image and the edges
 on the event input (without them it programs no slot), and two settings beside them:
 
 - **`CLOCK=pll`.** At the 64 MHz the microcontroller boots with, the service of one dump
@@ -765,7 +788,9 @@ BENCH=tools/service_row.sh tools/matrix.sh n10-service < rows.txt
 
 Rows B and C take the link settings of row A (B3 and C3 are the rows on one lane); row F
 goes on to shorter periods until a run no longer holds (the generator refuses a period
-under 11,000 samples); rows D to G take the DMA mover, which did better in B and C.
+under 11,000 samples); rows D to G take the DMA mover, which did better in B and C, and
+row D runs with `MOVER=blocking` as well. Row D0 is row D with `STANDIN=0`. The rows of
+[With the tracking loops](#with-the-tracking-loops) are rows D to G with `LOOPS=1`.
 
 ### What a program prints when it cannot go on
 
@@ -796,8 +821,9 @@ go.
 ### Measured times
 
 The service rows as they ran on the two boards. The EVN held the ten-channel image, and its
-fabric clock ran at 38.3 MHz, so the default period of 37,500 samples was 0.98 ms and a
-slot returned 1,022 dumps a second. The image is the one whose `BUILD_ID` is `0x1B859A70`,
+fabric clock ran at 38.3 MHz as the microcontroller's timer counts it (the timer's clock
+comes from the microcontroller's internal oscillator, not from a crystal), so the default
+period of 37,500 samples was 0.98 ms and a slot returned 1,022 dumps a second. The image is the one whose `BUILD_ID` is `0x1B859A70`,
 which every console of these rows prints: the RTL of commit `6b9d47c`, built from
 placement seed 1 with Yosys 0.71+218 and nextpnr 0.11.1-147-g4a262a28, earlier than the
 versions of [`environment.txt`](environment.txt), which are those of the programs for the
@@ -901,7 +927,8 @@ lanes, row D with each mover:
   finish: every deadline is past, a request never has room, and the run ends with
   `SETUP_FAILED` with two to four of the ten slots programmed, in the bare loop and under
   the kernel, on one lane and on four.
-- **The clock ratio.** The FPGA's oscillator wanders: the ratio measured over one second
+- **The clock ratio.** The ratio wanders, and both clocks are internal oscillators, the
+  FPGA's and the microcontroller's: the ratio measured over one second
   differed from the next second's by up to 423 parts per million, and over ten minutes it
   ranged over 995. The rule's margin for the ratio's error is 2,000 parts per million of
   the time allowed, 2 us at the default period. The rows of the first table ran with a

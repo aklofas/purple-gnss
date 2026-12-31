@@ -64,6 +64,15 @@ def test_the_examples_of_make_pass_its_checks_and_the_one_flashed_is_a_row_that_
     assert [name for name in sorted(held & set(listed)) if set(listed[name].split()) == flashed] == ["B4"]
 
 
+def test_the_link_rows_example_runs_every_setting_of_row_3():
+    (row,) = [r[1] for r in rows(README, "session, so a failed read of the open fails the pass.") if r[0] == "3"]
+    assert row == "`tools/bench.sh` on one lane and four, `PRESCALER` 14, 3 and 2, and 1 with `SSHIFT` 1"
+    (lines,) = re.findall(r"^printf '(.+)' \| tools/matrix\.sh n10-link$", README, re.MULTILINE)
+    settings = [tuple(line.split()) for line in lines.split("\\n") if line]
+    clocks = [("14", "0"), ("3", "0"), ("2", "0"), ("1", "1")]
+    assert settings == [(lanes, *clock) for lanes in ("0", "1") for clock in clocks]
+
+
 def test_every_test_file_is_named():
     names = sorted(path.name for path in (FIRMWARE / "tests").glob("test_*.py"))
     assert len(names) > 30
