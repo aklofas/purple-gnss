@@ -574,8 +574,7 @@ What a change touches, in the order to make it:
    files are made in that order, after the reference observations, and a change that makes
    them again says which rule moved them.
 
-The cases of items 3 and 4 run in under ten minutes, about two on eight workers (`-n 8`),
-and tell most of what a change did:
+The cases of items 3 and 4 run in under ten minutes and tell most of what a change did:
 
 ```sh
 pytest fpga/model/tests/test_nav.py fpga/model/tests/test_store.py \
