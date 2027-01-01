@@ -1027,7 +1027,8 @@ void service_print(void)
         const struct obsx_report *o = &r->obs;
         /* since the setup: the excerpt's dumps and sets given to the chain, its epochs
            and those with a fix, the records queued and those the console had no room
-           for, the excerpts started over, the lost dumps and late commits told */
+           for, the excerpts started over, the lost dumps told and the results given
+           with a late commit's flag */
         const uint32_t v[10] = {r->sec, o->dumps, o->sets, o->epochs, o->fixes, o->records,
                                 o->dropped, o->restarts, o->lost, o->late};
         /* and of a dump's decode, a dump's slot rules, an epoch and a fix: the ticks in
