@@ -321,15 +321,15 @@ A board row of the chain shows the chain's own arithmetic on the processor and i
 beside the link's traffic: the decode, the store, the slot rules, the pseudorange and the
 phase, the fix with the processor's C library, and the log, all from recorded inputs.
 Three things it does not show. The loops' results do not reach the chain there: each
-result the chain is given is rebuilt from the excerpt (the carrier word, the events and
-a lock value of 1 or 0), while the loops run beside it on excerpts of their own and are
-held by their step words; slot 1's loop runs a GPS L5 track and its entry in the chain is
-a GPS L1 C/A one. An observation's Doppler and C/N0 are the excerpt's, the model's
-doubles kept in flash, so the comparison of those two on the board is of a value with
-itself, and the ones the processor's loops compute are compared nowhere. And the excerpt
-is of the parked recordings, in which nothing fades: compiled for the processor, the hold,
-the coast, the loss of a track and the flags that follow them have run in the emulator
-only ([The observation chain](#the-observation-chain)).
+result the chain is given is rebuilt from the excerpt (among its fields the carrier word,
+the events and a lock value of 1 or 0), while the loops run beside it on excerpts of their
+own and are held by their step words; slot 1's loop runs a GPS L5 track and its entry in
+the chain is a GPS L1 C/A one. An observation's Doppler and C/N0 are the excerpt's, the
+model's doubles kept in flash, so the comparison of those two on the board is of a value
+with itself, and the ones the processor's loops compute are compared nowhere on the board.
+And the excerpt is of the parked recordings, in which nothing fades: compiled for the
+processor, the hold, the coast, the loss of a track and the flags that follow them have
+run in the emulator only ([The observation chain](#the-observation-chain)).
 
 What runs where:
 
@@ -505,7 +505,7 @@ this page are its nominal ones. With `hsi` the core, the AHB bus and the timers 
 scale after reset an APB clock with a peripheral on it may be 42.5 MHz at most. With `pll`
 both PLLs take 2.667 MHz (64 MHz / 24) and the regulator is at its highest scale, where
 520 MHz is the data sheet's limit for the core. The oscillator is between 63.7 and
-64.3 MHz at 30 °C, 1 % further to either side over temperature and 0.03 % further up
+64.3 MHz at 30 °C, 1 % further to either side from -20 to 105 °C and 0.03 % further up
 over the supply, so on a part whose
 oscillator is fast the core runs over that limit: up to 522.4 MHz at 30 °C and 527.8 MHz
 hot, with the OCTOSPI's clock at up to 203.0 MHz and a 25 MHz SCK at up to 25.4 MHz. The
@@ -857,23 +857,29 @@ both caches on, the timer at 260 MHz), SCK at 25 MHz with read data sampled half
 late, the data pins at their slowest, ten slots and the stand-in for a loop's arithmetic,
 and ran for 60 s, row G for 600.
 
-The three sections are three sittings, each on the program of its time: this one on the
-link service alone, [With the tracking loops](#with-the-tracking-loops) on the service with
-the loops' core, [With the observation chain](#with-the-observation-chain) on the service
-with the loops and the chain, which are the latest rows. For ten slots at a dump a
-millisecond with the loops and the chain, read row OG there; for the shortest period, row
-F5 of the loops' tables holds and row OGs, the same period with the chain, does not.
+The three sections are three runs of the bench, each on the program of its time: this one
+on the link service alone, [With the tracking loops](#with-the-tracking-loops) on the
+service with the loops' core, [With the observation chain](#with-the-observation-chain) on
+the service with the loops and the chain, which are the latest rows. For ten slots at a
+dump a millisecond with the loops and the chain, read row OG there; for the shortest
+period, row F5 of the loops' tables holds and row OGs, the same period with the chain,
+does not.
 
-The rows of the first two sittings were run again on the program of the latest rows,
-and each has the verdict it has in its table. In the rows that hold the link's share is
-within 0.6 % of the processor of its figure there. The loops take 2.68 to 2.76 us an
-update at the default period where their table has 2.53, and 2.74 to 2.82 % of the
-processor for 2.59 %. The boot clock's bare loop reads a link's share of 80 % and 79 %
-for the 77 % and 74 % below: a pass that sends a later frame of a long request has
-since counted as the link's work. The blocking mover, run with the stand-in at 13,000 and
-11,000 samples as well, holds at both, at 79 % and 90 % of the processor, where the DMA
-mover holds at the first and not at the second (11,000 samples is the shortest period
-the build takes for the pilots' 10,230 chips).
+The rows of the first two were run again on the program of the latest rows, and each has
+the verdict it has in its table. In the rows that hold the link's share is within 0.6 % of
+the processor of its figure there, and the loops take 2.68 to 2.76 us an update at the
+default period where their table has 2.53, and 2.74 to 2.82 % of the processor for 2.59 %.
+The rows that do not hold are further from holding. At 11,000 samples row F6 lost 316
+dumps with the stand-in and 17,951 with the loops, where the bullets below have none and
+50. On the boot clock at 150,000 samples the least time from a dump's evidence to its
+commit's end is 0.33 ms, for 0.31 and 0.30 ms in the rows of the bullet below; the link's
+share reads 80 % and 79 % for their 77 % and 74 %, and commits were marked in every
+second, 328 and 332 of them, and 51 and 60 dumps lost, where those rows were marked in the
+first seconds only and lost none. The blocking mover, run at 13,000 and 11,000 samples as
+well, holds at both with the stand-in, at 79 % and 90 % of the processor, and at 11,000
+samples with the loops, at 94 %, where the DMA mover holds at the first and not at the
+second (11,000 samples is the shortest period the build takes for the pilots' 10,230
+chips).
 
 | Row | Shell  | Mover    | Lanes | Period, samples | Beside the dumps            | Verdict       | Dumps     | Latency, us: median, 99 %, longest | Link's share |
 | --- | ------ | -------- | ----- | --------------- | --------------------------- | ------------- | --------- | ---------------------------------- | ------------ |
@@ -1086,7 +1092,7 @@ above: the chain beside the ten loops at 1, 5 and 10 observations a second, with
 mover (`b` the blocking one), on a console at 115,200 baud and at 230,400 (the rows built
 with `BAUD=230400`; give such a row a name of its own, as `O5-230`, since a row's files
 are named by it), for 120 s each; row OG for ten minutes; row OGs for ten minutes at
-13,000 samples a period, the shortest that holds with the loops alone.
+13,000 samples a period, the shortest at which the loops alone hold with the DMA mover.
 
 | Row  | Mover    | Observations a second | Console, baud | Period, samples | Seconds | Verdict       | Dumps      | Records sent | Records dropped | Records against the model's log | Latency, us: median, 99 %, longest | Link's share | Loops' share | Chain's share |
 | ---- | -------- | --------------------- | ------------- | --------------- | ------- | ------------- | ---------- | ------------ | --------------- | ------------------------------- | ---------------------------------- | ------------ | ------------ | ------------- |
@@ -1205,10 +1211,10 @@ navigation blocks beside them.
   default period the rows' 18,384 sets were in hand -1 to 6 dumps after the dump that was
   under way at their strobe (below zero: before every slot's dump of the strobe had been
   served), inside the sixteen dumps the chain keeps a slot's state for. Asked for every 50
-  ms, the sets of the same rows had come up to 61 dumps late. In row OGs 5 ms is nearly
-  fifteen periods, and its sets came 1 to 19 dumps late, past the sixteen in all but 173
-  of its 600 seconds: a receiver at that period has to ask oftener. No record of a row
-  depends on it, the rows' sets being the excerpt's.
+  ms, as the program before this one asked, the sets of the same rows came up to 61 dumps
+  late. In row OGs 5 ms is nearly fifteen periods, and its sets came 1 to 19 dumps late,
+  past the sixteen in all but 173 of its 600 seconds: a receiver at that period has to ask
+  oftener. No record of a row depends on it, the rows' sets being the excerpt's.
 
 ## Third-party sources
 

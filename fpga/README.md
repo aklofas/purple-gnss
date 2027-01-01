@@ -24,10 +24,12 @@ fpga/
 `fpgamodel` holds two groups of modules. The model of the FPGA's channel, which the
 benches hold the RTL to: `channel`, `quantize`, `regmap`, `frame` and `compare`. And the
 reference of the receiver's processor, which the firmware's C is held to and which models
-nothing of the FPGA (it takes the channel's types and word arithmetic from `channel`): the
-loops (`loop`), the decode (`nav`), the data sets (`store`), the observations (`obs`), the
-fix (`fix`), the log's reader and writer (`obslog`) and the sessions (`session`). `stream`
-is the file of a loop's results, which the tests of both read.
+nothing of the FPGA (it takes the channel's types and word arithmetic from `channel` and
+the identity word from `regmap`, and `loop.track_model` runs a loop on the model's
+channel): the loops (`loop`), the decode (`nav`), the data sets (`store`), the
+observations (`obs`), the fix (`fix`), the log's reader and writer (`obslog`) and the
+sessions (`session`). `stream` is the file of a loop's results, which the tests of both
+read.
 
 To run the benches, start at [Running the bench](#running-the-bench); to write firmware
 against the core, at [Register map](#register-map) and [SPI transaction](#spi-transaction);
