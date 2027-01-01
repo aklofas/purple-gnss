@@ -91,7 +91,8 @@ FORMS = {
     "X": (W,) * 9,  # second, ticks, longest, updates, compared, differences, restarts, no power, told
     "W": (W,) * 7,  # slot, count, the excerpt's dump, the loop's two words, the excerpt's
     # the observation chain since the setup: second, dumps, sets, epochs, fixes, records
-    # queued and dropped, excerpts started over, lost dumps and late commits told
+    # queued and dropped, excerpts started over, lost dumps told and results given with a
+    # late commit's flag
     "O": (W,) * 10,
     # second, then ticks, count and longest of a decode, a slot's rules, an epoch, a fix
     "OT": (W,) * 13,
@@ -337,7 +338,11 @@ def find_run(capture: bytes) -> Run:
                 f"{n} whole" if how == "whole" else f"{n} ended with {how}" for how, n in sorted(count.items())))  # fmt: skip
         if where == "after it":
             lost = count["SESSION_OVER"]
-    stopped = {s.split()[0] for s in lines_of(capture[start + end.end() :])} & set(STOPPED)
+    # by the bytes as well as by the lines: a first FAULT line can follow a line the fault
+    # cut, and the head of a record that was under way takes the text behind it with it
+    tail = capture[start + end.end() :]
+    stopped = {s.split()[0] for s in lines_of(tail)} & set(STOPPED)
+    stopped |= {name for name in STOPPED if f"{name} ".encode() in tail}
     return Run(part[: end.end()], others, start, lost, tuple(sorted(stopped)))
 
 

@@ -224,15 +224,14 @@ void link_service_set_ratio(uint64_t ticks_per_sample_q32);
    meanwhile: the period is from then on the smallest of every pair sent since the newest
    one that a check has shown landed, until a check shows that the pairs after it landed.
    The pair the slot was programmed with stands for both at first, so a slot is programmed
-   after link_service_init, which is when the pass learns its period. A commit after a
-   gap, of a slot without evidence, without a clock ratio or a known period, or begun after its deadline is marked, as is one that the
-   rule does not show. The rule can
-   mark a commit that was in time, never show one that was not, under the conditions
-   below. A verdict is final, and
-   the handler hears it, when a check of the link counters has covered the commit: a pair
-   that had to be sent again is judged by the repeat's finish and, while that shows it in
-   time, heard of only when a check has covered the repeat; a slot with more than one pair
-   under a moved counter is marked.
+   after link_service_init, which is when the pass learns its period. A commit after a gap,
+   of a slot without evidence, without a clock ratio or a known period, or begun after its
+   deadline is marked, as is one that the rule does not show. The rule can mark a commit
+   that was in time, never show one that was not, under the conditions below. A verdict is
+   final, and the handler hears it, when a check of the link counters has covered the
+   commit: a pair that had to be sent again is judged by the repeat's finish and, while
+   that shows it in time, heard of only when a check has covered the repeat; a slot with
+   more than one pair under a moved counter is marked.
 
    The conditions. That no commit is shown in time which was not rests on this: no write
    to the slot is lost without a count (the FPGA README's "Writes" names the ways one can

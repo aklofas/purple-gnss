@@ -1261,9 +1261,14 @@ def test_the_first_run_after_the_last_banner_is_judged():
     v = judge_service([*cut, *run[:6], *START, *run], start=[])
     assert (v.line(), v.others) == ("HOLDS", ["not judged, a run before the banner: 1 ended with SESSION_OVER"])
     # so does a program that stopped after the run, in a later run or before one began
-    for name, line in (("FAULT", fault), ("KERNEL_FAILED", "KERNEL_FAILED 0x00000001")):
+    for name, line in (("FAULT", fault), ("KERNEL_FAILED", "KERNEL_FAILED chain")):
         for after in ([line, line], [*run[:9], line, line], [*run, line]):
             v = judge_service([*run, *after])
+            assert (v.status, v.line()) == (1, f"DOES NOT HOLD the program stopped with {name} after the run")
+        # the first such line behind a line the stop cut, and behind the head of a record
+        # that was under way, whose length then takes the rest of the capture
+        for cut in (b"S 0x0000000" + line.encode() + b"\r\n", b"\xa5\x02\xff\x7f" + (line + "\r\n").encode() * 2):
+            v = check_service.judge(capture_of(run) + cut, SPERIOD, SSLOTS, service_row(), jobs=1)
             assert (v.status, v.line()) == (1, f"DOES NOT HOLD the program stopped with {name} after the run")
         v = judge_service([*run[:2], line, *START, *run], start=[])  # of an earlier program: named, not judged
         assert (v.line(), v.others) == ("HOLDS", [f"not judged, a run before the banner: 1 ended with {name}"])
