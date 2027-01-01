@@ -875,11 +875,14 @@ dumps with the stand-in and 17,951 with the loops, where the bullets below have 
 commit's end is 0.33 ms, for 0.31 and 0.30 ms in the rows of the bullet below; the link's
 share reads 80 % and 79 % for their 77 % and 74 %, and commits were marked in every
 second, 328 and 332 of them, and 51 and 60 dumps lost, where those rows were marked in the
-first seconds only and lost none. The blocking mover, run at 13,000 and 11,000 samples as
-well, holds at both with the stand-in, at 79 % and 90 % of the processor, and at 11,000
-samples with the loops, at 94 %, where the DMA mover holds at the first and not at the
-second (11,000 samples is the shortest period the build takes for the pilots' 10,230
-chips).
+first seconds only and lost none. The row on one lane is at its limit, and a small change
+of the program decides which of the two it is: of seventeen earlier programs of this
+repository run again for it on the same boards, four were marked in the first seconds only
+and nine in every second, and twice one of the four was a single change away from one of
+the nine on either side. The blocking mover, run at 13,000 and 11,000 samples as well,
+holds at both with the stand-in, at 79 % and 90 % of the processor, and at 11,000 samples
+with the loops, at 94 %, where the DMA mover holds at the first and not at the second
+(11,000 samples is the shortest period the build takes for the pilots' 10,230 chips).
 
 | Row | Shell  | Mover    | Lanes | Period, samples | Beside the dumps            | Verdict       | Dumps     | Latency, us: median, 99 %, longest | Link's share |
 | --- | ------ | -------- | ----- | --------------- | --------------------------- | ------------- | --------- | ---------------------------------- | ------------ |
